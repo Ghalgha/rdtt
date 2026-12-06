@@ -12,7 +12,7 @@ pub fn server_peer_address<D: ServerDiagnostics>(server_ip: &str, diagnostics: &
         _ => 56000,
     };
     // Go net.JoinHostPort brackets IPv6 literals and leaves hostnames/IPv4 intact.
-    if server_ip.parse::<std::net::Ipv6Addr>().is_ok() {
+    if server_ip.contains(':') {
         format!("[{server_ip}]:{port}")
     } else {
         format!("{server_ip}:{port}")
@@ -73,6 +73,20 @@ pub struct QwdttConfFile<'a> {
 
 fn is_zero(value: &i32) -> bool {
     *value == 0
+}
+
+pub const VK_HASH_PROMPT: &str = "🔑 Укажите VK хеш (или несколько через запятую). Если хеш не нужен, отправьте «-».";
+
+pub fn legacy_wdtt_link(server_ip: &str, ports: &str, password: &str, hash: &str) -> String {
+    if hash.is_empty() {
+        return String::new();
+    }
+    let ports = if ports.is_empty() { "56000,56001,9000" } else { ports };
+    let parts: Vec<&str> = ports.split(',').collect();
+    if parts.len() < 3 {
+        return String::new();
+    }
+    format!("wdtt://{}:{}:{}:{}:{}:{}", server_ip, parts[0], parts[1], parts[2], password, hash)
 }
 
 pub fn build_qwdtt_conf<D: ServerDiagnostics>(
