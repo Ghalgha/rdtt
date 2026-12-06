@@ -23,11 +23,15 @@ pub struct TurnCredentials {
     pub link: String,
 }
 
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct TeamsStored {
     #[serde(rename = "Creds")]
     creds: TurnCredentials,
-    #[serde(rename = "Pending", default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(rename = "Pending", default, skip_serializing_if = "is_false")]
     pending: bool,
 }
 
