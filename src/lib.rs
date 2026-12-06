@@ -36,3 +36,4 @@ pub mod user_agent_generator;
 pub mod ended_calls;
 pub mod nat;
 pub mod wireguard_config;
+pub mod vk_account;
