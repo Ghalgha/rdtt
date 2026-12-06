@@ -110,3 +110,52 @@ mod tests {
         assert_eq!(strip_dns_wire_frame(&wire), &[1, 2, 3]);
     }
 }
+
+pub fn go_dns_servers_for_preset(preset: &str) -> Vec<String> {
+    match preset.trim().to_ascii_lowercase().as_str() {
+        "cloudflare" => vec!["1.1.1.1:53".into(), "1.0.0.1:53".into()],
+        "google" => vec!["8.8.8.8:53".into(), "8.8.4.4:53".into()],
+        _ => vec!["77.88.8.8:53".into(), "77.88.8.1:53".into()],
+    }
+}
+
+pub fn go_dns_servers_for_arg(argument: &str) -> Vec<String> {
+    let argument = argument.trim();
+    if let Some(raw) = argument.strip_prefix("custom:") {
+        let servers: Vec<String> = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                if part.contains(':') {
+                    part.to_owned()
+                } else {
+                    format!("{part}:53")
+                }
+            })
+            .collect();
+        if !servers.is_empty() {
+            return servers;
+        }
+        return go_dns_servers_for_preset("yandex");
+    }
+    go_dns_servers_for_preset(argument)
+}
+
+pub fn go_dns_label(argument: &str) -> &'static str {
+    let argument = argument.trim();
+    if argument.starts_with("custom:") {
+        return "Свой DNS";
+    }
+    if argument.starts_with("doh:") {
+        return "Свой DoH";
+    }
+    match argument.to_ascii_lowercase().as_str() {
+        "cloudflare" => "Cloudflare",
+        "google" => "Google DNS",
+        "doh-cloudflare" => "Cloudflare DoH",
+        "doh-google" => "Google DoH",
+        "doh-yandex" => "Яндекс DoH",
+        _ => "Яндекс DNS",
+    }
+}
