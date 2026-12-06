@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use url::Url;
 
 pub fn go_dns_is_doh(argument: &str) -> bool {
@@ -68,16 +67,6 @@ pub fn doh_endpoint_label(endpoint: &str) -> String {
     let host = url.host_str().unwrap_or("");
     let path = url.path().trim_matches('/');
     if !path.is_empty() && path != "dns-query" { format!("{host}/{path}") } else { host.to_string() }
-}
-
-pub fn format_doh_endpoints(endpoints: &[String]) -> String {
-    let mut seen = HashSet::new();
-    let mut labels = Vec::new();
-    for endpoint in endpoints {
-        let label = doh_endpoint_label(endpoint);
-        if !label.is_empty() && seen.insert(label.clone()) { labels.push(label); }
-    }
-    labels.join(", ")
 }
 
 pub fn strip_dns_wire_frame(payload: &[u8]) -> &[u8] {
