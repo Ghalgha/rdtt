@@ -1,6 +1,5 @@
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 pub const PINNED_UDP_MAX: usize = 600;
@@ -206,7 +205,7 @@ mod tests {
     const IP_B: [u8; 4] = [8, 8, 8, 8];
 
     #[test]
-    fn parse_udp_flow_key() {
+    fn parses_udp_flow_key_packets() {
         let k = parse_udp_flow_key(&ipv4_packet(17, IP_A, IP_B, 5000, 53, 60)).unwrap();
         assert_eq!((k.sport, k.dport, k.src[0], k.dst[0]), (5000, 53, 10, 8));
         assert!(parse_udp_flow_key(&ipv4_packet(6, IP_A, IP_B, 5000, 443, 60)).is_none());
