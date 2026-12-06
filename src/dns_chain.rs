@@ -196,7 +196,11 @@ pub fn parse_dns_fallback(raw: &str) -> Vec<String> {
         let part = part.trim();
         if part.is_empty() { continue; }
         let addr = if let Ok(ip) = part.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
-            if ip.is_loopback() || ip.is_unspecified() || ip.is_link_local() { continue; }
+            let link_local = match ip {
+                std::net::IpAddr::V4(ipv4) => ipv4.is_link_local(),
+                std::net::IpAddr::V6(ipv6) => ipv6.segments()[0] & 0xffc0 == 0xfe80,
+            };
+            if ip.is_loopback() || ip.is_unspecified() || link_local { continue; }
             SocketAddr::new(ip, 53).to_string()
         } else {
             if part.to_socket_addrs().is_err() { continue; }
