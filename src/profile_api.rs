@@ -171,7 +171,7 @@ mod tests {
         let removed = unbind_devices(&mut db, "pass", "");
         assert_eq!(removed, vec![("d1".into(), "AQID".into())]);
         assert!(db.devices.is_empty());
-        assert!(entry.device_id.is_empty());
+        assert!(db.passwords["pass"].device_id.is_empty());
     }
 
     #[test]
