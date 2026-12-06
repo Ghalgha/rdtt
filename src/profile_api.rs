@@ -135,11 +135,11 @@ pub fn unbind_devices(db: &mut Database, password: &str, target_device_id: &str)
             } else { kept.push(id); }
         }
         entry.device_ids = Some(kept.clone());
-        entry.device_id = match kept.len() {
-            0 => String::new(),
-            1 => kept[0].clone(),
-            _ => "multi".to_owned(),
-        };
+        if kept.len() == 1 {
+            entry.device_id = kept[0].clone();
+        } else if kept.len() > 1 {
+            entry.device_id = "multi".to_owned();
+        }
     }
     removed
 }
