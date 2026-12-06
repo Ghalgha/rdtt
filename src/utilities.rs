@@ -17,6 +17,7 @@ pub fn load_optional_secret(value: &str, path: &str) -> Result<String, String> {
 
 #[cfg(unix)]
 pub fn run_cmd(name: &str, args: &[&str]) -> (String, Option<io::Error>) {
+    use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
 
     let (reader, writer) = match UnixStream::pair() {
@@ -27,10 +28,12 @@ pub fn run_cmd(name: &str, args: &[&str]) -> (String, Option<io::Error>) {
         Ok(stream) => stream,
         Err(error) => return (String::new(), Some(error)),
     };
+    let stdout_fd: OwnedFd = writer.into();
+    let stderr_fd: OwnedFd = stderr.into();
     let mut child = match Command::new(name)
         .args(args)
-        .stdout(Stdio::from(writer))
-        .stderr(Stdio::from(stderr))
+        .stdout(Stdio::from(fs::File::from(stdout_fd)))
+        .stderr(Stdio::from(fs::File::from(stderr_fd)))
         .spawn()
     {
         Ok(child) => child,
