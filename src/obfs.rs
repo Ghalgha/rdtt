@@ -23,6 +23,7 @@ pub struct ObfsConfig {
     pub ssrc: u32,
     pub payload_type: u8,
     pub padding_max: usize,
+    pub unified: bool,
 }
 
 pub fn new_obfs_config(mode: &str) -> Result<ObfsConfig, String> {
@@ -30,11 +31,17 @@ pub fn new_obfs_config(mode: &str) -> Result<ObfsConfig, String> {
     rand::rngs::OsRng
         .try_fill_bytes(&mut bytes)
         .map_err(|error| error.to_string())?;
-    let video = mode.trim().eq_ignore_ascii_case("video");
+    let normalized = match mode.trim().to_ascii_lowercase().as_str() {
+        "video" => "video",
+        "unified" => "unified",
+        _ => "audio",
+    };
+    let video = normalized == "video";
     Ok(ObfsConfig {
         ssrc: u32::from_be_bytes(bytes),
         payload_type: if video { 96 } else { 111 },
         padding_max: if video { 60 } else { 24 },
+        unified: normalized == "unified",
     })
 }
 
