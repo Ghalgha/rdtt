@@ -33,9 +33,29 @@ pub fn announce_vk_anon_disabled() {
     });
 }
 
+
+pub const VK_ANON_DISABLED_DIALOG_TITLE: &str = "VK отключил анонимный вход";
+pub const VK_ANON_DISABLED_DIALOG_MESSAGE: &str = "Теперь VK пускает в звонки только с аккаунтом. Войдите в VK, и мы подключимся снова.\n\nЛучше отдельный аккаунт, не основной: за ограничения VK, например заморозку, мы не отвечаем.";
+pub const VK_ANON_DISABLED_LOGIN_LABEL: &str = "Войти в VK";
+pub const VK_ANON_DISABLED_WAITING_LABEL: &str = "Ожидание входа…";
+pub const VK_ANON_DISABLED_DISMISS_LABEL: &str = "Позже";
+
+pub fn vk_anon_disabled_login_label(busy: bool) -> &'static str {
+    if busy { VK_ANON_DISABLED_WAITING_LABEL } else { VK_ANON_DISABLED_LOGIN_LABEL }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dialog_text_matches_android_source() {
+        assert_eq!(VK_ANON_DISABLED_DIALOG_TITLE, "VK отключил анонимный вход");
+        assert!(VK_ANON_DISABLED_DIALOG_MESSAGE.contains("за ограничения VK"));
+        assert_eq!(vk_anon_disabled_login_label(true), "Ожидание входа…");
+        assert_eq!(vk_anon_disabled_login_label(false), "Войти в VK");
+        assert_eq!(VK_ANON_DISABLED_DISMISS_LABEL, "Позже");
+    }
+
     #[test]
     fn matches_both_vk_error_codes_and_message() {
         assert!(is_vk_anon_disabled_error(Some("error_code=960")));
