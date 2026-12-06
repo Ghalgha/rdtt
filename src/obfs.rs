@@ -124,8 +124,9 @@ pub fn wrap_packet(
     out[tag_start..tag_start + AEAD_TAG_LEN].copy_from_slice(&tag);
 
     if padding_total > 1 {
+        let padding_end = out.len() - 1;
         rand::rngs::OsRng
-            .try_fill_bytes(&mut out[tag_start + AEAD_TAG_LEN..out.len() - 1])
+            .try_fill_bytes(&mut out[tag_start + AEAD_TAG_LEN..padding_end])
             .map_err(|error| format!("obfs: padding bytes: {error}"))?;
     }
     if padding_total > 0 {
