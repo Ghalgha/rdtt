@@ -119,7 +119,9 @@ pub fn wrap_packet(key: &[u8], payload: &[u8], cfg: &ObfsConfig, state: &ObfsSta
     let ts = state.init_ts.wrapping_add((c as u32).wrapping_mul(960)).wrapping_add((c >> 16) as u32);
     let nonce = build_nonce(cfg.ssrc, seq, ts);
     let pad_rand = if cfg.padding_max > 0 {
-        (OsRng.next_u32() as usize % 256) % cfg.padding_max
+        let mut random = [0u8; 1];
+        OsRng.fill_bytes(&mut random);
+        random[0] as usize % cfg.padding_max
     } else { 0 };
     let pad_total = pad_rand + 1;
     let header_len = RTP_HEADER_LEN_LEGACY;
@@ -136,7 +138,9 @@ pub fn wrap_packet(key: &[u8], payload: &[u8], cfg: &ObfsConfig, state: &ObfsSta
     out[header_len..header_len + encrypted.len()].copy_from_slice(&encrypted);
     out[header_len + encrypted.len()..header_len + encrypted.len() + AEAD_TAG_LEN].copy_from_slice(&tag);
     if pad_rand > 0 {
-        OsRng.fill_bytes(&mut out[header_len + encrypted.len() + AEAD_TAG_LEN..out.len()-1]);
+        let padding_start = header_len + encrypted.len() + AEAD_TAG_LEN;
+        let padding_end = out.len() - 1;
+        OsRng.fill_bytes(&mut out[padding_start..padding_end]);
     }
     let last = out.len()-1;
     out[last] = pad_total as u8;
