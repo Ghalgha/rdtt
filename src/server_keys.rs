@@ -53,17 +53,20 @@ pub fn load_or_generate_keys(dir: impl AsRef<Path>) -> Result<WgKeys, String> {
             };
             if [&keys.server_private, &keys.server_public, &keys.client_private, &keys.client_public]
                 .iter().all(|key| base64_to_hex(key).is_ok()) {
+                eprintln!("[WG] Ключи загружены из {}", file.display());
                 return Ok(keys);
             }
         }
     }
 
+    eprintln!("[WG] Генерирую новые ключи...");
     let (server_private, server_public) = generate_key_pair()?;
     let (client_private, client_public) = generate_key_pair()?;
     let keys = WgKeys { server_private, server_public, client_private, client_public };
     fs::create_dir_all(dir).map_err(|e| format!("create key directory: {e}"))?;
     write_secret_file(&file, format!("{}\n{}\n{}\n{}\n",
         keys.server_private, keys.server_public, keys.client_private, keys.client_public).as_bytes())?;
+    eprintln!("[WG] Ключи сохранены в {}", file.display());
     Ok(keys)
 }
 
@@ -77,11 +80,5 @@ fn write_secret_file(path: &PathBuf, contents: &[u8]) -> Result<(), String> {
     }
     let mut file = options.open(path).map_err(|e| format!("write key file: {e}"))?;
     file.write_all(contents).map_err(|e| format!("write key file: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("write key file: {e}"))?;
-    }
     Ok(())
 }
