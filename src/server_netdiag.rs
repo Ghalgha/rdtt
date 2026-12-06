@@ -199,8 +199,19 @@ pub enum DiagProbeResult { NotProbe, Consumed, Reply(Vec<u8>) }
 fn elapsed_seconds(later: SystemTime, earlier: SystemTime) -> f64 {
     match later.duration_since(earlier) { Ok(d) => d.as_secs_f64(), Err(e) => -e.duration().as_secs_f64() }
 }
+fn split_host_port(address: &str) -> Option<(&str, &str)> {
+    if let Some(rest) = address.strip_prefix('[') {
+        let end = rest.find("]:")?;
+        Some((&rest[..end], &rest[end + 2..]))
+    } else {
+        let (host, port) = address.split_once(':')?;
+        if host.contains(':') { return None; }
+        Some((host, port))
+    }
+}
 fn source_ip(address: &str) -> String {
-    address.parse::<std::net::SocketAddr>().map(|s| s.ip().to_string()).unwrap_or_else(|_| address.to_owned())
+    if address.is_empty() { return "?".to_owned(); }
+    split_host_port(address).map(|(host, _)| host.to_owned()).unwrap_or_else(|| address.to_owned())
 }
 
 impl DiagState {
@@ -211,8 +222,14 @@ impl DiagState {
         state.key = Some(key); state.token = token; Ok(())
     }
     pub fn set_port(&self, listener: &str, address: &str) {
-        let Ok(socket) = address.parse::<std::net::SocketAddr>() else { return; };
-        if socket.port() > 0 { self.inner.lock().unwrap().ports.insert(listener.to_owned(), i32::from(socket.port())); }
+        let Some((_, port_text)) = split_host_port(address) else { return; };
+        let text = port_text.trim_start();
+        let bytes = text.as_bytes();
+        let sign = usize::from(matches!(bytes.first(), Some(b'+') | Some(b'-')));
+        let digits = bytes[sign..].iter().take_while(|byte| byte.is_ascii_digit()).count();
+        if digits == 0 { return; }
+        let Ok(port) = text[..sign + digits].parse::<i32>() else { return; };
+        if port > 0 { self.inner.lock().unwrap().ports.insert(listener.to_owned(), port); }
     }
     pub fn token(&self) -> String { self.inner.lock().unwrap().token.clone() }
     pub fn port(&self, listener: &str) -> i32 { self.inner.lock().unwrap().ports.get(listener).copied().unwrap_or(0) }
@@ -300,32 +317,32 @@ impl DiagState {
     }
     pub fn report(&self) -> String {
         let now = SystemTime::now(); let mut state = self.inner.lock().unwrap();
-        let mut out = String::from("🩺 *Диагностика подключений* (за 15 мин)\\n\\n");
+        let mut out = String::from("🩺 *Диагностика подключений* (за 15 мин)\n\n");
         let port = |name: &str| state.ports.get(name).filter(|p| **p > 0).map(|p| p.to_string()).unwrap_or_else(|| "—".into());
-        out.push_str(&format!("Порты: DTLS {} · Direct {} · Raw {}\\n", port("dtls"), port("direct"), port("raw")));
-        out.push_str(if state.key.is_some() { "Ключ диагностики: ✅ (кладётся в новые ссылки)\\n" } else { "Ключ диагностики: ❌ не загружен\\n" });
+        out.push_str(&format!("Порты: DTLS {} · Direct {} · Raw {}\n", port("dtls"), port("direct"), port("raw")));
+        out.push_str(if state.key.is_some() { "Ключ диагностики: ✅ (кладётся в новые ссылки)\n" } else { "Ключ диагностики: ❌ не загружен\n" });
         let recent = state.probe_log.iter().filter(|at| elapsed_seconds(now, **at) <= DIAG_JOURNAL_WINDOW_SECS as f64).count();
         state.probe_log.retain(|at| elapsed_seconds(now, *at) <= DIAG_JOURNAL_WINDOW_SECS as f64);
-        out.push_str(&format!("\\n*Пробы клиентов через VK:* {recent}\\n"));
-        if recent == 0 { out.push_str("_нет — значит, ни один клиент не дошёл до сервера с проверкой_\\n"); }
+        out.push_str(&format!("\n*Пробы клиентов через VK:* {recent}\n"));
+        if recent == 0 { out.push_str("_нет — значит, ни один клиент не дошёл до сервера с проверкой_\n"); }
         let mut failures: Vec<&DiagAuthFail> = state.auth_fails.values().filter(|f| elapsed_seconds(now, f.last) <= DIAG_JOURNAL_WINDOW_SECS as f64).collect();
         failures.sort_by(|a,b| b.last.cmp(&a.last));
         if !failures.is_empty() {
-            out.push_str("\\n*Не расшифровано (неверный пароль у клиента):*\\n");
+            out.push_str("\n*Не расшифровано (неверный пароль у клиента):*\n");
             for f in failures.iter().take(8) {
                 let ago = elapsed_seconds(now, f.last).round() as i64;
-                out.push_str(&format!("• {} ← \\u{60}{}\\u{60}: {} шт., {} назад\\n", f.listener.to_ascii_uppercase(), f.source, f.count, human_ago(ago)));
+                out.push_str(&format!("• {} ← `{}`: {} шт., {} назад\n", f.listener.to_ascii_uppercase(), f.source, f.count, human_ago(ago)));
             }
         }
         let events: Vec<&DiagEvent> = state.events.iter().filter(|e| elapsed_seconds(now, e.at) <= DIAG_JOURNAL_WINDOW_SECS as f64).collect();
         if !events.is_empty() {
-            out.push_str("\\n*Последние события:*\\n");
+            out.push_str("\n*Последние события:*\n");
             for e in events.iter().skip(events.len().saturating_sub(10)) {
                 let timestamp = e.at.duration_since(UNIX_EPOCH).ok().and_then(|d| chrono::Local.timestamp_opt(d.as_secs() as i64, 0).single()).map(|d| d.format("%H:%M:%S").to_string()).unwrap_or_else(|| "??:??:??".into());
-                out.push_str(&format!("\\u{60}{timestamp}\\u{60} {} ← \\u{60}{}\\u{60}: {}\\n", e.listener.to_ascii_uppercase(), e.source, e.text));
+                out.push_str(&format!("`{timestamp}` {} ← `{}`: {}\n", e.listener.to_ascii_uppercase(), e.source, e.text));
             }
         } else if failures.is_empty() {
-            out.push_str("\\nОт relay VK за это время ничего не приходило.\\nЕсли клиент при этом не может подключиться — VK не доставляет трафик до сервера (IP или порт заблокирован), либо порт закрыт файрволом.\\n");
+            out.push_str("\nОт relay VK за это время ничего не приходило.\nЕсли клиент при этом не может подключиться — VK не доставляет трафик до сервера (IP или порт заблокирован), либо порт закрыт файрволом.\n");
         }
         out
     }
