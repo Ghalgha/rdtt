@@ -4,7 +4,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
 
 use crate::WRAP_KEY_LEN;
@@ -32,7 +32,7 @@ pub struct DiagRequest {
     #[serde(rename = "d", skip_serializing_if = "String::is_empty", default)]
     pub device: String,
     #[serde(rename = "rs", skip_serializing_if = "is_zero", default)]
-    pub reply_size: usize,
+    pub reply_size: i64,
     #[serde(rename = "pad", skip_serializing_if = "String::is_empty", default)]
     pub pad: String,
 }
@@ -48,12 +48,12 @@ pub struct DiagReply {
     #[serde(rename = "v")]
     pub proto: i32,
     #[serde(rename = "ports", skip_serializing_if = "Option::is_none", default)]
-    pub ports: Option<std::collections::HashMap<String, i32>>,
+    pub ports: Option<std::collections::BTreeMap<String, i32>>,
     #[serde(rename = "pad", skip_serializing_if = "String::is_empty", default)]
     pub pad: String,
 }
 
-fn is_zero(value: &usize) -> bool { *value == 0 }
+fn is_zero(value: &i64) -> bool { *value == 0 }
 
 pub const DIAG_STATUS_OK: &str = "ok";
 pub const DIAG_STATUS_UNKNOWN: &str = "unknown";
@@ -75,13 +75,13 @@ pub fn parse_diag_request(plain: &[u8]) -> Option<DiagRequest> {
     Some(request)
 }
 
-pub fn build_diag_reply(mut reply: DiagReply, size: usize) -> Vec<u8> {
+pub fn build_diag_reply(mut reply: DiagReply, size: i64) -> Vec<u8> {
     let mut body = serde_json::to_vec(&reply).unwrap_or_default();
     let mut output = [DIAG_REPLY_MAGIC.as_bytes(), body.as_slice()].concat();
-    let size = size.min(DIAG_MAX_REPLY);
-    let needed = size.saturating_sub(output.len() + 9);
+    let size = size.min(DIAG_MAX_REPLY as i64);
+    let needed = size - output.len() as i64 - 9;
     if needed > 0 {
-        reply.pad = "0".repeat(needed);
+        reply.pad = "0".repeat(needed as usize);
         body = serde_json::to_vec(&reply).unwrap_or_default();
         output = [DIAG_REPLY_MAGIC.as_bytes(), body.as_slice()].concat();
     }
