@@ -45,9 +45,55 @@ pub fn build_client_config(
     )
 }
 
+/// Filters a batch received by the WireGuard bind, retaining only loopback
+/// destinations and compacting the packet, size, and endpoint arrays in place.
+/// This is the filtering loop used by the source loopbackOnlyBind.Open wrapper.
+pub fn retain_loopback_packets(
+    packets: &mut [Vec<u8>],
+    sizes: &mut [usize],
+    endpoints: &mut [Option<IpAddr>],
+    received: usize,
+) -> usize {
+    let mut kept = 0;
+    for index in 0..received {
+        if endpoints[index].is_none_or(|address| !address.is_loopback()) {
+            continue;
+        }
+        if kept != index {
+            packets[kept] = packets[index].clone();
+            sizes[kept] = sizes[index];
+            endpoints[kept] = endpoints[index];
+        }
+        kept += 1;
+    }
+    kept
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receive_batch_keeps_only_loopback_endpoints_and_compacts_parallel_arrays() {
+        let mut packets = vec![vec![1], vec![2], vec![3], vec![4]];
+        let mut sizes = vec![1, 2, 3, 4];
+        let mut endpoints = vec![
+            Some("192.0.2.1".parse().unwrap()),
+            Some("127.0.0.1".parse().unwrap()),
+            None,
+            Some("::1".parse().unwrap()),
+        ];
+
+        let kept = retain_loopback_packets(&mut packets, &mut sizes, &mut endpoints, 4);
+
+        assert_eq!(kept, 2);
+        assert_eq!(&packets[..kept], &[vec![2], vec![4]]);
+        assert_eq!(&sizes[..kept], &[2, 4]);
+        assert_eq!(
+            &endpoints[..kept],
+            &[Some("127.0.0.1".parse().unwrap()), Some("::1".parse().unwrap())]
+        );
+    }
 
     #[test]
     fn loopback_bind_rejects_missing_and_non_loopback_endpoints() {
