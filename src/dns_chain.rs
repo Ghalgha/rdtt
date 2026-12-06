@@ -1,0 +1,278 @@
+use crate::doh::{
+    doh_endpoint_label, doh_host_header, frame_dns_for_tcp, go_dns_is_doh,
+    go_dns_label, go_dns_servers_for_arg, go_dns_servers_for_preset,
+    go_doh_endpoints_for_arg,
+};
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub const DNS_UDP_TIMEOUT: Duration = Duration::from_millis(1500);
+pub const DNS_TCP_TIMEOUT: Duration = Duration::from_millis(2500);
+pub const DNS_DOH_TIMEOUT: Duration = Duration::from_secs(4);
+pub const DNS_FAIL_COOLDOWN: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Debug)]
+pub struct DnsUpstream {
+    pub kind: String,
+    pub addr: String,
+    pub network: bool,
+    pub backup: bool,
+}
+
+impl DnsUpstream {
+    pub fn label(&self) -> String {
+        if self.kind == "doh" { doh_endpoint_label(&self.addr) } else { self.addr.clone() }
+    }
+}
+
+struct ChainState {
+    failed_until: Vec<Option<Instant>>,
+    announced: Vec<bool>,
+}
+
+pub struct DnsChain {
+    pub label: String,
+    pub upstreams: Vec<DnsUpstream>,
+    state: Mutex<ChainState>,
+}
+
+impl DnsChain {
+    pub fn new(label: impl Into<String>, upstreams: Vec<DnsUpstream>) -> Self {
+        let n = upstreams.len();
+        Self { label: label.into(), upstreams, state: Mutex::new(ChainState {
+            failed_until: vec![None; n], announced: vec![false; n],
+        }) }
+    }
+
+    pub fn order(&self, now: Instant) -> Vec<usize> {
+        let state = self.state.lock().unwrap();
+        let mut alive = Vec::new();
+        let mut cooling = Vec::new();
+        for i in 0..self.upstreams.len() {
+            if state.failed_until[i].is_some_and(|until| now < until) {
+                cooling.push(i);
+            } else {
+                alive.push(i);
+            }
+        }
+        alive.extend(cooling);
+        alive
+    }
+
+    fn mark_failed(&self, i: usize, err: &str) {
+        let mut state = self.state.lock().unwrap();
+        let first = state.failed_until[i].is_none_or(|until| Instant::now() >= until);
+        state.failed_until[i] = Some(Instant::now() + DNS_FAIL_COOLDOWN);
+        state.announced[i] = false;
+        drop(state);
+        if first { eprintln!("[DNS] {} не отвечает ({}) — пробуем следующий", self.upstreams[i].label(), short_dns_err(err)); }
+    }
+
+    fn mark_ok(&self, i: usize) {
+        let mut state = self.state.lock().unwrap();
+        state.failed_until[i] = None;
+        let upstream = &self.upstreams[i];
+        let announce = upstream.backup && !state.announced[i];
+        state.announced[i] = true;
+        let network = upstream.network;
+        let label = upstream.label();
+        drop(state);
+        if announce {
+            let via = if network { "DNS сети" } else { "Яндекс" };
+            eprintln!("[DNS] Выбранный DNS не отвечает — запросы идут через {} ({})", via, label);
+        }
+    }
+
+    pub fn resolve(&self, query: &[u8]) -> io::Result<Vec<u8>> {
+        if self.upstreams.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::Other, "dns: нет серверов"));
+        }
+        let mut last_error = None;
+        for i in self.order(Instant::now()) {
+            let result = exchange(&self.upstreams[i], query).and_then(|reply| {
+                validate_dns_reply(query, &reply)?;
+                Ok(reply)
+            });
+            match result {
+                Ok(reply) => { self.mark_ok(i); return Ok(reply); }
+                Err(err) => { self.mark_failed(i, &err.to_string()); last_error = Some(err); }
+            }
+        }
+        Err(io::Error::new(io::ErrorKind::Other,
+            format!("dns: ни один сервер не ответил: {}", last_error.map(|e| e.to_string()).unwrap_or_default())))
+    }
+}
+
+pub fn validate_dns_reply(query: &[u8], reply: &[u8]) -> io::Result<()> {
+    if reply.len() < 12 || query.len() < 2 { return Err(io::Error::new(io::ErrorKind::InvalidData, "короткий ответ")); }
+    if reply[0] != query[0] || reply[1] != query[1] { return Err(io::Error::new(io::ErrorKind::InvalidData, "чужой ответ")); }
+    if reply[2] & 0x80 == 0 { return Err(io::Error::new(io::ErrorKind::InvalidData, "не ответ")); }
+    match reply[3] & 0x0f {
+        2 => Err(io::Error::new(io::ErrorKind::InvalidData, "SERVFAIL")),
+        5 => Err(io::Error::new(io::ErrorKind::InvalidData, "REFUSED")),
+        _ => Ok(()),
+    }
+}
+
+fn resolve_socket(addr: &str) -> io::Result<SocketAddr> {
+    addr.to_socket_addrs()?.next().ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "no address resolved"))
+}
+
+fn udp_exchange(addr: &str, query: &[u8]) -> io::Result<Vec<u8>> {
+    let target = resolve_socket(addr)?;
+    let bind = if target.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+    let socket = UdpSocket::bind(bind)?;
+    socket.connect(target)?;
+    socket.set_read_timeout(Some(DNS_UDP_TIMEOUT))?;
+    socket.set_write_timeout(Some(DNS_UDP_TIMEOUT))?;
+    socket.send(query)?;
+    let deadline = Instant::now() + DNS_UDP_TIMEOUT;
+    let mut buffer = [0u8; 4096];
+    loop {
+        let n = socket.recv(&mut buffer)?;
+        if n >= 2 && buffer[0] == query[0] && buffer[1] == query[1] { return Ok(buffer[..n].to_vec()); }
+        if Instant::now() >= deadline { return Err(io::Error::new(io::ErrorKind::TimedOut, "DNS UDP timeout")); }
+    }
+}
+
+fn tcp_exchange(addr: &str, query: &[u8]) -> io::Result<Vec<u8>> {
+    let target = resolve_socket(addr)?;
+    let mut stream = TcpStream::connect_timeout(&target, DNS_TCP_TIMEOUT)?;
+    stream.set_read_timeout(Some(DNS_TCP_TIMEOUT))?;
+    stream.set_write_timeout(Some(DNS_TCP_TIMEOUT))?;
+    stream.write_all(&frame_dns_for_tcp(query))?;
+    let mut length = [0u8; 2];
+    stream.read_exact(&mut length)?;
+    let mut response = vec![0u8; u16::from_be_bytes(length) as usize];
+    stream.read_exact(&mut response)?;
+    Ok(response)
+}
+
+fn exchange(upstream: &DnsUpstream, query: &[u8]) -> io::Result<Vec<u8>> {
+    if upstream.kind == "doh" { return doh_exchange(&upstream.addr, query); }
+    let reply = udp_exchange(&upstream.addr, query)?;
+    if reply.len() > 2 && reply[2] & 0x02 != 0 { return tcp_exchange(&upstream.addr, query); }
+    Ok(reply)
+}
+
+fn doh_exchange(endpoint: &str, query: &[u8]) -> io::Result<Vec<u8>> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+    let endpoint = endpoint.to_owned();
+    let query = query.to_vec();
+    runtime.block_on(async move {
+        let client = wreq::Client::builder().timeout(DNS_DOH_TIMEOUT).build()
+            .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+        let mut request = client.post(&endpoint)
+            .header("Accept", "application/dns-message")
+            .header("Content-Type", "application/dns-message")
+            .body(query);
+        if let Ok(url) = url::Url::parse(&endpoint) {
+            if let Some(host) = url.host_str() {
+                if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+                    let sni = doh_host_header(&format!("https://{}/", ip)).to_owned();
+                    if !sni.is_empty() { request = request.header("Host", sni); }
+                }
+            }
+        }
+        let response = request.send().await.map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+        if !response.status().is_success() {
+            return Err(io::Error::new(io::ErrorKind::Other, format!("HTTP {}", response.status().as_u16())));
+        }
+        response.bytes().await.map(|b| b.to_vec()).map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))
+    })
+}
+
+pub fn short_dns_err(error: &str) -> String {
+    if error.to_ascii_lowercase().contains("timed out") || error.to_ascii_lowercase().contains("timeout") { return "таймаут".into(); }
+    if error.len() > 80 { format!("{}…", &error[..80]) } else { error.to_owned() }
+}
+
+pub fn parse_dns_fallback(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let part = part.trim();
+        if part.is_empty() { continue; }
+        let addr = if let Ok(ip) = part.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+            if ip.is_loopback() || ip.is_unspecified() || ip.is_link_local() { continue; }
+            SocketAddr::new(ip, 53).to_string()
+        } else {
+            if part.to_socket_addrs().is_err() { continue; }
+            part.to_owned()
+        };
+        if !out.contains(&addr) { out.push(addr); }
+    }
+    out
+}
+
+pub fn build_dns_upstreams(argument: &str, network: &[String]) -> Vec<DnsUpstream> {
+    let mut upstreams = Vec::new();
+    let mut add = |kind: &str, addrs: Vec<String>, is_network: bool, backup: bool| {
+        for addr in addrs { upstreams.push(DnsUpstream { kind: kind.into(), addr, network: is_network, backup }); }
+    };
+    let argument = argument.trim();
+    if argument.eq_ignore_ascii_case("operator") {
+        add("udp", network.to_vec(), true, false);
+        add("udp", go_dns_servers_for_preset("yandex"), false, !network.is_empty());
+        return upstreams;
+    }
+    if go_dns_is_doh(argument) {
+        add("doh", go_doh_endpoints_for_arg(argument), false, false);
+    } else {
+        add("udp", go_dns_servers_for_arg(argument), false, false);
+    }
+    add("udp", network.to_vec(), true, true);
+    upstreams
+}
+
+pub fn setup_global_resolver(argument: &str, network_dns: &[String]) -> Arc<DnsChain> {
+    let upstreams = build_dns_upstreams(argument, network_dns);
+    let label = go_dns_label(argument);
+    let mut primary = Vec::new();
+    let mut fallback = Vec::new();
+    let mut network = Vec::new();
+    for upstream in &upstreams {
+        if upstream.backup { fallback.push(upstream.label()); } else { primary.push(upstream.label()); }
+        if upstream.network { network.push(upstream.label()); }
+    }
+    if argument.trim().eq_ignore_ascii_case("operator") {
+        eprintln!("[КЛИЕНТ] DNS для VK: операторский — DNS сети ({}), запасной — Яндекс", if network.is_empty() { "нет данных о DNS сети".into() } else { network.join(", ") });
+    } else if !fallback.is_empty() {
+        eprintln!("[КЛИЕНТ] DNS для VK: {} ({}), запасной — DNS сети ({})", label, primary.join(", "), fallback.join(", "));
+    } else {
+        eprintln!("[КЛИЕНТ] DNS для VK: {} ({})", label, primary.join(", "));
+    }
+    Arc::new(DnsChain::new(label, upstreams))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fallback_parsing_filters_and_deduplicates() {
+        assert_eq!(parse_dns_fallback("10.0.0.1,127.0.0.1,8.8.8.8:5353"),
+            vec!["10.0.0.1:53", "8.8.8.8:5353"]);
+    }
+    #[test]
+    fn upstream_order_matches_presets() {
+        let network = vec!["10.0.0.1:53".to_owned()];
+        let ups = build_dns_upstreams("operator", &network);
+        assert_eq!(ups[0].addr, network[0]);
+        assert!(ups[1].backup);
+        let ups = build_dns_upstreams("cloudflare", &network);
+        assert_eq!(ups[0].addr, "1.1.1.1:53");
+        assert!(ups.last().unwrap().backup);
+    }
+    #[test]
+    fn reply_validation_accepts_nxdomain() {
+        let q = [0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        let mut r = q;
+        r[2] = 0x81;
+        r[3] = 0x83;
+        assert!(validate_dns_reply(&q, &r).is_ok());
+        r[3] = 0x82;
+        assert!(validate_dns_reply(&q, &r).is_err());
+    }
+}
