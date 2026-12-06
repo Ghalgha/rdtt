@@ -69,7 +69,7 @@ pub struct ObfsConfig {
 }
 pub fn new_obfs_config(mode: &str) -> Result<ObfsConfig, String> {
     let mut b = [0u8; 4];
-    OsRng.fill_bytes(&mut b);
+    OsRng.try_fill_bytes(&mut b).map_err(|e| e.to_string())?;
     let video = mode.trim().eq_ignore_ascii_case("video");
     Ok(ObfsConfig {
         ssrc: u32::from_be_bytes(b),
@@ -84,7 +84,7 @@ pub struct ObfsState {
 }
 pub fn new_obfs_state() -> Result<ObfsState, String> {
     let mut b = [0u8; 6];
-    OsRng.fill_bytes(&mut b);
+    OsRng.try_fill_bytes(&mut b).map_err(|e| e.to_string())?;
     Ok(ObfsState {
         init_seq: u16::from_be_bytes([b[0], b[1]]),
         init_ts: u32::from_be_bytes([b[2], b[3], b[4], b[5]]),
@@ -112,7 +112,7 @@ pub fn wrap_packet(key: &[u8], payload: &[u8], cfg: &ObfsConfig, state: &ObfsSta
     let c = {
         let mut count = state.count.lock().unwrap();
         let c = *count;
-        *count += 1;
+        *count = count.wrapping_add(1);
         c
     };
     let seq = state.init_seq.wrapping_add(c as u16);
@@ -120,7 +120,7 @@ pub fn wrap_packet(key: &[u8], payload: &[u8], cfg: &ObfsConfig, state: &ObfsSta
     let nonce = build_nonce(cfg.ssrc, seq, ts);
     let pad_rand = if cfg.padding_max > 0 {
         let mut random = [0u8; 1];
-        OsRng.fill_bytes(&mut random);
+        OsRng.try_fill_bytes(&mut random).map_err(|e| format!("obfs: padding random: {e}"))?;
         random[0] as usize % cfg.padding_max
     } else { 0 };
     let pad_total = pad_rand + 1;
@@ -140,7 +140,7 @@ pub fn wrap_packet(key: &[u8], payload: &[u8], cfg: &ObfsConfig, state: &ObfsSta
     if pad_rand > 0 {
         let padding_start = header_len + encrypted.len() + AEAD_TAG_LEN;
         let padding_end = out.len() - 1;
-        OsRng.fill_bytes(&mut out[padding_start..padding_end]);
+        OsRng.try_fill_bytes(&mut out[padding_start..padding_end]).map_err(|e| format!("obfs: padding bytes: {e}"))?;
     }
     let last = out.len()-1;
     out[last] = pad_total as u8;
