@@ -13,3 +13,4 @@ pub mod doh;
 pub mod errhint;
 pub mod vk_anon_disabled;
 pub mod profiles;
+pub mod namegen;
