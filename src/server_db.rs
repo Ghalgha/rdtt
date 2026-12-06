@@ -35,7 +35,7 @@ pub struct PasswordEntry {
     pub label: String,
     pub device_id: String,
     pub device_ids: Option<Vec<String>>,
-    pub max_devices: i32,
+    pub max_devices: i64,
     pub expires_at: i64,
     pub down_bytes: i64,
     pub up_bytes: i64,
@@ -156,7 +156,7 @@ pub fn load_database(path: impl AsRef<Path>) -> Result<Database, String> {
 pub fn save_database(path: impl AsRef<Path>, db: &Database) -> Result<(), String> {
     let path = path.as_ref();
     let data = serde_json::to_vec_pretty(db).map_err(|e| format!("serialize db: {e}"))?;
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let mut random = [0u8; 8];
     OsRng.try_fill_bytes(&mut random).map_err(|e| e.to_string())?;
     let suffix = hex::encode(random);
