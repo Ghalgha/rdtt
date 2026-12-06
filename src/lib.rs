@@ -34,3 +34,4 @@ pub mod vk_captcha_profile;
 pub mod socks5_policy;
 pub mod user_agent_generator;
 pub mod ended_calls;
+pub mod nat;
