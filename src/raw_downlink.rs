@@ -32,8 +32,8 @@ pub fn downlink_chunk_size_for(packet_size: usize) -> usize {
 }
 
 pub struct DownlinkWorker {
-    sender: Option<SyncSender<Vec<u8>>>,
-    thread: Option<JoinHandle<()>>,
+    sender: Mutex<Option<SyncSender<Vec<u8>>>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl DownlinkWorker {
@@ -49,8 +49,8 @@ impl DownlinkWorker {
             }
         });
         Self {
-            sender: Some(sender),
-            thread: Some(thread),
+            sender: Mutex::new(Some(sender)),
+            thread: Mutex::new(Some(thread)),
         }
     }
 
@@ -68,9 +68,9 @@ impl DownlinkWorker {
         }
     }
 
-    pub fn stop(&mut self) {
-        self.sender.take();
-        if let Some(thread) = self.thread.take() {
+    pub fn stop(&self) {
+        self.sender.lock().unwrap().take();
+        if let Some(thread) = self.thread.lock().unwrap().take() {
             let _ = thread.join();
         }
     }
