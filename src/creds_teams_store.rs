@@ -37,8 +37,13 @@ fn store_path() -> &'static Mutex<Option<PathBuf>> {
     TEAMS_STORE_PATH.get_or_init(|| Mutex::new(None))
 }
 
-pub fn set_teams_cache_file(path: impl Into<PathBuf>) {
-    *store_path().lock().unwrap() = Some(path.into());
+pub fn set_teams_cache_file(path: impl AsRef<Path>) {
+    let path = path.as_ref();
+    *store_path().lock().unwrap() = if path.as_os_str().is_empty() {
+        None
+    } else {
+        Some(path.to_path_buf())
+    };
 }
 
 fn read_teams_store_locked(path: Option<&Path>) -> HashMap<String, TeamsStored> {
@@ -121,5 +126,16 @@ pub fn drop_teams_stored(cache_id: i64) {
     let mut entries = read_teams_store_locked(guard.as_deref());
     if entries.remove(&cache_id.to_string()).is_some() {
         write_teams_store_locked(guard.as_deref(), &entries);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_cache_path_disables_disk_storage() {
+        set_teams_cache_file("");
+        assert!(store_path().lock().unwrap().is_none());
     }
 }

@@ -1,14 +1,19 @@
 use crate::utilities::run_cmd;
+use chrono::Local;
+
+fn log_println(message: &str) {
+    eprintln!("{} {message}", Local::now().format("%Y/%m/%d %H:%M:%S"));
+}
 
 /// Applies the TCP BBR settings used by the original server.
 pub fn enable_bbr() {
-    eprintln!("[SYS] Оптимизация TCP...");
+    log_println("[SYS] Оптимизация TCP...");
     let (output, _) = run_cmd(
         "bash",
         &["-c", "sysctl net.ipv4.tcp_congestion_control"],
     );
     if output.contains("bbr") {
-        eprintln!("[SYS] BBR уже активен ✓");
+        log_println("[SYS] BBR уже активен ✓");
         return;
     }
 
@@ -24,5 +29,5 @@ pub fn enable_bbr() {
     for (name, args) in commands {
         let _ = run_cmd(name, args);
     }
-    eprintln!("[SYS] BBR включен ✓");
+    log_println("[SYS] BBR включен ✓");
 }
