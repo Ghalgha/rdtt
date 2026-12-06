@@ -37,3 +37,4 @@ pub mod ended_calls;
 pub mod nat;
 pub mod wireguard_config;
 pub mod vk_account;
+pub mod server_stats;
