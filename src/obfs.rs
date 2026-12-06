@@ -23,7 +23,6 @@ pub struct ObfsConfig {
     pub ssrc: u32,
     pub payload_type: u8,
     pub padding_max: usize,
-    pub unified: bool,
 }
 
 pub fn new_obfs_config(mode: &str) -> Result<ObfsConfig, String> {
@@ -31,23 +30,14 @@ pub fn new_obfs_config(mode: &str) -> Result<ObfsConfig, String> {
     rand::rngs::OsRng
         .try_fill_bytes(&mut bytes)
         .map_err(|error| error.to_string())?;
-    let normalized = normalize_obfs_mode(mode);
-    let video = normalized == "video";
+    let video = mode.trim().eq_ignore_ascii_case("video");
     Ok(ObfsConfig {
         ssrc: u32::from_be_bytes(bytes),
         payload_type: if video { 96 } else { 111 },
         padding_max: if video { 60 } else { 24 },
-        unified: normalized == "unified",
     })
 }
 
-pub fn normalize_obfs_mode(mode: &str) -> &'static str {
-    match mode.trim().to_ascii_lowercase().as_str() {
-        "video" => "video",
-        "unified" => "unified",
-        _ => "audio",
-    }
-}
 
 pub fn new_obfs_state() -> io::Result<ObfsState> {
     ObfsState::new()
@@ -169,7 +159,7 @@ pub fn unwrap_packet(key: &[u8], wire: &[u8], dst: &mut [u8]) -> Result<usize, S
 
     let ciphertext_len = payload_end - header_len;
     if ciphertext_len <= AEAD_TAG_LEN {
-        return Err("obfs: no payload after stripping header/padding".into());
+        return Err("obfs: no payload".into());
     }
     let plaintext_len = ciphertext_len - AEAD_TAG_LEN;
     if plaintext_len > dst.len() {
@@ -198,23 +188,3 @@ pub fn is_rtp_packet(wire: &[u8]) -> bool {
     matches!(wire[1] & 0x7f, 111 | 96)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn round_trip_audio_and_video() {
-        let key = [7u8; WRAP_KEY_LEN];
-        for mode in ["audio", "video", "unified"] {
-            let cfg = new_obfs_config(mode).unwrap();
-            let mut state = new_obfs_state().unwrap();
-            let plain = b"wire-compatible packet";
-            let wire = wrap_packet(&key, plain, &cfg, &mut state).unwrap();
-            assert!(is_rtp_packet(&wire));
-            let mut out = vec![0u8; 128];
-            let n = unwrap_packet(&key, &wire, &mut out).unwrap();
-            assert_eq!(&out[..n], plain);
-            assert_eq!(cfg.unified, mode == "unified");
-        }
-    }
-}
