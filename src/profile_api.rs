@@ -31,10 +31,19 @@ fn state() -> &'static Mutex<ChallengeState> { CHALLENGES.get_or_init(|| Mutex::
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileChallengeError(pub &'static str);
 
+fn split_remote_host(remote_addr: &str) -> &str {
+    if let Some(rest) = remote_addr.strip_prefix('[') {
+        if let Some((host, suffix)) = rest.split_once(']') {
+            if suffix.starts_with(':') { return host; }
+        }
+        return remote_addr;
+    }
+    let Some((host, _port)) = remote_addr.rsplit_once(':') else { return remote_addr; };
+    if host.is_empty() || host.contains(':') { remote_addr } else { host }
+}
+
 pub fn create_profile_challenge(remote_addr: &str, now: Instant) -> Result<String, ProfileChallengeError> {
-    let host = remote_addr.rsplit_once(':')
-        .filter(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok())
-        .map_or(remote_addr, |(host, _)| host);
+    let host = split_remote_host(remote_addr);
     let mut state = state().lock().unwrap();
     state.attempts.retain(|_, attempt| attempt.window_start.is_some_and(|start| now.duration_since(start) <= RATE_WINDOW));
     let attempt = state.attempts.entry(host.to_owned()).or_default();
@@ -150,6 +159,15 @@ mod tests {
     use crate::server_db::{ClientDevice, PasswordEntry};
 
     #[test]
+    fn remote_host_matches_net_split_host_port_behavior() {
+        assert_eq!(split_remote_host("127.0.0.1:1234"), "127.0.0.1");
+        assert_eq!(split_remote_host("[2001:db8::1]:1234"), "2001:db8::1");
+        assert_eq!(split_remote_host("2001:db8::1"), "2001:db8::1");
+        assert_eq!(split_remote_host("127.0.0.1:not-a-number"), "127.0.0.1");
+        assert_eq!(split_remote_host("malformed"), "malformed");
+    }
+
+    #[test]
     fn challenge_is_rate_limited_and_one_time() {
         let now = Instant::now();
         let nonce = create_profile_challenge("127.0.0.1:1234", now).unwrap();
@@ -166,12 +184,22 @@ mod tests {
     fn unbind_removes_database_devices_and_returns_public_keys() {
         let mut db = Database::default();
         db.devices.insert("d1".into(), ClientDevice { device_id: "d1".into(), pub_key: "AQID".into(), ..Default::default() });
-        let mut entry = PasswordEntry { device_id: "d1".into(), ..Default::default() };
+        let entry = PasswordEntry { device_id: "d1".into(), ..Default::default() };
         db.passwords.insert("pass".into(), entry);
         let removed = unbind_devices(&mut db, "pass", "");
         assert_eq!(removed, vec![("d1".into(), "AQID".into())]);
         assert!(db.devices.is_empty());
         assert!(db.passwords["pass"].device_id.is_empty());
+    }
+
+    #[test]
+    fn unbind_removes_legacy_single_device_when_device_ids_is_absent() {
+        let mut db = Database::default();
+        db.devices.insert("legacy".into(), ClientDevice { device_id: "legacy".into(), pub_key: "AQID".into(), ..Default::default() });
+        db.passwords.insert("pass".into(), PasswordEntry { device_id: "legacy".into(), device_ids: None, ..Default::default() });
+        let removed = unbind_devices(&mut db, "pass", "");
+        assert_eq!(removed, vec![("legacy".into(), "AQID".into())]);
+        assert!(!db.devices.contains_key("legacy"));
     }
 
     #[test]
