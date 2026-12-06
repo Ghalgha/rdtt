@@ -35,6 +35,9 @@ pub fn classify(body: &str) -> VkCallState {
     if !json.is_object() {
         return VkCallState::Unknown("не JSON".into());
     }
+    if !json.is_object() {
+        return VkCallState::Unknown("не JSON".into());
+    }
     if let Some(error) = json.get("error").filter(|value| value.is_object()) {
         let code = opt_int(error.get("error_code"));
         let message = opt_string(error.get("error_msg"));
@@ -67,6 +70,8 @@ mod tests {
     fn classify_matches_vk_call_liveness_source() {
         assert_eq!(classify(""), VkCallState::Unknown("пустой ответ".into()));
         assert_eq!(classify("not-json"), VkCallState::Unknown("не JSON".into()));
+        assert_eq!(classify("[]"), VkCallState::Unknown("не JSON".into()));
+        assert_eq!(classify("42"), VkCallState::Unknown("не JSON".into()));
         assert_eq!(classify("[]"), VkCallState::Unknown("не JSON".into()));
         assert_eq!(classify("42"), VkCallState::Unknown("не JSON".into()));
         assert_eq!(
