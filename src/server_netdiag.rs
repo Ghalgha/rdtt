@@ -96,7 +96,7 @@ pub fn load_or_create_diag_secret(dir: impl AsRef<Path>) -> io::Result<Vec<u8>> 
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+                    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
                 }
                 return Ok(secret);
             }
@@ -107,6 +107,11 @@ pub fn load_or_create_diag_secret(dir: impl AsRef<Path>) -> io::Result<Vec<u8>> 
     rand::rngs::OsRng.try_fill_bytes(&mut secret)
         .map_err(|error| io::Error::other(error.to_string()))?;
     fs::create_dir_all(dir.as_ref())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir.as_ref(), fs::Permissions::from_mode(0o700))?;
+    }
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
