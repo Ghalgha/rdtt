@@ -114,7 +114,6 @@ impl WrapPacketSession {
         self.config = Some(config);
         self.write_state = Some(state);
         self.selected = true;
-        self.note_peer_extension(raw);
         Ok(())
     }
 
@@ -142,6 +141,7 @@ impl WrapPacketSession {
             if !self.replay.accept(&self.key, raw) {
                 return Err("wrap: replay".into());
             }
+            self.note_peer_extension(raw);
             return Ok(n);
         }
 
@@ -167,6 +167,7 @@ impl WrapPacketSession {
                     return Err("wrap: replay".into());
                 }
                 self.select_key(key, key_id, raw, local, remote, false)?;
+                self.note_peer_extension(raw);
                 Ok(n)
             }
         }
