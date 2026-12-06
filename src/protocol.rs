@@ -9,7 +9,7 @@ pub fn request_config<C: ProtocolConn>(
     conn: &mut C, local_port: &str, device_id: &str, password: &str
 ) -> Result<String, String> {
     let payload = format!("GETCONF:{local_port}|{device_id}|{password}");
-    conn.write(payload.as_bytes()).map_err(|e| format!("отправка GETCONF: {e}"))?;
+    conn.write_all(payload.as_bytes()).map_err(|e| format!("отправка GETCONF: {e}"))?;
     conn.set_read_timeout(Some(Duration::from_secs(45)))
         .map_err(|e| format!("установка дедлайна: {e}"))?;
     let mut buffer = [0u8; 4096];
@@ -32,7 +32,7 @@ pub fn request_config<C: ProtocolConn>(
 
 pub fn send_auth<C: ProtocolConn>(conn: &mut C, device_id: &str, password: &str) -> Result<(), String> {
     let payload = format!("AUTH:{device_id}|{password}");
-    conn.write(payload.as_bytes()).map_err(|e| format!("отправка AUTH: {e}"))?;
+    conn.write_all(payload.as_bytes()).map_err(|e| format!("отправка AUTH: {e}"))?;
     Ok(())
 }
 
@@ -40,7 +40,7 @@ pub fn request_raw_config<C: ProtocolConn>(
     conn: &mut C, device_id: &str, password: &str
 ) -> Result<(String, String, i32), String> {
     let payload = format!("GETCONF_RAW:{device_id}|{password}");
-    conn.write(payload.as_bytes()).map_err(|e| format!("отправка GETCONF_RAW: {e}"))?;
+    conn.write_all(payload.as_bytes()).map_err(|e| format!("отправка GETCONF_RAW: {e}"))?;
     conn.set_read_timeout(Some(Duration::from_secs(45)))
         .map_err(|e| format!("установка дедлайна: {e}"))?;
     let mut buffer = [0u8; 4096];
