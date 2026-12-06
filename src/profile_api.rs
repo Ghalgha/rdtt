@@ -158,7 +158,7 @@ mod tests {
         let proof = hex::encode(profile_proof("secret", "status", "device", &nonce));
         assert!(authenticate_profile_request(&db, "status", "device", &nonce, &profile_key_id("secret"), &proof, now).is_some());
         assert!(authenticate_profile_request(&db, "status", "device", &nonce, &profile_key_id("secret"), &proof, now).is_none());
-        for _ in 1..RATE_LIMIT { create_profile_challenge("127.0.0.2:1", now).unwrap(); }
+        for _ in 0..RATE_LIMIT { create_profile_challenge("127.0.0.2:1", now).unwrap(); }
         assert_eq!(create_profile_challenge("127.0.0.2:1", now).unwrap_err().0, "Too many requests");
     }
 
