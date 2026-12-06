@@ -212,3 +212,103 @@ impl RawRouter {
         }
     }
 }
+
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct IfReq {
+    name: [libc::c_char; libc::IFNAMSIZ],
+    flags: libc::c_short,
+    padding: [u8; 22],
+}
+
+#[cfg(target_os = "linux")]
+fn create_basic_tun_file(name: &str, nonblock: bool) -> std::io::Result<File> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let path = CString::new("/dev/net/tun").unwrap();
+    let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let file = unsafe { File::from_raw_fd(fd) };
+    let interface = CString::new(name).map_err(|error| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, error)
+    })?;
+    if interface.as_bytes().len() >= libc::IFNAMSIZ {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "interface name too long"));
+    }
+
+    let mut request = IfReq {
+        name: [0; libc::IFNAMSIZ],
+        flags: (libc::IFF_TUN | libc::IFF_NO_PI) as libc::c_short,
+        padding: [0; 22],
+    };
+    for (index, byte) in interface.as_bytes_with_nul().iter().enumerate() {
+        request.name[index] = *byte as libc::c_char;
+    }
+
+    const TUNSETIFF: libc::c_ulong = 0x400454ca;
+    if unsafe { libc::ioctl(file.as_raw_fd(), TUNSETIFF, &mut request) } < 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            format!("TUNSETIFF: {}", std::io::Error::last_os_error()),
+        ));
+    }
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let flags = if nonblock { flags | libc::O_NONBLOCK } else { flags & !libc::O_NONBLOCK };
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(file)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn create_basic_tun_file(_name: &str, _nonblock: bool) -> std::io::Result<File> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "TUN creation is supported only on Linux",
+    ))
+}
+
+fn create_raw_tun_file(name: &str) -> std::io::Result<File> {
+    create_basic_tun_file(name, false)
+}
+
+pub fn new_raw_router() -> Result<Arc<RawRouter>, String> {
+    use crate::nat::setup_raw_nat;
+    use crate::server_core::{RAW_IFACE_NAME, RAW_MTU, RAW_SERVER_CIDR};
+    use crate::utilities::{run_cmd, run_cmd_silent};
+    use std::time::Duration;
+
+    run_cmd_silent("ip", &["link", "del", RAW_IFACE_NAME]);
+    thread::sleep(Duration::from_millis(100));
+
+    let tun_file = create_raw_tun_file(RAW_IFACE_NAME)
+        .map_err(|error| format!("raw TUN: {error}"))?;
+    let mtu = RAW_MTU.to_string();
+    let commands = [
+        vec!["ip", "addr", "add", RAW_SERVER_CIDR, "dev", RAW_IFACE_NAME],
+        vec!["ip", "link", "set", "mtu", mtu.as_str(), "dev", RAW_IFACE_NAME],
+        vec!["ip", "link", "set", RAW_IFACE_NAME, "up"],
+    ];
+    for command in commands {
+        let (output, error) = run_cmd(command[0], &command[1..]);
+        if error.is_some() && !output.contains("File exists") {
+            return Err(format!("{}: {}", command.join(" "), output));
+        }
+    }
+
+    setup_raw_nat(RAW_IFACE_NAME)?;
+    let router = RawRouter::new(tun_file)
+        .map_err(|error| format!("raw TUN router: {error}"))?;
+    eprintln!(
+        "[RAW] TUN {} поднят ({}), MTU {}",
+        RAW_IFACE_NAME, RAW_SERVER_CIDR, RAW_MTU
+    );
+    Ok(router)
+}
