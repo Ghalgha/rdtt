@@ -27,11 +27,13 @@ pub fn load_profile_from_disk() -> Result<SavedProfile, String> {
 }
 
 pub fn get_random_profile() -> Profile {
-    let index = thread_rng().gen_range(0..PROFILE_LIST.len());
-    PROFILE_LIST[index].clone()
+    let profiles = profile_list();
+    let index = thread_rng().gen_range(0..profiles.len());
+    profiles[index].clone()
 }
 
-pub const PROFILE_LIST: [Profile; 9] = [
+pub fn profile_list() -> [Profile; 9] { [
+
     Profile {
         user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36".into(),
         sec_ch_ua: r#""Chromium";v="146", "Not-A.Brand";v="24", "Google Chrome";v="146""#.into(),
@@ -86,7 +88,7 @@ pub const PROFILE_LIST: [Profile; 9] = [
         sec_ch_ua_mobile: "?0".into(),
         sec_ch_ua_platform: r#""Linux""#.into(),
     },
-];
+] }
 
 #[cfg(test)]
 mod tests {
@@ -94,6 +96,6 @@ mod tests {
     #[test]
     fn random_profile_is_one_of_source_profiles() {
         let profile = get_random_profile();
-        assert!(PROFILE_LIST.iter().any(|candidate| candidate.user_agent == profile.user_agent));
+        assert!(profile_list().iter().any(|candidate| candidate.user_agent == profile.user_agent));
     }
 }
