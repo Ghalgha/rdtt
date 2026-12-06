@@ -8,3 +8,4 @@ pub mod server_keys;
 pub mod server_core;
 pub mod socks_wg;
 pub mod wrap_key_store;
+pub mod server_db;
