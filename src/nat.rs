@@ -8,7 +8,7 @@ use crate::utilities::{command_exists, get_default_interface};
 static NAT_TYPE: OnceLock<RwLock<String>> = OnceLock::new();
 
 fn nat_type_storage() -> &'static RwLock<String> {
-    NAT_TYPE.get_or_init(|| RwLock::new(String::new()))
+    NAT_TYPE.get_or_init(|| RwLock::new("Инициализация...".to_string()))
 }
 
 pub fn nat_type() -> String {
