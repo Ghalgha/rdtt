@@ -1,7 +1,6 @@
 use rand::Rng;
 use serde_json::json;
 use std::io;
-use std::net::IpAddr;
 use std::path::Path;
 
 /// Writes the Android VK CAPTCHA profile using the Android-generated UA and display metrics.
