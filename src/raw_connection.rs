@@ -1,0 +1,325 @@
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::credential_connections::{
+    CredentialConnection, track_credential_connection,
+};
+use crate::raw_downlink::RawRouter;
+use crate::server_core::RAW_MTU;
+use crate::server_db::{self, ClientDevice};
+use crate::server_runtime::{
+    self, ACTIVE_CONNS, TOTAL_BYTES_FROM_CLIENT, TOTAL_CONNS,
+};
+use crate::wrap_key_store::wrap_key_id;
+
+const KEEPALIVE_PONG: &[u8] = &[0xFF];
+const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+
+struct TcpCredentialConnection(TcpStream);
+
+impl CredentialConnection for TcpCredentialConnection {
+    fn close(&self) {
+        let _ = self.0.shutdown(Shutdown::Both);
+    }
+}
+
+fn answer_keepalive(connection: &mut TcpStream, received: usize) {
+    if received >= 2 {
+        let _ = connection.write(KEEPALIVE_PONG);
+    }
+}
+
+/// Handles one raw-IP client connection, including GETCONF_RAW/AUTH,
+/// credential binding, raw-IP assignment and packet forwarding.
+pub fn handle_conn_raw(
+    mut client_conn: TcpStream,
+    router: Arc<RawRouter>,
+    dns: &str,
+    cancelled: &AtomicBool,
+) {
+    TOTAL_CONNS.fetch_add(1, Ordering::Relaxed);
+    ACTIVE_CONNS.fetch_add(1, Ordering::Relaxed);
+    struct ActiveConnection;
+    impl Drop for ActiveConnection {
+        fn drop(&mut self) {
+            ACTIVE_CONNS.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    let _active = ActiveConnection;
+
+    let mut handshake = [0u8; 1600];
+    if client_conn
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .is_err()
+    {
+        return;
+    }
+    let received = match client_conn.read(&mut handshake) {
+        Ok(count) => count,
+        Err(_) => return,
+    };
+    let _ = client_conn.set_read_timeout(None);
+
+    let first = String::from_utf8_lossy(&handshake[..received]);
+    let (is_get_conf, payload) = if let Some(value) = first.strip_prefix("GETCONF_RAW:") {
+        (true, value)
+    } else if let Some(value) = first.strip_prefix("AUTH:") {
+        (false, value)
+    } else {
+        return;
+    };
+    let parts: Vec<&str> = payload.trim().split('|').collect();
+    let device_id = parts.first().copied().unwrap_or("unknown");
+    let password = parts.get(1).copied().unwrap_or("");
+
+    let local = client_conn.local_addr().ok().map(|value| value.to_string());
+    let remote = client_conn.peer_addr().ok().map(|value| value.to_string());
+    if !crate::server_obfs::connection_credential_matches(
+        local.as_deref(),
+        remote.as_deref(),
+        password,
+    ) {
+        let _ = client_conn.write(b"DENIED:wrong_password");
+        return;
+    }
+
+    let assigned_ip = if is_get_conf {
+        let mut db = server_runtime::runtime().db.lock().unwrap();
+        let is_main_password = !password.is_empty() && password == db.main_password;
+        let is_generated_password = db.passwords.contains_key(password);
+        let valid = is_main_password
+            || db.passwords.get(password).is_some_and(|entry| {
+                !server_db::is_password_expired(Some(entry), server_db::unix_now())
+            });
+
+        if valid && is_generated_password
+            && db.passwords.get(password).is_some_and(|entry| entry.is_deactivated)
+        {
+            let _ = client_conn.write(b"DENIED:deactivated");
+            return;
+        }
+        if valid && is_generated_password
+            && !db.passwords.get_mut(password).is_some_and(|entry| {
+                entry.can_connect_and_bind(device_id)
+            })
+        {
+            let _ = client_conn.write(b"DENIED:device_mismatch");
+            return;
+        }
+        if !valid {
+            let expired = db.passwords.get(password).is_some_and(|entry| {
+                server_db::is_password_expired(Some(entry), server_db::unix_now())
+            });
+            let _ = if expired {
+                client_conn.write(b"DENIED:expired")
+            } else {
+                client_conn.write(b"DENIED:wrong_password")
+            };
+            return;
+        }
+        if is_generated_password {
+            let _ = server_runtime::save_db_locked(&db);
+        }
+
+        if !db.devices.contains_key(device_id) {
+            let mut device = ClientDevice {
+                device_id: device_id.to_owned(),
+                ip: server_db::get_next_ip(&db),
+                raw_ip: server_db::get_next_raw_ip(&db),
+                ..ClientDevice::default()
+            };
+            device.owner_id = wrap_key_id(password);
+            device.raw_owner_id = wrap_key_id(password);
+            db.devices.insert(device_id.to_owned(), device);
+            let _ = server_runtime::save_db_locked(&db);
+        } else {
+            let needs_raw_ip = db.devices.get(device_id).is_some_and(|device| device.raw_ip.is_empty());
+            let next_raw_ip = if needs_raw_ip {
+                Some(server_db::get_next_raw_ip(&db))
+            } else {
+                None
+            };
+            if let Some(device) = db.devices.get_mut(device_id) {
+                device.owner_id = wrap_key_id(password);
+                device.raw_owner_id = wrap_key_id(password);
+                if let Some(next_ip) = next_raw_ip {
+                    device.raw_ip = next_ip;
+                }
+            }
+            let _ = server_runtime::save_db_locked(&db);
+        }
+
+        db.devices
+            .get(device_id)
+            .map(|device| device.raw_ip.clone())
+            .unwrap_or_default()
+    } else {
+        let mut db = server_runtime::runtime().db.lock().unwrap();
+        let is_main_password = !password.is_empty() && password == db.main_password;
+        let generated = db.passwords.get(password);
+        let valid = is_main_password
+            || generated.is_some_and(|entry| {
+                !server_db::is_password_expired(Some(entry), server_db::unix_now())
+                    && !entry.is_deactivated
+            });
+        let mut bound = is_main_password;
+        if valid {
+            if let Some(entry) = db.passwords.get(password) {
+                if !is_main_password {
+                    bound = entry.device_id == device_id
+                        || entry.device_ids.as_ref().is_some_and(|ids| {
+                            ids.iter().any(|id| id == device_id)
+                        });
+                }
+            }
+        }
+        if !valid || !bound {
+            let _ = client_conn.write(b"DENIED:device_mismatch");
+            return;
+        }
+
+        let needs_raw_ip = db.devices.get(device_id).is_some_and(|device| device.raw_ip.is_empty());
+        if needs_raw_ip {
+            let next_ip = server_db::get_next_raw_ip(&db);
+            if let Some(device) = db.devices.get_mut(device_id) {
+                device.owner_id = wrap_key_id(password);
+                device.raw_owner_id = wrap_key_id(password);
+                device.raw_ip = next_ip;
+            }
+            let _ = server_runtime::save_db_locked(&db);
+        } else if let Some(device) = db.devices.get_mut(device_id) {
+            device.owner_id = wrap_key_id(password);
+            device.raw_owner_id = wrap_key_id(password);
+        }
+        db.devices
+            .get(device_id)
+            .map(|device| device.raw_ip.clone())
+            .unwrap_or_default()
+    };
+
+    if is_get_conf {
+        if assigned_ip.is_empty() {
+            let _ = client_conn.write(b"NOCONF");
+            return;
+        }
+        let response = format!("RAWCONF:{assigned_ip}|{dns}|{RAW_MTU}");
+        if client_conn.write(response.as_bytes()).is_err() {
+            return;
+        }
+    } else if assigned_ip.is_empty() {
+        return;
+    }
+
+    let credential_connection = Arc::new(TcpCredentialConnection(
+        match client_conn.try_clone() {
+            Ok(connection) => connection,
+            Err(_) => return,
+        },
+    ));
+    let _credential_registration =
+        track_credential_connection(password, device_id, credential_connection);
+
+    let writer = match client_conn.try_clone() {
+        Ok(connection) => connection,
+        Err(_) => return,
+    };
+    let worker = router.register(
+        &assigned_ip,
+        Box::new(writer),
+        device_id.to_owned(),
+    );
+    struct WorkerRegistration {
+        router: Arc<RawRouter>,
+        ip: String,
+        worker: Arc<std::sync::Mutex<crate::raw_downlink::DownlinkWorker>>,
+    }
+    impl Drop for WorkerRegistration {
+        fn drop(&mut self) {
+            self.router.unregister(&self.ip, &self.worker);
+        }
+    }
+    let _worker_registration = WorkerRegistration {
+        router: Arc::clone(&router),
+        ip: assigned_ip.clone(),
+        worker,
+    };
+
+    eprintln!(
+        "[RAW] Сессия {device_id} зарегистрирована (ip={assigned_ip}, getConf={is_get_conf})"
+    );
+    server_runtime::track_active_device(device_id);
+    struct DeviceRegistration(String);
+    impl Drop for DeviceRegistration {
+        fn drop(&mut self) {
+            server_runtime::untrack_active_device(&self.0);
+        }
+    }
+    let _device_registration = DeviceRegistration(device_id.to_owned());
+
+    let assigned_address = match assigned_ip.parse::<std::net::Ipv4Addr>() {
+        Ok(address) => address.octets(),
+        Err(_) => return,
+    };
+    let mut buffer = crate::buffers::get_buf();
+    let mut last_activity = Instant::now();
+
+    loop {
+        if cancelled.load(Ordering::Relaxed) {
+            return;
+        }
+        if client_conn
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .is_err()
+        {
+            return;
+        }
+        let count = match client_conn.read(buffer.as_mut_slice()) {
+            Ok(count) => count,
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => {
+                if cancelled.load(Ordering::Relaxed) || last_activity.elapsed() > IDLE_TIMEOUT {
+                    return;
+                }
+                continue;
+            }
+            Err(_) => return,
+        };
+        last_activity = Instant::now();
+
+        if count > 0 && buffer[0] == 0xFF {
+            answer_keepalive(&mut client_conn, count);
+            continue;
+        }
+        if buffer[..count].starts_with(b"DISCONNECT_RAW:") {
+            return;
+        }
+        if count < 20
+            || buffer[0] >> 4 != 4
+            || buffer[12..16] != assigned_address
+        {
+            continue;
+        }
+
+        TOTAL_BYTES_FROM_CLIENT.fetch_add(count as i64, Ordering::Relaxed);
+        server_runtime::add_raw_uplink_bytes(device_id, count as i64);
+        if router.write_uplink(&buffer[..count]).is_err() {
+            if router
+                .uplink_error_logged
+                .compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+            {
+                eprintln!("[RAW] Ошибка записи в TUN (ip={assigned_ip})");
+            }
+        } else if router
+            .first_uplink
+            .compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            eprintln!(
+                "[RAW] Первый uplink-пакет от {assigned_ip} записан в TUN ({count} байт)"
+            );
+        }
+    }
+}

@@ -88,6 +88,16 @@ pub fn save_db() -> Result<(), String> {
     server_db::save_database(path, &db)
 }
 
+pub fn save_db_locked(db: &Database) -> Result<(), String> {
+    let path = runtime()
+        .db_file
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "database is not initialized".to_string())?;
+    server_db::save_database(path, db)
+}
+
 pub fn refresh_wrap_keys_from_db() -> Result<(), String> {
     let db = runtime().db.lock().unwrap();
     let now = server_db::unix_now();

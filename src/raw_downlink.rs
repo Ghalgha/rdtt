@@ -95,8 +95,8 @@ struct RawClientSessions {
 pub struct RawRouter {
     file: Mutex<File>,
     sessions: Mutex<HashMap<String, RawClientSessions>>,
-    uplink_error_logged: AtomicU32,
-    first_uplink: AtomicU32,
+    pub(crate) uplink_error_logged: AtomicU32,
+    pub(crate) first_uplink: AtomicU32,
     first_downlink: AtomicU32,
     no_session_logged: AtomicU32,
 }
