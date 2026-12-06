@@ -32,14 +32,20 @@ fn state() -> &'static Mutex<ChallengeState> { CHALLENGES.get_or_init(|| Mutex::
 pub struct ProfileChallengeError(pub &'static str);
 
 fn split_remote_host(remote_addr: &str) -> &str {
-    if let Some(rest) = remote_addr.strip_prefix('[') {
-        if let Some((host, suffix)) = rest.split_once(']') {
-            if suffix.starts_with(':') { return host; }
-        }
+    let Some(colon) = remote_addr.rfind(':') else { return remote_addr; };
+    let (host, bracket_start, bracket_end) = if remote_addr.starts_with('[') {
+        let Some(end) = remote_addr.find(']') else { return remote_addr; };
+        if end + 1 != colon { return remote_addr; }
+        (&remote_addr[1..end], 1, end + 1)
+    } else {
+        let host = &remote_addr[..colon];
+        if host.contains(':') { return remote_addr; }
+        (host, 0, 0)
+    };
+    if remote_addr[bracket_start..].contains('[') || remote_addr[bracket_end..].contains(']') {
         return remote_addr;
     }
-    let Some((host, _port)) = remote_addr.rsplit_once(':') else { return remote_addr; };
-    if host.is_empty() || host.contains(':') { remote_addr } else { host }
+    host
 }
 
 pub fn create_profile_challenge(remote_addr: &str, now: Instant) -> Result<String, ProfileChallengeError> {
@@ -164,6 +170,12 @@ mod tests {
         assert_eq!(split_remote_host("[2001:db8::1]:1234"), "2001:db8::1");
         assert_eq!(split_remote_host("2001:db8::1"), "2001:db8::1");
         assert_eq!(split_remote_host("127.0.0.1:not-a-number"), "127.0.0.1");
+        assert_eq!(split_remote_host(":1234"), "");
+        assert_eq!(split_remote_host("127.0.0.1:"), "127.0.0.1");
+        assert_eq!(split_remote_host("[2001:db8::1]:not-a-number"), "2001:db8::1");
+        assert_eq!(split_remote_host("[2001:db8::1]:12:34"), "[2001:db8::1]:12:34");
+        assert_eq!(split_remote_host("[2001:db8::1]x:1234"), "[2001:db8::1]x:1234");
+        assert_eq!(split_remote_host("127.0.0.1:12]34"), "127.0.0.1:12]34");
         assert_eq!(split_remote_host("malformed"), "malformed");
     }
 
