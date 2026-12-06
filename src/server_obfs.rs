@@ -45,10 +45,10 @@ pub fn connection_credential_matches(
 
 
 use crate::obfs::{
-    is_rtp_packet, new_obfs_config, new_obfs_state, obfs_peer_accepts_dual,
-    obfs_peer_wants_extension, unwrap_packet, wrap_packet, ObfsConfig, ReplayWindow,
+    is_rtp_packet, new_obfs_config, new_obfs_state, unwrap_packet, wrap_packet, ObfsConfig,
+    ReplayWindow,
 };
-use crate::rtp_streams::ObfsState;
+use crate::rtp_streams::{obfs_peer_accepts_dual, obfs_peer_wants_extension, ObfsState};
 use crate::wrap_key_store::{zero_bytes, WrapKeyStore};
 
 /// Per-peer state corresponding to the Go wrapPacketConn.
