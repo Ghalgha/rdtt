@@ -2,10 +2,16 @@ use std::fs;
 use std::process::{Command, Stdio};
 use std::sync::{OnceLock, RwLock};
 
+use chrono::Local;
+
 use crate::server_core::{RAW_SERVER_CIDR, WG_SERVER_CIDR};
 use crate::utilities::{command_exists, get_default_interface};
 
 static NAT_TYPE: OnceLock<RwLock<String>> = OnceLock::new();
+
+fn log_line(message: &str) {
+    eprintln!("{} {message}", Local::now().format("%Y/%m/%d %H:%M:%S"));
+}
 
 fn nat_type_storage() -> &'static RwLock<String> {
     NAT_TYPE.get_or_init(|| RwLock::new("Инициализация...".to_string()))
@@ -32,14 +38,14 @@ fn run_silent(program: &str, args: &[&str]) {
         .status();
 }
 
-/// Configures masquerading and forwarding for the WireGuard interface.
+// ==================== NAT ====================
 pub fn setup_full_cone_nat(wg_iface: &str) -> Result<(), String> {
-    eprintln!("[NAT] ══════════════════════════════════════");
+    log_line("[NAT] ══════════════════════════════════════");
 
     let _ = fs::write("/proc/sys/net/ipv4/ip_forward", b"1");
 
     let ext_iface = get_default_interface();
-    eprintln!("[NAT] Внешний: {ext_iface}");
+    log_line(&format!("[NAT] Внешний: {ext_iface}"));
 
     if command_exists("iptables") {
         for _ in 0..5 {
@@ -69,10 +75,10 @@ pub fn setup_full_cone_nat(wg_iface: &str) -> Result<(), String> {
     } else {
         let message = "NAT не настроен: нет iptables/nft";
         set_nat_type(message);
-        eprintln!("[NAT] WARNING: {message}");
+        log_line(&format!("[NAT] WARNING: {message}"));
     }
 
-    eprintln!("[NAT] Режим: {}", nat_type());
+    log_line(&format!("[NAT] Режим: {}", nat_type()));
     eprintln!("[NAT] ══════════════════════════════════════");
     Ok(())
 }
@@ -108,10 +114,9 @@ fn setup_nft_nat(ext_iface: &str) {
     );
 }
 
-/// Configures NAT for the raw-IP TUN interface, independently of the WG path.
 pub fn setup_raw_nat(raw_iface: &str) -> Result<(), String> {
     let ext_iface = get_default_interface();
-    eprintln!("[RAW-NAT] Внешний: {ext_iface}");
+    log_line(&format!("[RAW-NAT] Внешний: {ext_iface}"));
 
     if command_exists("iptables") {
         for _ in 0..5 {
