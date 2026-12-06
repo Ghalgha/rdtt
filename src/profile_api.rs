@@ -94,23 +94,30 @@ pub fn authenticate_profile_request(
 
 /// Removes a device binding from a password entry and returns the IDs removed
 /// from the database so the caller can remove their active WireGuard peers.
-pub fn unbind_devices(entry: &mut PasswordEntry, target_device_id: &str, db: &mut Database) -> Vec<(String, String)> {
+pub fn unbind_devices(db: &mut Database, password: &str, target_device_id: &str) -> Vec<(String, String)> {
     let mut removed = Vec::new();
+    let (passwords, devices) = (&mut db.passwords, &mut db.devices);
+    let Some(entry) = passwords.get_mut(password) else { return removed; };
     if target_device_id.is_empty() {
         if !entry.device_id.is_empty() {
-            remove_device(db, &entry.device_id, &mut removed);
+            if let Some(device) = devices.remove(&entry.device_id) {
+                removed.push((entry.device_id.clone(), device.pub_key));
+            }
             entry.device_id.clear();
         }
         if let Some(ids) = entry.device_ids.take() {
-            for id in ids { remove_device(db, &id, &mut removed); }
+            for id in ids {
+                if let Some(device) = devices.remove(&id) { removed.push((id, device.pub_key)); }
+            }
         }
     } else {
         if entry.device_id == target_device_id { entry.device_id.clear(); }
         let ids = entry.device_ids.take().unwrap_or_default();
         let mut kept = Vec::new();
         for id in ids {
-            if id == target_device_id { remove_device(db, &id, &mut removed); }
-            else { kept.push(id); }
+            if id == target_device_id {
+                if let Some(device) = devices.remove(&id) { removed.push((id, device.pub_key)); }
+            } else { kept.push(id); }
         }
         entry.device_ids = Some(kept.clone());
         entry.device_id = match kept.len() {
@@ -160,7 +167,8 @@ mod tests {
         let mut db = Database::default();
         db.devices.insert("d1".into(), ClientDevice { device_id: "d1".into(), pub_key: "AQID".into(), ..Default::default() });
         let mut entry = PasswordEntry { device_id: "d1".into(), ..Default::default() };
-        let removed = unbind_devices(&mut entry, "", &mut db);
+        db.passwords.insert("pass".into(), entry);
+        let removed = unbind_devices(&mut db, "pass", "");
         assert_eq!(removed, vec![("d1".into(), "AQID".into())]);
         assert!(db.devices.is_empty());
         assert!(entry.device_id.is_empty());
