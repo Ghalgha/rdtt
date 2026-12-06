@@ -31,7 +31,7 @@ pub fn get_random_profile() -> Profile {
     PROFILE_LIST[index].clone()
 }
 
-pub const PROFILE_LIST: [Profile; 8] = [
+pub const PROFILE_LIST: [Profile; 9] = [
     Profile {
         user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36".into(),
         sec_ch_ua: r#""Chromium";v="146", "Not-A.Brand";v="24", "Google Chrome";v="146""#.into(),
@@ -77,6 +77,12 @@ pub const PROFILE_LIST: [Profile; 8] = [
     Profile {
         user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36".into(),
         sec_ch_ua: r#""Chromium";v="146", "Not-A.Brand";v="24", "Google Chrome";v="146""#.into(),
+        sec_ch_ua_mobile: "?0".into(),
+        sec_ch_ua_platform: r#""Linux""#.into(),
+    },
+    Profile {
+        user_agent: "Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36".into(),
+        sec_ch_ua: r#""Chromium";v="144", "Not-A.Brand";v="8", "Google Chrome";v="144""#.into(),
         sec_ch_ua_mobile: "?0".into(),
         sec_ch_ua_platform: r#""Linux""#.into(),
     },
