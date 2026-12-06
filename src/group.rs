@@ -34,7 +34,7 @@ pub fn worker_retry_delay(attempt: u32) -> Duration {
 
 pub fn parse_hashes(raw: &str) -> Vec<String> {
     let mut result = Vec::new();
-    for hash in raw.split(|c: char| matches!(c, ',' | ';' | '\\n' | '\\r' | '\\t' | ' ')) {
+    for hash in raw.split(|c: char| matches!(c, ',' | ';' | '\n' | '\r' | '\t' | ' ')) {
         let hash = normalize_vk_join_hash(hash);
         if !hash.is_empty() && !result.contains(&hash) {
             result.push(hash);
