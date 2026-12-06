@@ -42,3 +42,176 @@ pub fn connection_credential_matches(
         .get(&binding_id)
         .is_some_and(|value| value == &format!("pass:{}", wrap_key_id(password)))
 }
+
+
+use crate::obfs::{
+    is_rtp_packet, new_obfs_config, new_obfs_state, obfs_peer_accepts_dual,
+    obfs_peer_wants_extension, unwrap_packet, wrap_packet, ObfsConfig, ReplayWindow,
+};
+use crate::rtp_streams::ObfsState;
+use crate::wrap_key_store::{zero_bytes, WrapKeyStore};
+
+/// Per-peer state corresponding to the Go wrapPacketConn.
+pub struct WrapPacketSession {
+    key: Vec<u8>,
+    key_id: String,
+    binding_id: String,
+    selected: bool,
+    config: Option<ObfsConfig>,
+    write_state: Option<ObfsState>,
+    replay: ReplayWindow,
+    peer_extension: bool,
+    peer_dual: bool,
+}
+
+impl Default for WrapPacketSession {
+    fn default() -> Self {
+        Self {
+            key: Vec::new(),
+            key_id: String::new(),
+            binding_id: String::new(),
+            selected: false,
+            config: None,
+            write_state: None,
+            replay: ReplayWindow::default(),
+            peer_extension: false,
+            peer_dual: false,
+        }
+    }
+}
+
+impl WrapPacketSession {
+    fn select_key(
+        &mut self,
+        key: Vec<u8>,
+        key_id: String,
+        raw: &[u8],
+        local: &str,
+        remote: &str,
+        reset_replay: bool,
+    ) -> Result<(), String> {
+        if reset_replay {
+            self.replay = ReplayWindow::default();
+            self.peer_dual = false;
+        }
+        let config = new_obfs_config("audio")
+            .map_err(|error| format!("wrap: random config: {error}"))?;
+        let mut config = config;
+        if raw.len() > 1 {
+            config.payload_type = raw[1] & 0x7f;
+            if config.payload_type == 96 {
+                config.padding_max = 60;
+            }
+        }
+        let mut state = new_obfs_state()
+            .map_err(|error| format!("wrap: random state: {error}"))?;
+        state.announce_dual();
+        zero_bytes(&mut self.key);
+        self.key = key;
+        self.key_id = key_id.clone();
+        self.binding_id = wrap_connection_binding_id(Some(local), Some(remote));
+        bind_wrap_credential(&self.binding_id, &key_id);
+        self.config = Some(config);
+        self.write_state = Some(state);
+        self.selected = true;
+        self.note_peer_extension(raw);
+        Ok(())
+    }
+
+    fn note_peer_extension(&mut self, raw: &[u8]) {
+        if obfs_peer_wants_extension(raw) {
+            self.peer_extension = true;
+        }
+        if obfs_peer_accepts_dual(raw) || self.replay.paired() {
+            self.peer_dual = true;
+        }
+    }
+
+    /// Decrypt one incoming RTP-obfs datagram, selecting or refreshing its key.
+    pub fn read_packet(
+        &mut self,
+        keys: &WrapKeyStore,
+        raw: &[u8],
+        dst: &mut [u8],
+        local: &str,
+        remote: &str,
+    ) -> Result<usize, String> {
+        if !self.selected {
+            let (key, key_id, n) = keys.unwrap(raw, dst)?;
+            self.select_key(key, key_id, raw, local, remote, false)?;
+            if !self.replay.accept(&self.key, raw) {
+                return Err("wrap: replay".into());
+            }
+            return Ok(n);
+        }
+
+        match unwrap_packet(&self.key, raw, dst) {
+            Ok(n) => {
+                if !self.replay.accept(&self.key, raw) {
+                    return Err("wrap: replay".into());
+                }
+                self.note_peer_extension(raw);
+                Ok(n)
+            }
+            Err(original_error) => {
+                let (key, key_id, n) = match keys.unwrap(raw, dst) {
+                    Ok(value) => value,
+                    Err(_) => return Err(format!("obfs unwrap: {original_error}")),
+                };
+                let changed = key != self.key;
+                if changed {
+                    self.replay = ReplayWindow::default();
+                    self.peer_dual = false;
+                }
+                if !self.replay.accept(&key, raw) {
+                    return Err("wrap: replay".into());
+                }
+                self.select_key(key, key_id, raw, local, remote, false)?;
+                Ok(n)
+            }
+        }
+    }
+
+    /// Encrypt one outgoing payload using the negotiated peer extensions.
+    pub fn write_packet(&mut self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        if !self.selected || self.key.len() != crate::WRAP_KEY_LEN {
+            return Err("wrap: key not selected".into());
+        }
+        if self.config.is_none() || self.write_state.is_none() {
+            let config = new_obfs_config("audio")
+                .map_err(|error| format!("wrap: random config: {error}"))?;
+            let mut state = new_obfs_state()
+                .map_err(|error| format!("wrap: random state: {error}"))?;
+            state.announce_dual();
+            self.config = Some(config);
+            self.write_state = Some(state);
+        }
+        let config = self.config.as_ref().unwrap();
+        let state = self.write_state.as_mut().unwrap();
+        if self.peer_extension {
+            state.enable_extension();
+        }
+        if self.peer_dual {
+            state.enable_dual(&self.key, config.ssrc);
+        }
+        wrap_packet(&self.key, payload, config, state)
+            .map_err(|error| format!("obfs wrap: {error}"))
+    }
+
+    pub fn key_id(&self) -> &str {
+        &self.key_id
+    }
+}
+
+impl Drop for WrapPacketSession {
+    fn drop(&mut self) {
+        if !self.binding_id.is_empty() {
+            unbind_wrap_credential(&self.binding_id);
+        }
+        zero_bytes(&mut self.key);
+    }
+}
+
+pub fn is_wrapped_rtp_packet(raw: &[u8]) -> bool {
+    is_rtp_packet(raw)
+}
