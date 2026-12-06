@@ -4,11 +4,6 @@ use chrono::Local;
 fn log_println(message: &str) {
     eprintln!("{} {message}", Local::now().format("%Y/%m/%d %H:%M:%S"));
 }
-use chrono::Local;
-
-fn log_println(message: &str) {
-    eprintln!("{} {message}", Local::now().format("%Y/%m/%d %H:%M:%S"));
-}
 
 /// Applies the TCP BBR settings used by the original server.
 pub fn enable_bbr() {

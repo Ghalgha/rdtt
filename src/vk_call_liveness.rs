@@ -35,9 +35,6 @@ pub fn classify(body: &str) -> VkCallState {
     if !json.is_object() {
         return VkCallState::Unknown("не JSON".into());
     }
-    if !json.is_object() {
-        return VkCallState::Unknown("не JSON".into());
-    }
     if let Some(error) = json.get("error").filter(|value| value.is_object()) {
         let code = opt_int(error.get("error_code"));
         let message = opt_string(error.get("error_msg"));
@@ -72,8 +69,6 @@ mod tests {
         assert_eq!(classify("not-json"), VkCallState::Unknown("не JSON".into()));
         assert_eq!(classify("[]"), VkCallState::Unknown("не JSON".into()));
         assert_eq!(classify("42"), VkCallState::Unknown("не JSON".into()));
-        assert_eq!(classify("[]"), VkCallState::Unknown("не JSON".into()));
-        assert_eq!(classify("42"), VkCallState::Unknown("не JSON".into()));
         assert_eq!(
             classify(r#"{"error":{"error_code":5,"error_msg":"expired"}}"#),
             VkCallState::Unknown("token: expired".into())
@@ -86,13 +81,7 @@ mod tests {
             classify(r#"{"error":{"error_code":7,"error_msg":"denied"}}"#),
             VkCallState::Unknown("VK 7: denied".into())
         );
-        assert_eq!(
-            classify(r#"{"response":{}}"#),
-            VkCallState::Alive
-        );
-        assert_eq!(
-            classify(r#"{}"#),
-            VkCallState::Unknown("нет response".into())
-        );
+        assert_eq!(classify(r#"{"response":{}}"#), VkCallState::Alive);
+        assert_eq!(classify("{}"), VkCallState::Unknown("нет response".into()));
     }
 }
