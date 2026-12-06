@@ -79,7 +79,7 @@ pub fn setup_full_cone_nat(wg_iface: &str) -> Result<(), String> {
     }
 
     log_line(&format!("[NAT] Режим: {}", nat_type()));
-    eprintln!("[NAT] ══════════════════════════════════════");
+    log_line("[NAT] ══════════════════════════════════════");
     Ok(())
 }
 
