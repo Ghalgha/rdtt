@@ -14,3 +14,5 @@ pub mod errhint;
 pub mod vk_anon_disabled;
 pub mod profiles;
 pub mod namegen;
+pub mod stats;
+pub mod raw_diag;
