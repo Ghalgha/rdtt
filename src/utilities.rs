@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::fs;
-use std::io;
-use std::process::Command;
+use std::io::{self, Read};
+use std::process::{Command, Stdio};
 
 pub fn load_optional_secret(value: &str, path: &str) -> Result<String, String> {
     if path.is_empty() {
@@ -15,6 +15,49 @@ pub fn load_optional_secret(value: &str, path: &str) -> Result<String, String> {
     Ok(secret)
 }
 
+#[cfg(unix)]
+pub fn run_cmd(name: &str, args: &[&str]) -> (String, Option<io::Error>) {
+    use std::os::unix::net::UnixStream;
+
+    let (reader, writer) = match UnixStream::pair() {
+        Ok(pair) => pair,
+        Err(error) => return (String::new(), Some(error)),
+    };
+    let stderr = match writer.try_clone() {
+        Ok(stream) => stream,
+        Err(error) => return (String::new(), Some(error)),
+    };
+    let mut child = match Command::new(name)
+        .args(args)
+        .stdout(Stdio::from(writer))
+        .stderr(Stdio::from(stderr))
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => return (String::new(), Some(error)),
+    };
+
+    let mut output = Vec::new();
+    let read_result = reader.take(u64::MAX).read_to_end(&mut output);
+    let status = child.wait();
+    if let Err(error) = read_result {
+        return (String::from_utf8_lossy(&output).trim().to_string(), Some(error));
+    }
+    match status {
+        Ok(status) => {
+            let text = String::from_utf8_lossy(&output).trim().to_string();
+            let error = if status.success() {
+                None
+            } else {
+                Some(io::Error::other(format!("command exited with status {status}")))
+            };
+            (text, error)
+        }
+        Err(error) => (String::from_utf8_lossy(&output).trim().to_string(), Some(error)),
+    }
+}
+
+#[cfg(not(unix))]
 pub fn run_cmd(name: &str, args: &[&str]) -> (String, Option<io::Error>) {
     match Command::new(name).args(args).output() {
         Ok(output) => {
@@ -37,11 +80,25 @@ pub fn run_cmd_silent(name: &str, args: &[&str]) -> String {
 }
 
 pub fn command_exists(name: &str) -> bool {
+    let candidate = std::path::Path::new(name);
+    if candidate.components().count() > 1 {
+        return is_executable(candidate);
+    }
     let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path).any(|directory| {
-        let candidate = directory.join(name);
-        candidate.is_file()
-    })
+    std::env::split_paths(&path).any(|directory| is_executable(&directory.join(name)))
+}
+
+#[cfg(unix)]
+fn is_executable(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &std::path::Path) -> bool {
+    path.is_file()
 }
 
 pub fn is_net_timeout(error: &(dyn Error + 'static)) -> bool {
@@ -88,5 +145,13 @@ mod tests {
     #[test]
     fn command_lookup_finds_shell_when_available() {
         assert!(command_exists("sh"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_combines_stdout_and_stderr() {
+        let (output, error) = run_cmd("sh", &["-c", "printf out; printf err >&2"]);
+        assert_eq!(output, "outerr");
+        assert!(error.is_none());
     }
 }
