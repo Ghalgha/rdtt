@@ -53,7 +53,7 @@ pub fn generate_name() -> String {
     } else {
         MALE_FIRST_NAMES[rng.gen_range(0..MALE_FIRST_NAMES.len())]
     };
-    if rng.gen::<f32>() < 0.3 { return first.to_string(); }
+    if rng.r#gen::<f32>() < 0.3 { return first.to_string(); }
     let surname = LAST_NAMES[rng.gen_range(0..LAST_NAMES.len())];
     if is_female {
         format!("{first} {}", convert_to_female_surname(surname))
