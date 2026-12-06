@@ -55,7 +55,8 @@ impl DownlinkWorker {
     }
 
     pub fn enqueue(&self, packet: Vec<u8>) -> bool {
-        let guard = self.sender.lock().unwrap();\n        let Some(sender) = guard.as_ref() else {
+        let guard = self.sender.lock().unwrap();
+        let Some(sender) = guard.as_ref() else {
             put_buf_2048(packet);
             return false;
         };
