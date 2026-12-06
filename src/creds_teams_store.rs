@@ -1,4 +1,4 @@
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, Local, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
@@ -21,6 +21,10 @@ pub struct TurnCredentials {
     pub expires_at: DateTime<Utc>,
     #[serde(rename = "Link")]
     pub link: String,
+}
+
+fn log_teams(message: impl std::fmt::Display) {
+    eprintln!("{} {message}", Local::now().format("%Y/%m/%d %H:%M:%S"));
 }
 
 fn is_false(value: &bool) -> bool {
@@ -75,17 +79,22 @@ fn write_teams_store_locked(path: Option<&Path>, entries: &HashMap<String, Teams
     let Some(path) = path else {
         return;
     };
-    let result = (|| -> std::io::Result<()> {
-        let raw = serde_json::to_vec(entries)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("teams");
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let temporary = parent.join(format!("{file_name}.{nonce}.{}.tmp", std::process::id()));
+    let raw = match serde_json::to_vec(entries) {
+        Ok(raw) => raw,
+        Err(error) => {
+            log_teams(format_args!("[VK Teams] Кэш кредов не сохранён: {error}"));
+            return;
+        }
+    };
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    // Go: os.CreateTemp(filepath.Dir(teamsCacheFile), "teams-*.tmp").
+    let temporary = parent.join(format!("teams-{nonce}-{}.tmp", std::process::id()));
 
+    let result = (|| -> std::io::Result<()> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -94,17 +103,16 @@ fn write_teams_store_locked(path: Option<&Path>, entries: &HashMap<String, Teams
             options.mode(0o600);
         }
         let mut file = options.open(&temporary)?;
-        let write_result = file.write_all(&raw);
-        let close_result = file.sync_all();
+        file.write_all(&raw)?;
         drop(file);
-        write_result?;
-        close_result?;
         fs::rename(&temporary, path)?;
         Ok(())
     })();
 
+    // Go defers os.Remove(tmp.Name()), including after a successful rename.
+    let _ = fs::remove_file(&temporary);
     if let Err(error) = result {
-        eprintln!("[VK Teams] Кэш кредов не сохранён: {error}");
+        log_teams(format_args!("[VK Teams] Кэш кредов не сохранён: {error}"));
     }
 }
 
@@ -121,7 +129,7 @@ pub fn load_teams_stored(cache_id: i64, now: DateTime<Utc>) -> Option<TurnCreden
         return None;
     }
     if entry.pending && !state.own_pending.contains(&key) {
-        eprintln!("[VK Teams] На сохранённых кредах в прошлый раз не поднялся ни один поток — беру новые");
+        log_teams("[VK Teams] На сохранённых кредах в прошлый раз не поднялся ни один поток — беру новые");
         entries.remove(&key);
         write_teams_store_locked(state.path.as_deref(), &entries);
         return None;
