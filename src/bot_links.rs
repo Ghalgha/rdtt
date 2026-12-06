@@ -1,5 +1,4 @@
 use serde::Serialize;
-use std::net::ToSocketAddrs;
 
 /// Diagnostic listener information used when generating client links.
 pub trait ServerDiagnostics {
@@ -48,11 +47,11 @@ pub fn build_qwdtt_link<D: ServerDiagnostics>(
         fields.push(("direct", direct.to_string()));
     }
 
-    let mut serializer = url::form_urlencoded::Serializer::new(String::from("qwdtt://config?"));
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
     for (key, value) in fields {
         serializer.append_pair(key, &value);
     }
-    serializer.finish()
+    format!("qwdtt://config?{}", serializer.finish())
 }
 
 #[derive(Serialize)]
