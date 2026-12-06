@@ -1,0 +1,137 @@
+use serde::Serialize;
+use std::net::ToSocketAddrs;
+
+/// Diagnostic listener information used when generating client links.
+pub trait ServerDiagnostics {
+    fn port(&self, listener: &str) -> i32;
+    fn token(&self) -> String;
+}
+
+pub fn server_peer_address<D: ServerDiagnostics>(server_ip: &str, diagnostics: &D) -> String {
+    let port = match diagnostics.port("dtls") {
+        port if port > 0 => port,
+        _ => 56000,
+    };
+    // Go net.JoinHostPort brackets IPv6 literals and leaves hostnames/IPv4 intact.
+    if server_ip.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{server_ip}]:{port}")
+    } else {
+        format!("{server_ip}:{port}")
+    }
+}
+
+pub fn build_qwdtt_link<D: ServerDiagnostics>(
+    name: &str,
+    server_ip: &str,
+    hashes: &str,
+    password: &str,
+    diagnostics: &D,
+) -> String {
+    let mut fields = vec![
+        ("name", name.to_string()),
+        ("peer", server_peer_address(server_ip, diagnostics)),
+        ("hashes", hashes.to_string()),
+        ("workers", "9".to_string()),
+        ("port", "9000".to_string()),
+        ("pass", password.to_string()),
+    ];
+    let token = diagnostics.token();
+    if !token.is_empty() {
+        fields.push(("dk", token));
+    }
+    let raw = diagnostics.port("raw");
+    if raw > 0 {
+        fields.push(("raw", raw.to_string()));
+    }
+    let direct = diagnostics.port("direct");
+    if direct > 0 {
+        fields.push(("direct", direct.to_string()));
+    }
+
+    let mut serializer = url::form_urlencoded::Serializer::new(String::from("qwdtt://config?"));
+    for (key, value) in fields {
+        serializer.append_pair(key, &value);
+    }
+    serializer.finish()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QwdttConfFile<'a> {
+    pub name: &'a str,
+    pub peer: String,
+    pub vk_hashes: &'a str,
+    pub workers_per_hash: i32,
+    pub listen_port: i32,
+    pub password: &'a str,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub diag_key: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub raw_port: i32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub direct_port: i32,
+}
+
+fn is_zero(value: &i32) -> bool {
+    *value == 0
+}
+
+pub fn build_qwdtt_conf<D: ServerDiagnostics>(
+    name: &str,
+    server_ip: &str,
+    hashes: &str,
+    password: &str,
+    diagnostics: &D,
+) -> Vec<u8> {
+    let conf = QwdttConfFile {
+        name,
+        peer: server_peer_address(server_ip, diagnostics),
+        vk_hashes: hashes,
+        workers_per_hash: 9,
+        listen_port: 9000,
+        password,
+        diag_key: diagnostics.token(),
+        raw_port: diagnostics.port("raw"),
+        direct_port: diagnostics.port("direct"),
+    };
+    serde_json::to_vec_pretty(&conf).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Diagnostics;
+    impl ServerDiagnostics for Diagnostics {
+        fn port(&self, listener: &str) -> i32 {
+            match listener {
+                "dtls" => 56001,
+                "raw" => 56002,
+                "direct" => 56003,
+                _ => 0,
+            }
+        }
+        fn token(&self) -> String { "diag-token".into() }
+    }
+
+    #[test]
+    fn peer_address_uses_configured_dtls_port_and_ipv6_brackets() {
+        assert_eq!(server_peer_address("127.0.0.1", &Diagnostics), "127.0.0.1:56001");
+        assert_eq!(server_peer_address("::1", &Diagnostics), "[::1]:56001");
+    }
+
+    #[test]
+    fn link_keeps_original_field_order_and_values() {
+        let link = build_qwdtt_link("test", "127.0.0.1", "hash", "pass", &Diagnostics);
+        assert!(link.starts_with("qwdtt://config?name=test&peer=127.0.0.1%3A56001&hashes=hash&workers=9&port=9000&pass=pass&dk=diag-token&raw=56002&direct=56003"));
+    }
+
+    #[test]
+    fn conf_contains_expected_client_settings() {
+        let conf = build_qwdtt_conf("test", "127.0.0.1", "hash", "pass", &Diagnostics);
+        let value: serde_json::Value = serde_json::from_slice(&conf).unwrap();
+        assert_eq!(value["workersPerHash"], 9);
+        assert_eq!(value["listenPort"], 9000);
+        assert_eq!(value["diagKey"], "diag-token");
+    }
+}
