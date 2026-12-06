@@ -40,7 +40,10 @@ pub fn get_buf_2048() -> Vec<u8> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .pop()
         .unwrap_or_else(|| vec![0; 2048]);
-    buffer.resize(2048, 0);
+    // Go's b[:2048] restores the slice length without clearing its backing array.
+    // The vector was originally initialized to 2048 bytes; shortening its length
+    // does not invalidate the initialized u8 elements in the allocation.
+    unsafe { buffer.set_len(2048) };
     buffer
 }
 
@@ -49,7 +52,6 @@ pub fn put_buf_2048(mut buffer: Vec<u8>) {
     if buffer.capacity() != 2048 {
         return;
     }
-    buffer.resize(2048, 0);
     buf_2048_pool()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
