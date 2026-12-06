@@ -168,7 +168,7 @@ pub struct ObfsState {
 impl ObfsState {
     pub fn new() -> io::Result<Self> {
         let mut buf = [0u8; 14];
-        rand::rngs::OsRng.try_fill_bytes(&mut buf)?;
+        rand::rngs::OsRng.try_fill_bytes(&mut buf).map_err(io::Error::other)?;
         let init_ts = u32::from_be_bytes(buf[2..6].try_into().unwrap());
         Ok(Self {
             init_seq: u16::from_be_bytes(buf[0..2].try_into().unwrap()),
