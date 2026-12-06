@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
 
-use crate::{WRAP_KEY_LEN, obfs::unwrap_packet, wrap::derive_wrap_key};
+use crate::{obfs::unwrap_packet, wrap::derive_wrap_key};
 
 struct WrapKeyEntry {
     id: String,
