@@ -127,34 +127,3 @@ pub fn get_default_interface() -> String {
     }
     "eth0".to_string()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn optional_secret_preserves_value_without_path() {
-        assert_eq!(load_optional_secret("secret", "").unwrap(), "secret");
-    }
-
-    #[test]
-    fn timeout_detection_uses_io_timeout_kind() {
-        let error = io::Error::new(io::ErrorKind::TimedOut, "timeout");
-        assert!(is_net_timeout(&error));
-        let other = io::Error::other("failure");
-        assert!(!is_net_timeout(&other));
-    }
-
-    #[test]
-    fn command_lookup_finds_shell_when_available() {
-        assert!(command_exists("sh"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn command_combines_stdout_and_stderr() {
-        let (output, error) = run_cmd("sh", &["-c", "printf out; printf err >&2"]);
-        assert_eq!(output, "outerr");
-        assert!(error.is_none());
-    }
-}

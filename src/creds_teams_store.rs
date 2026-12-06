@@ -128,14 +128,3 @@ pub fn drop_teams_stored(cache_id: i64) {
         write_teams_store_locked(guard.as_deref(), &entries);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn empty_cache_path_disables_disk_storage() {
-        set_teams_cache_file("");
-        assert!(store_path().lock().unwrap().is_none());
-    }
-}

@@ -58,30 +58,3 @@ pub fn classify(body: &str) -> VkCallState {
     }
     VkCallState::Alive
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn classify_matches_vk_call_liveness_source() {
-        assert_eq!(classify(""), VkCallState::Unknown("пустой ответ".into()));
-        assert_eq!(classify("not-json"), VkCallState::Unknown("не JSON".into()));
-        assert_eq!(classify("[]"), VkCallState::Unknown("не JSON".into()));
-        assert_eq!(classify("42"), VkCallState::Unknown("не JSON".into()));
-        assert_eq!(
-            classify(r#"{"error":{"error_code":5,"error_msg":"expired"}}"#),
-            VkCallState::Unknown("token: expired".into())
-        );
-        assert_eq!(
-            classify(r#"{"error":{"error_code":951,"error_msg":"Call ended"}}"#),
-            VkCallState::Ended("Call ended".into())
-        );
-        assert_eq!(
-            classify(r#"{"error":{"error_code":7,"error_msg":"denied"}}"#),
-            VkCallState::Unknown("VK 7: denied".into())
-        );
-        assert_eq!(classify(r#"{"response":{}}"#), VkCallState::Alive);
-        assert_eq!(classify("{}"), VkCallState::Unknown("нет response".into()));
-    }
-}

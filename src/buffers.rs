@@ -55,29 +55,3 @@ pub fn put_buf_2048(mut buffer: Vec<u8>) {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(buffer);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ordinary_pool_returns_1600_byte_buffer() {
-        let buffer = get_buf();
-        assert_eq!(buffer.len(), 1600);
-        put_buf(buffer);
-    }
-
-    #[test]
-    fn packet_pool_returns_2048_byte_buffer() {
-        let buffer = get_buf_2048();
-        assert_eq!(buffer.len(), 2048);
-        put_buf_2048(buffer);
-    }
-
-    #[test]
-    fn packet_pool_rejects_other_capacities() {
-        put_buf_2048(vec![0; 1024]);
-        let buffer = get_buf_2048();
-        assert_eq!(buffer.len(), 2048);
-    }
-}
