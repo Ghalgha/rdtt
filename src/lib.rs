@@ -6,3 +6,4 @@ pub mod turn_endpoint;
 pub const WRAP_KEY_LEN: usize = 32;
 pub mod server_keys;
 pub mod server_core;
+pub mod socks_wg;
