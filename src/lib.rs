@@ -40,3 +40,4 @@ pub mod vk_account;
 pub mod server_stats;
 pub mod profile_api;
 pub mod credential_connections;
+pub mod vk_call_liveness;
