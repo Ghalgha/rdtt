@@ -1,5 +1,16 @@
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
+use std::io::Write;
+
+
+pub const KEEPALIVE_PONG: [u8; 1] = [0xFF];
+
+pub fn answer_keepalive<W: Write>(conn: &mut W, packet_len: usize) {
+    if packet_len < 2 {
+        return;
+    }
+    let _ = conn.write(&KEEPALIVE_PONG);
+}
 
 pub const LIVENESS_TICK: Duration = Duration::from_secs(1);
 pub const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
