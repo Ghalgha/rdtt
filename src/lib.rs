@@ -10,3 +10,5 @@ pub mod socks_wg;
 pub mod wrap_key_store;
 pub mod server_db;
 pub mod doh;
+pub mod errhint;
+pub mod vk_anon_disabled;
