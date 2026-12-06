@@ -1,5 +1,3 @@
-use std::net::IpAddr;
-
 pub const TURN_TRANSPORT_UDP: &str = "udp";
 pub const TURN_TRANSPORT_TCP: &str = "tcp";
 pub const DEFAULT_TURN_PORT: &str = "3478";
