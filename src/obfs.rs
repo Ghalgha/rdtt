@@ -45,7 +45,6 @@ pub fn new_obfs_config(mode: &str) -> Result<ObfsConfig, String> {
     })
 }
 
-
 pub fn new_obfs_state() -> io::Result<ObfsState> {
     ObfsState::new()
 }
@@ -71,16 +70,6 @@ fn get_aead(key: &[u8]) -> Result<Arc<ChaCha20Poly1305>, String> {
     let aead = Arc::new(ChaCha20Poly1305::new(Key::from_slice(key)));
     cache.insert(key_bytes, Arc::clone(&aead));
     Ok(aead)
-}
-
-pub fn evict_aead(key: &[u8]) {
-    if key.len() != WRAP_KEY_LEN {
-        return;
-    }
-    let key_bytes: [u8; WRAP_KEY_LEN] = key.try_into().unwrap();
-    if let Ok(mut cache) = aead_cache().lock() {
-        cache.remove(&key_bytes);
-    }
 }
 
 pub fn wrap_packet(
@@ -166,7 +155,7 @@ pub fn unwrap_packet(key: &[u8], wire: &[u8], dst: &mut [u8]) -> Result<usize, S
 
     let ciphertext_len = payload_end - header_len;
     if ciphertext_len <= AEAD_TAG_LEN {
-        return Err("obfs: no payload".into());
+        return Err("obfs: no payload after stripping header/padding".into());
     }
     let plaintext_len = ciphertext_len - AEAD_TAG_LEN;
     if plaintext_len > dst.len() {
@@ -194,4 +183,3 @@ pub fn is_rtp_packet(wire: &[u8]) -> bool {
     }
     matches!(wire[1] & 0x7f, 111 | 96)
 }
-
