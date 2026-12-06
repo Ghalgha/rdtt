@@ -208,6 +208,7 @@ impl RawRouter {
             }
             let mut output = crate::buffers::get_buf_2048();
             output[..packet.len()].copy_from_slice(packet);
+            output.truncate(packet.len());
             worker.lock().unwrap().enqueue(output);
         }
     }
