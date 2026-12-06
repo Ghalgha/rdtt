@@ -86,7 +86,10 @@ fn write_teams_store_locked(path: Option<&Path>, entries: &HashMap<String, Teams
             return;
         }
     };
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
