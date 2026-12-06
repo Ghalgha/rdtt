@@ -45,3 +45,4 @@ pub mod credential_connections;
 pub mod server_obfs;
 pub mod vk_call_liveness;
 pub mod creds_teams;
+pub mod server_netdiag;
