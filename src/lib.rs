@@ -34,7 +34,6 @@ pub mod full_tunnel_config;
 pub mod peer_address;
 pub mod vk_captcha_webview_ua;
 pub mod vk_captcha_profile;
-pub mod captcha_mode;
 pub mod socks5_policy;
 pub mod user_agent_generator;
 pub mod ended_calls;
