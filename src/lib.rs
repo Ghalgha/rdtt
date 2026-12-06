@@ -16,3 +16,4 @@ pub mod profiles;
 pub mod namegen;
 pub mod stats;
 pub mod raw_diag;
+pub mod creds_teams_store;
