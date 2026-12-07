@@ -650,3 +650,89 @@ fn stringify_any(value: Option<&serde_json::Value>) -> String {
         Some(value) => value.to_string(),
     }
 }
+
+
+pub trait CaptchaV2SliderSessionAsync {
+    fn domain_async(&self) -> &str;
+    fn is_cancelled_async(&self) -> bool;
+    fn device_json_async(&self) -> String;
+    async fn captcha_request_async(
+        &mut self,
+        method: &str,
+        values: &[(&str, &str)],
+    ) -> Result<serde_json::Value, Box<dyn Error + Send + Sync>>;
+    async fn perform_captcha_check_async(
+        &mut self,
+        session_token: &str,
+        browser_fp: &str,
+        hash: &str,
+        answer_json: &str,
+        cursor: &str,
+        debug_info: &str,
+    ) -> Result<SliderCheck, Box<dyn Error + Send + Sync>>;
+}
+
+pub async fn solve_slider_captcha_async<S: CaptchaV2SliderSessionAsync>(
+    session: &mut S,
+    session_token: &str,
+    browser_fp: &str,
+    hash: &str,
+    settings: &str,
+    debug_info: &str,
+) -> Result<String, Box<dyn Error + Send + Sync>> {
+    let domain = session.domain_async().to_owned();
+    let values = [
+        ("session_token", session_token),
+        ("domain", domain.as_str()),
+        ("adFp", ""),
+        ("access_token", ""),
+        ("captcha_settings", settings),
+    ];
+    let response = session.captcha_request_async("captchaNotRobot.getContent", &values).await?;
+    let puzzle = parse_slider_puzzle_v2(&response)?;
+    eprintln!(
+        "[КАПЧА] Слайдер: сетка {}, попыток {}, перестановок {}",
+        puzzle.size, puzzle.attempts, puzzle.swaps.len()
+    );
+    let guesses = rank_slider_guesses_v2(&puzzle.image, puzzle.size, &puzzle.swaps)?;
+    let limit = min(min(puzzle.attempts, MAX_SLIDER_CHECKS), guesses.len());
+    if limit == 0 {
+        return Err(Box::new(SliderError("slider has no attempts available".into())));
+    }
+    let device_json = session.device_json_async();
+    let component_values = [
+        ("session_token", session_token),
+        ("domain", domain.as_str()),
+        ("adFp", ""),
+        ("access_token", ""),
+        ("browser_fp", browser_fp),
+        ("device", device_json.as_str()),
+    ];
+    session.captcha_request_async("captchaNotRobot.componentDone", &component_values).await?;
+    for i in 0..limit {
+        if session.is_cancelled_async() {
+            return Err(Box::new(SliderError("operation cancelled".into())));
+        }
+        let guess = &guesses[i];
+        #[derive(Serialize)]
+        struct Answer<'a> { value: &'a [usize] }
+        let answer = serde_json::to_string(&Answer { value: &guess.swaps })?;
+        let cursor = build_slider_cursor_v2(guess.index, guesses.len());
+        let check = session.perform_captcha_check_async(
+            session_token, browser_fp, hash, &answer, &cursor, debug_info
+        ).await?;
+        if check.status.eq_ignore_ascii_case("ok") {
+            if check.success_token.is_empty() {
+                return Err(Box::new(SliderError("captcha success token not found".into())));
+            }
+            return Ok(check.success_token);
+        }
+        if check.status.eq_ignore_ascii_case("error_limit") {
+            return Err(Box::new(SliderError("captcha session rate limit reached".into())));
+        }
+        if i + 1 < limit {
+            tokio::time::sleep(Duration::from_millis(rand::thread_rng().gen_range(350..650))).await;
+        }
+    }
+    Err(Box::new(SliderError("slider guesses exhausted".into())))
+}
