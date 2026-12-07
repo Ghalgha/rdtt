@@ -455,7 +455,7 @@ pub fn captcha_v2_varied_device_json(base: &str) -> String {
     let Ok(mut value) = serde_json::from_str::<Value>(base) else { return base.to_owned() };
     let Some(map) = value.as_object_mut() else { return base.to_owned() };
     let mut rng = rand::thread_rng();
-    for (key, delta) in [("screenWidth",18),("screenHeight",24),("screenAvailWidth",18),("screenAvailHeight",24),("innerWidth",18),("innerHeight",20)] {
+    for (key, delta) in [("screenWidth",18),("screenHeight",24),("screenAvailWidth",18),("screenAvailHeight",18),("innerWidth",18),("innerHeight",20)] {
         if let Some(n) = map.get(key).and_then(Value::as_f64) {
             map.insert(key.into(), json!((n as i64 + rng.gen_range(-delta..=delta)).max(320)));
         }
