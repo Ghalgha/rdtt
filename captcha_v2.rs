@@ -174,10 +174,12 @@ impl CaptchaV2Session {
         }
         let base = captcha_v2_base_values(&captcha_error.session_token, &self.domain);
         self.captcha_request("captchaNotRobot.settings", &base).await?;
-        let browser_fp = self.saved_profile.as_ref()
+        let browser_fp = match self.saved_profile.as_ref()
             .map(|p| p.browser_fp.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(captcha_v2_browser_fp()?);
+            .filter(|s| !s.is_empty()) {
+            Some(value) => value,
+            None => captcha_v2_browser_fp()?,
+        };
         if let Some(version) = captcha_v2_version(&page.script_url) {
             if version != CAPTCHA_V2_SCRIPT_VERSION {
                 eprintln!("[КАПЧА] v2: у VK новая версия скрипта капчи (у нас {}, у VK {})", CAPTCHA_V2_SCRIPT_VERSION, version);
@@ -305,7 +307,7 @@ impl CaptchaV2Session {
         &self, method: &str, endpoint: &str, form: Option<&str>, extra: &[(&str, &str)],
     ) -> CaptchaResult<String> {
         if self.ctx_cancelled.load(Ordering::SeqCst) {
-            return Err("operation cancelled".into());
+            return Err(captcha_error("operation cancelled"));
         }
         let mut request = self.client.request(
             wreq::Method::from_bytes(method.as_bytes())?, endpoint
