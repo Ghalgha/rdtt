@@ -112,14 +112,14 @@ impl CaptchaV2Session {
     }
 
     pub async fn solve_vk_captcha_v2_attempts(
-        captcha_error: &VkCaptchaError,
+        captcha_err: &VkCaptchaError,
         profile: Profile,
         client: Client,
         ctx_cancelled: Arc<AtomicBool>,
         saved_profile: Option<SavedProfile>,
         max_attempts: usize,
     ) -> CaptchaResult<String> {
-        if captcha_error.session_token.is_empty() {
+        if captcha_err.session_token.is_empty() {
             return Err(captcha_error("no session_token in redirect_uri"));
         }
         let mut session = Self::new(
@@ -127,12 +127,12 @@ impl CaptchaV2Session {
             ctx_cancelled,
             profile,
             saved_profile,
-            captcha_domain_from_redirect_uri(&captcha_error.redirect_uri),
+            captcha_domain_from_redirect_uri(&captcha_err.redirect_uri),
         )?;
         let attempts = max_attempts.max(1);
         for attempt in 1..=attempts {
             session.rotate_identity();
-            match session.solve_once(captcha_error).await {
+            match session.solve_once(captcha_err).await {
                 Ok(token) => return Ok(token),
                 Err(error) if error.to_string().contains(ERR_CAPTCHA_V2_RATE_LIMIT) => {
                     return Err(error)
@@ -146,8 +146,8 @@ impl CaptchaV2Session {
         Err(captcha_error(format!("v2 captcha attempts exhausted ({attempts})")) )
     }
 
-    async fn solve_once(&mut self, captcha_error: &VkCaptchaError) -> CaptchaResult<String> {
-        let html = self.fetch_captcha_html(&captcha_error.redirect_uri).await?;
+    async fn solve_once(&mut self, captcha_err: &VkCaptchaError) -> CaptchaResult<String> {
+        let html = self.fetch_captcha_html(&captcha_err.redirect_uri).await?;
         let page = parse_captcha_v2_page(&html)?;
         if page.pow_input.is_empty() {
             return Err(captcha_error("failed to find PoW settings"));
@@ -171,7 +171,7 @@ impl CaptchaV2Session {
         if hash.is_empty() {
             return Err(captcha_error("captcha pow failed"));
         }
-        let base = captcha_v2_base_values(&captcha_error.session_token, &self.domain);
+        let base = captcha_v2_base_values(&captcha_err.session_token, &self.domain);
         self.captcha_request("captchaNotRobot.settings", &base)
             .await
             .map_err(|error| captcha_error(format!("captcha settings failed: {error}")))?;
@@ -192,12 +192,12 @@ impl CaptchaV2Session {
             let result = match show_type.as_str() {
                 "slider" => {
                     solve_slider_captcha_async(
-                        self, &captcha_error.session_token, &browser_fp, &hash,
+                        self, &captcha_err.session_token, &browser_fp, &hash,
                         &slider_settings, &debug_info,
                     ).await
                 }
                 "checkbox" | "" => self.solve_checkbox_captcha(
-                    &captcha_error.session_token, &browser_fp, &hash, &debug_info
+                    &captcha_err.session_token, &browser_fp, &hash, &debug_info
                 ).await,
                 other => return Err(captcha_error(format!("unsupported captcha type: {other}"))),
             };
