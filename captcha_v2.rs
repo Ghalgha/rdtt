@@ -117,23 +117,23 @@ impl CaptchaV2Session {
     }
 
     pub async fn solve_vk_captcha_v2_attempts(
-        captcha_err: &VkCaptchaError,
+        challenge: &VkCaptchaError,
         profile: Profile,
         saved_profile: Option<SavedProfile>,
         max_attempts: usize,
     ) -> CaptchaResult<String> {
-        if captcha_err.session_token.is_empty() {
-            return Err(captcha_err("no session_token in redirect_uri"));
+        if challenge.session_token.is_empty() {
+            return Err(captcha_error("no session_token in redirect_uri"));
         }
         let mut session = Self::new(
             profile,
             saved_profile,
-            captcha_domain_from_redirect_uri(&captcha_err.redirect_uri),
+            captcha_domain_from_redirect_uri(&challenge.redirect_uri),
         )?;
         let attempts = max_attempts.max(1);
         for attempt in 1..=attempts {
             session.rotate_identity();
-            match session.solve_once(captcha_err).await {
+            match session.solve_once(challenge).await {
                 Ok(token) => return Ok(token),
                 Err(error) if error.to_string().contains(ERR_CAPTCHA_V2_RATE_LIMIT) => {
                     return Err(error)
@@ -144,7 +144,7 @@ impl CaptchaV2Session {
                 }
             }
         }
-        Err(captcha_err(format!("v2 captcha attempts exhausted ({attempts})")) )
+        Err(captcha_error(format!("v2 captcha attempts exhausted ({attempts})")) )
     }
 
     async fn solve_once(&mut self, captcha_error: &VkCaptchaError) -> CaptchaResult<String> {
