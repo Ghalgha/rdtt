@@ -51,3 +51,4 @@ pub mod server_netdiag;
 pub mod server_runtime;
 pub mod raw_connection;
 pub mod vk_calls;
+pub mod captcha_v2_slider;
