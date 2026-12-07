@@ -49,6 +49,9 @@ pub fn build_qwdtt_link<D: ServerDiagnostics>(
 
     let mut serializer = url::form_urlencoded::Serializer::new(String::new());
     for (key, value) in fields {
+        if value.is_empty() && key != "hashes" {
+            continue;
+        }
         serializer.append_pair(key, &value);
     }
     format!("qwdtt://config?{}", serializer.finish())
