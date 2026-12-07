@@ -18,7 +18,6 @@ use std::{
     time::Duration,
 };
 use wreq::Client;
-use wreq_util::{Emulation, Profile as WreqProfile};
 
 pub const CAPTCHA_V2_API_VERSION: &str = "5.131";
 pub const CAPTCHA_V2_SCRIPT_VERSION: &str = "1.1.1324";
@@ -92,18 +91,14 @@ pub struct CaptchaV2Session {
 
 impl CaptchaV2Session {
     pub fn new(
+        client: Client,
+        ctx_cancelled: Arc<AtomicBool>,
         profile: Profile,
         saved_profile: Option<SavedProfile>,
         domain: String,
     ) -> CaptchaResult<Self> {
-        let emulation = Emulation::builder().profile(WreqProfile::Chrome146).build();
-        let client = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .emulation(emulation)
-            .cookie_store(true)
-            .build()?;
         Ok(Self {
-            ctx_cancelled: Arc::new(AtomicBool::new(false)),
+            ctx_cancelled,
             client,
             profile,
             saved_profile,
@@ -119,6 +114,8 @@ impl CaptchaV2Session {
     pub async fn solve_vk_captcha_v2_attempts(
         captcha_error: &VkCaptchaError,
         profile: Profile,
+        client: Client,
+        ctx_cancelled: Arc<AtomicBool>,
         saved_profile: Option<SavedProfile>,
         max_attempts: usize,
     ) -> CaptchaResult<String> {
@@ -126,6 +123,8 @@ impl CaptchaV2Session {
             return Err(captcha_error("no session_token in redirect_uri"));
         }
         let mut session = Self::new(
+            client,
+            ctx_cancelled,
             profile,
             saved_profile,
             captcha_domain_from_redirect_uri(&captcha_error.redirect_uri),
@@ -173,7 +172,9 @@ impl CaptchaV2Session {
             return Err(captcha_error("captcha pow failed"));
         }
         let base = captcha_v2_base_values(&captcha_error.session_token, &self.domain);
-        self.captcha_request("captchaNotRobot.settings", &base).await?;
+        self.captcha_request("captchaNotRobot.settings", &base)
+            .await
+            .map_err(|error| captcha_error(format!("captcha settings failed: {error}")))?;
         let browser_fp = match self.saved_profile.as_ref()
             .map(|p| p.browser_fp.trim().to_owned())
             .filter(|s| !s.is_empty()) {
@@ -355,7 +356,6 @@ impl CaptchaV2Session {
         let saved = self.saved_profile.get_or_insert_with(SavedProfile::default);
         saved.profile = self.profile.clone();
         saved.browser_fp = fp;
-        saved.device_json = self.varied_device_json.clone();
     }
 }
 
