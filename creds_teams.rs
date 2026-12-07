@@ -1,6 +1,7 @@
 use chrono::{DateTime, Duration as ChronoDuration, Local, Utc};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
@@ -76,7 +77,7 @@ fn teams_error(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-async fn teams_wait(state: &mut TeamsRuntimeState, attempt: usize) -> Result<(), String> {
+async fn teams_wait(state: &mut TeamsRuntimeState, attempt: usize, cancelled: &AtomicBool) -> Result<(), String> {
     let now = Instant::now();
     if let Some(locked_until) = state.locked_until {
         if let Some(left) = locked_until.checked_duration_since(now) {
@@ -111,9 +112,19 @@ async fn teams_wait(state: &mut TeamsRuntimeState, attempt: usize) -> Result<(),
             .unwrap_or_default()
     };
     if !wait.is_zero() {
-        tokio::time::sleep(wait).await;
+        tokio::select! {
+            _ = wait_for_teams_cancellation(cancelled) => return Err("context canceled".to_owned()),
+            _ = tokio::time::sleep(wait) => {}
+        }
     }
+    if cancelled.load(Ordering::Relaxed) { return Err("context canceled".to_owned()); }
     Ok(())
+}
+
+async fn wait_for_teams_cancellation(cancelled: &AtomicBool) {
+    while !cancelled.load(Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 fn new_teams_client() -> Result<Client, String> {
@@ -134,7 +145,7 @@ async fn teams_post(
     url: &str,
     content_type: &str,
     body: &str,
-    header: Option<(&str, &str)>,
+    cancelled: &AtomicBool,
 ) -> Result<(Value, String), String> {
     let mut request = client
         .post(url)
@@ -148,10 +159,10 @@ async fn teams_post(
         request = request.header(name, value);
     }
 
-    let response = request
-        .send()
-        .await
-        .map_err(|error| teams_error(error))?;
+    let response = tokio::select! {
+        _ = wait_for_teams_cancellation(cancelled) => return Err("context canceled".to_owned()),
+        response = request.send() => response.map_err(teams_error)?,
+    };
     let status = response.status().as_u16();
     let server_date = response
         .headers()
@@ -159,10 +170,10 @@ async fn teams_post(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_owned();
-    let raw = response
-        .bytes()
-        .await
-        .map_err(|error| teams_error(error))?;
+    let raw = tokio::select! {
+        _ = wait_for_teams_cancellation(cancelled) => return Err("context canceled".to_owned()),
+        raw = response.bytes() => raw.map_err(teams_error)?,
+    };
     let raw = &raw[..raw.len().min(1 << 20)];
     let value: Value = serde_json::from_slice(raw)
         .map_err(|_| format!("HTTP {status}, ответ не JSON"))?;
@@ -177,7 +188,7 @@ async fn teams_post_json(
     step: &str,
     path: &str,
     payload: &Value,
-    header: Option<(&str, &str)>,
+    cancelled: &AtomicBool,
 ) -> Result<(Value, String), String> {
     let body = serde_json::to_string(payload)
         .map_err(|error| format!("VK Teams {step}: {error}"))?;
@@ -187,6 +198,7 @@ async fn teams_post_json(
         "application/json",
         &body,
         header,
+        cancelled,
     )
     .await
     .map_err(|error| format!("VK Teams {step}: {error}"))
@@ -204,7 +216,7 @@ async fn teams_post_form(
     client: &Client,
     step: &str,
     url: &str,
-    values: BTreeMap<&str, String>,
+    cancelled: &AtomicBool,
 ) -> Result<(Value, String), String> {
     teams_post(
         client,
@@ -212,6 +224,7 @@ async fn teams_post_form(
         "application/x-www-form-urlencoded",
         &encode_form(values),
         None,
+        cancelled,
     )
     .await
     .map_err(|error| format!("VK Teams {step}: {error}"))
@@ -311,7 +324,7 @@ fn teams_expiry(username: &str, server_date: &str, now: DateTime<Utc>) -> DateTi
 }
 
 async fn mint_teams_credentials(
-    client: &Client,
+    cancelled: &AtomicBool,
 ) -> Result<TurnCredentials, String> {
     let device_id = uuid::Uuid::new_v4().to_string();
     let mut server_date: String;
@@ -354,6 +367,7 @@ async fn mint_teams_credentials(
         "startSession",
         &format!("{TEAMS_BASE_URL}/wim/aim/startSession"),
         session,
+        cancelled,
     )
     .await?;
     server_date = date;
@@ -368,6 +382,7 @@ async fn mint_teams_credentials(
             "aimsid": aimsid
         }),
         Some(("X-Teams-Aimsid", &aimsid)),
+        cancelled,
     )
     .await?;
     server_date = date;
@@ -391,6 +406,7 @@ async fn mint_teams_credentials(
         "anonymLogin",
         TEAMS_OK_URL,
         anonym_login,
+        cancelled,
     )
     .await?;
     server_date = date;
@@ -411,6 +427,7 @@ async fn mint_teams_credentials(
         "startConversation",
         TEAMS_OK_URL,
         conversation,
+        cancelled,
     )
     .await?;
     server_date = date;
@@ -451,7 +468,7 @@ async fn mint_teams_credentials(
 
 pub async fn fetch_teams_credentials(
     _link: &str,
-    stream_id: i64,
+    cancelled: &AtomicBool,
 ) -> Result<TurnCredentials, String> {
     let cache_id = stream_id / 10;
     let mut state = teams_state().lock().await;
@@ -469,7 +486,7 @@ pub async fn fetch_teams_credentials(
 
     let mut last_error = None;
     for attempt in 1..=TEAMS_ATTEMPTS {
-        teams_wait(&mut state, attempt).await?;
+        teams_wait(&mut state, attempt, cancelled).await?;
         let client = new_teams_client()?;
         log_stream(
             stream_id,
@@ -477,7 +494,7 @@ pub async fn fetch_teams_credentials(
                 "[VK Teams] Регистрирую гостя и создаю звонок (попытка {attempt}/{TEAMS_ATTEMPTS})..."
             ),
         );
-        let result = mint_teams_credentials(&client).await;
+        let result = mint_teams_credentials(&client, cancelled).await;
         let fetched_at = Instant::now();
         state.last_fetch = Some(fetched_at);
         state.recent.push(fetched_at);
