@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gotatun::device::{
@@ -98,26 +99,48 @@ pub fn decode_public_key(value: &str) -> Result<gotatun::x25519::PublicKey, Stri
 }
 
 pub async fn start_userspace_wg(
-    iface_name: &str,
     listen_port: u16,
     server_private_key: &str,
     peers: Vec<Peer>,
 ) -> Result<WgDevice, String> {
+    use crate::server_core::{WG_IFACE_NAME, WG_MTU, WG_SERVER_CIDR};
+    use crate::utilities::run_cmd_silent;
+
+    run_cmd_silent("ip", &["link", "del", WG_IFACE_NAME]);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
     let private_key = decode_private_key(server_private_key)?;
-    let uapi = UapiServer::default_unix_socket(iface_name, None, None)
+    let uapi = UapiServer::default_unix_socket(WG_IFACE_NAME, None, None)
         .map_err(|e| format!("WireGuard UAPI socket: {e}"))?;
 
     let builder = DeviceBuilder::new()
         .with_udp(LoopbackOnlyUdpFactory::default())
-        .create_tun(iface_name)
+        .create_tun(WG_IFACE_NAME)
         .map_err(|e| format!("WireGuard TUN: {e}"))?
         .with_private_key(private_key)
         .with_listen_port(listen_port)
         .with_peers(peers)
         .with_uapi(uapi);
 
-    builder
+    let device = builder
         .build()
         .await
-        .map_err(|e| format!("WireGuard device: {e}"))
+        .map_err(|e| format!("WireGuard device: {e}"))?;
+
+    if let Err(error) = crate::wireguard_config::configure_interface(
+        WG_IFACE_NAME,
+        WG_SERVER_CIDR,
+        WG_MTU,
+    ) {
+        device.stop().await;
+        return Err(error);
+    }
+
+    if let Err(error) = crate::nat::setup_full_cone_nat(WG_IFACE_NAME) {
+        device.stop().await;
+        return Err(error);
+    }
+
+    eprintln!("[WG] Запущен на порту {listen_port}");
+    Ok(device)
 }
