@@ -22,6 +22,7 @@ pub struct LoopbackOnlyUdpFactory {
     inner: UdpSocketFactory,
 }
 
+#[derive(Clone)]
 pub struct LoopbackOnlyUdpSend<S> {
     inner: S,
 }
