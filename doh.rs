@@ -25,11 +25,13 @@ pub fn go_doh_endpoints_for_preset(preset: &str) -> Vec<String> {
 pub fn normalize_doh_endpoint(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty() || !raw.to_ascii_lowercase().starts_with("https://") { return None; }
-    if !raw.starts_with("https://") { return None; }
     let mut url = Url::parse(raw).ok()?;
     if url.scheme() != "https" || url.host_str().is_none() { return None; }
-    if url.path().is_empty() || url.path() == "/" {
+    let path = url.path().trim().to_owned();
+    if path.is_empty() || path == "/" {
         url.set_path("/dns-query");
+    } else {
+        url.set_path(&path);
     }
     url.set_query(None);
     url.set_fragment(None);
