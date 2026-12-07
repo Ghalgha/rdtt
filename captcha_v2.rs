@@ -3,7 +3,7 @@ use crate::{
     profiles::{get_random_profile, Profile, SavedProfile},
     vk_calls::VkCaptchaError,
 };
-use rand::Rng;
+use rand::{Rng, RngCore};
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -31,6 +31,10 @@ pub const ERR_CAPTCHA_V2_BOT: &str = "captcha bot challenge";
 pub const ERR_CAPTCHA_SESSION_EXPIRED: &str = "captcha session expired, need fresh challenge";
 
 type CaptchaResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
+
+fn captcha_error(message: impl Into<String>) -> Box<dyn Error + Send + Sync> {
+    Box::new(std::io::Error::new(std::io::ErrorKind::Other, message.into()))
+}
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct CaptchaV2Init {
@@ -119,7 +123,7 @@ impl CaptchaV2Session {
         max_attempts: usize,
     ) -> CaptchaResult<String> {
         if captcha_error.session_token.is_empty() {
-            return Err("no session_token in redirect_uri".into());
+            return Err(captcha_error("no session_token in redirect_uri"));
         }
         let mut session = Self::new(
             profile,
@@ -140,14 +144,14 @@ impl CaptchaV2Session {
                 }
             }
         }
-        Err(format!("v2 captcha attempts exhausted ({attempts})").into())
+        Err(captcha_error(format!("v2 captcha attempts exhausted ({attempts})")) )
     }
 
     async fn solve_once(&mut self, captcha_error: &VkCaptchaError) -> CaptchaResult<String> {
         let html = self.fetch_captcha_html(&captcha_error.redirect_uri).await?;
         let page = parse_captcha_v2_page(&html)?;
         if page.pow_input.is_empty() {
-            return Err("failed to find PoW settings".into());
+            return Err(captcha_error("failed to find PoW settings"));
         }
         let mut slider_settings = String::new();
         if let Some(init) = &page.init {
@@ -157,7 +161,7 @@ impl CaptchaV2Session {
                 }
             }
             if init.data.show_captcha_type == "slider" && slider_settings.is_empty() {
-                return Err("failed to find slider captcha settings".into());
+                return Err(captcha_error("failed to find slider captcha settings"));
             }
         }
         let hash = solve_captcha_pow_v2(
@@ -166,7 +170,7 @@ impl CaptchaV2Session {
             page.pow_difficulty,
         );
         if hash.is_empty() {
-            return Err("captcha pow failed".into());
+            return Err(captcha_error("captcha pow failed"));
         }
         let base = captcha_v2_base_values(&captcha_error.session_token, &self.domain);
         self.captcha_request("captchaNotRobot.settings", &base).await?;
@@ -192,7 +196,7 @@ impl CaptchaV2Session {
                 "checkbox" | "" => self.solve_checkbox_captcha(
                     &captcha_error.session_token, &browser_fp, &hash, &debug_info
                 ).await,
-                other => return Err(format!("unsupported captcha type: {other}").into()),
+                other => return Err(captcha_error(format!("unsupported captcha type: {other}"))),
             };
             match result {
                 Ok(token) => break token,
@@ -232,7 +236,7 @@ impl CaptchaV2Session {
         ]).await?;
         let re = Regex::new(r#"debug_info:(?:[^"]*\|\|)?"([a-fA-F0-9]{64})""#)?;
         let value = re.captures(&body).and_then(|c| c.get(1))
-            .ok_or("debug_info match not found")?.as_str().to_owned();
+            .ok_or_else(|| captcha_error("debug_info match not found"))?.as_str().to_owned();
         cache.lock().unwrap().insert(script_url.to_owned(), value.clone());
         Ok(value)
     }
@@ -283,16 +287,16 @@ impl CaptchaV2Session {
             return Err(Box::new(CaptchaV2ShowTypeError { show_type: check.show_type }));
         }
         if check.status.eq_ignore_ascii_case("error_limit") {
-            return Err(ERR_CAPTCHA_V2_RATE_LIMIT.into());
+            return Err(captcha_error(ERR_CAPTCHA_V2_RATE_LIMIT));
         }
         if check.status.eq_ignore_ascii_case("bot") {
-            return Err(format!("{ERR_CAPTCHA_V2_BOT}: checkbox captcha rejected").into());
+            return Err(captcha_error(format!("{ERR_CAPTCHA_V2_BOT}: checkbox captcha rejected")));
         }
         if !check.status.eq_ignore_ascii_case("ok") {
-            return Err(format!("checkbox captcha rejected: status={}", check.status).into());
+            return Err(captcha_error(format!("checkbox captcha rejected: status={}", check.status)));
         }
         if check.success_token.is_empty() {
-            return Err("captcha success token not found".into());
+            return Err(captcha_error("captcha success token not found"));
         }
         Ok(check.success_token)
     }
@@ -380,27 +384,27 @@ pub fn parse_captcha_v2_page(html: &str) -> CaptchaResult<CaptchaV2Page> {
     let script_re = Regex::new(r#"src="(https://[^"]+not_robot_captcha[^"]+)""#)?;
     let pow_re = Regex::new(r#"const\s+powInput\s*=\s*"([^"]+)""#)?;
     let difficulty_re = Regex::new(r"const\s+difficulty\s*=\s*(\d+)")?;
-    let init_text = init_re.captures(html).and_then(|c| c.get(1)).ok_or("captcha init json not found")?.as_str();
+    let init_text = init_re.captures(html).and_then(|c| c.get(1)).ok_or_else(|| captcha_error("captcha init json not found"))?.as_str();
     let init: CaptchaV2Init = serde_json::from_str(init_text)?;
-    let script_url = script_re.captures(html).and_then(|c| c.get(1)).ok_or("captcha script url not found")?.as_str().to_owned();
+    let script_url = script_re.captures(html).and_then(|c| c.get(1)).ok_or_else(|| captcha_error("captcha script url not found"))?.as_str().to_owned();
     let pow_input = pow_re.captures(html).and_then(|c| c.get(1)).map(|m| m.as_str().to_owned()).unwrap_or_default();
     if pow_input.is_empty() {
         return Ok(CaptchaV2Page { pow_input, pow_difficulty: 0, script_url, init: Some(init) });
     }
-    let difficulty_text = difficulty_re.captures(html).and_then(|c| c.get(1)).ok_or("captcha difficulty const not found")?.as_str();
+    let difficulty_text = difficulty_re.captures(html).and_then(|c| c.get(1)).ok_or_else(|| captcha_error("captcha difficulty const not found"))?.as_str();
     let difficulty: usize = difficulty_text.parse()?;
-    if difficulty == 0 { return Err(format!("invalid captcha difficulty {difficulty_text}").into()); }
+    if difficulty == 0 { return Err(captcha_error(format!("invalid captcha difficulty {difficulty_text}"))); }
     Ok(CaptchaV2Page { pow_input, pow_difficulty: difficulty, script_url, init: Some(init) })
 }
 
 pub fn parse_captcha_v2_check(raw: &Value) -> CaptchaResult<CaptchaV2Check> {
-    let response = raw.get("response").and_then(Value::as_object).ok_or_else(|| format!("invalid captcha check response: {raw}"))?;
+    let response = raw.get("response").and_then(Value::as_object).ok_or_else(|| captcha_error(format!("invalid captcha check response: {raw}")))?;
     let out = CaptchaV2Check {
         status: captcha_v2_stringify_any(response.get("status")),
         success_token: captcha_v2_stringify_any(response.get("success_token")),
         show_type: captcha_v2_stringify_any(response.get("show_captcha_type")),
     };
-    if out.status.is_empty() { return Err(format!("captcha check status missing: {raw}").into()); }
+    if out.status.is_empty() { return Err(captcha_error(format!("captcha check status missing: {raw}"))); }
     Ok(out)
 }
 
@@ -442,14 +446,14 @@ pub fn captcha_v2_accept_language(profile: &Profile) -> &'static str {
 }
 pub fn captcha_v2_browser_fp() -> CaptchaResult<String> {
     let mut bytes = [0u8; 16];
-    getrandom::getrandom(&mut bytes)?;
+    rand::rngs::OsRng.try_fill_bytes(&mut bytes)?;
     Ok(hex::encode(bytes))
 }
 pub fn captcha_v2_varied_device_json(base: &str) -> String {
     let Ok(mut value) = serde_json::from_str::<Value>(base) else { return base.to_owned() };
     let Some(map) = value.as_object_mut() else { return base.to_owned() };
     let mut rng = rand::thread_rng();
-    for (key, delta) in [("screenWidth",18),("screenHeight",24),("screenAvailWidth",18),("screenAvailHeight",18),("innerWidth",18),("innerHeight",20)] {
+    for (key, delta) in [("screenWidth",18),("screenHeight",24),("screenAvailWidth",18),("screenAvailHeight",24),("innerWidth",18),("innerHeight",20)] {
         if let Some(n) = map.get(key).and_then(Value::as_f64) {
             map.insert(key.into(), json!((n as i64 + rng.gen_range(-delta..=delta)).max(320)));
         }
