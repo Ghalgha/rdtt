@@ -144,3 +144,59 @@ pub async fn start_userspace_wg(
     eprintln!("[WG] Запущен на порту {listen_port}");
     Ok(device)
 }
+
+pub fn persisted_peers(db: &crate::server_db::Database) -> Vec<Peer> {
+    db.devices
+        .values()
+        .filter(|device| !device.pub_key.is_empty() && !device.ip.is_empty())
+        .filter_map(|device| {
+            let public_key = match decode_public_key(&device.pub_key) {
+                Ok(key) => key,
+                Err(error) => {
+                    eprintln!("[WG] Некорректный публичный ключ устройства {}: {error}", device.device_id);
+                    return None;
+                }
+            };
+            let allowed_ip = match format!("{}/32", device.ip).parse::<ipnetwork::IpNetwork>() {
+                Ok(network) => network,
+                Err(error) => {
+                    eprintln!("[WG] Некорректный IP устройства {}: {error}", device.device_id);
+                    return None;
+                }
+            };
+            Some(Peer::new(public_key).with_allowed_ip(allowed_ip))
+        })
+        .collect()
+}
+
+pub async fn upsert_peer(
+    device: &WgDevice,
+    client: &crate::server_db::ClientDevice,
+) -> Result<(), String> {
+    if client.pub_key.is_empty() || client.ip.is_empty() {
+        return Ok(());
+    }
+    let public_key = decode_public_key(&client.pub_key)?;
+    let allowed_ip = format!("{}/32", client.ip)
+        .parse::<ipnetwork::IpNetwork>()
+        .map_err(|e| format!("WireGuard allowed IP: {e}"))?;
+    device
+        .add_or_update_peer(Peer::new(public_key).with_allowed_ip(allowed_ip))
+        .await
+        .map_err(|e| format!("WireGuard peer update: {e}"))
+}
+
+pub async fn remove_peer(
+    device: &WgDevice,
+    client: &crate::server_db::ClientDevice,
+) -> Result<(), String> {
+    if client.pub_key.is_empty() {
+        return Ok(());
+    }
+    let public_key = decode_public_key(&client.pub_key)?;
+    device
+        .write(async |device| device.remove_peer(&public_key).await)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("WireGuard peer removal: {e}"))
+}
