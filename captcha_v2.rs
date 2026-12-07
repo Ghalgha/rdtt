@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 use wreq::Client;
-use wreq_util::{Emulation, Profile as WreqProfile};
+
 
 pub const CAPTCHA_V2_API_VERSION: &str = "5.131";
 pub const CAPTCHA_V2_SCRIPT_VERSION: &str = "1.1.1324";
@@ -92,24 +92,20 @@ pub struct CaptchaV2Session {
 
 impl CaptchaV2Session {
     pub fn new(
+        client: Client,
+        ctx_cancelled: Arc<AtomicBool>,
         profile: Profile,
         saved_profile: Option<SavedProfile>,
         domain: String,
-    ) -> CaptchaResult<Self> {
-        let emulation = Emulation::builder().profile(WreqProfile::Chrome146).build();
-        let client = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .emulation(emulation)
-            .cookie_store(true)
-            .build()?;
-        Ok(Self {
-            ctx_cancelled: Arc::new(AtomicBool::new(false)),
+    ) -> Self {
+        Self {
+            ctx_cancelled,
             client,
             profile,
             saved_profile,
             varied_device_json: String::new(),
             domain,
-        })
+        }
     }
 
     pub fn cancel(&self) {
@@ -118,6 +114,8 @@ impl CaptchaV2Session {
 
     pub async fn solve_vk_captcha_v2_attempts(
         challenge: &VkCaptchaError,
+        client: Client,
+        ctx_cancelled: Arc<AtomicBool>,
         profile: Profile,
         saved_profile: Option<SavedProfile>,
         max_attempts: usize,
@@ -126,12 +124,17 @@ impl CaptchaV2Session {
             return Err(captcha_error("no session_token in redirect_uri"));
         }
         let mut session = Self::new(
+            client,
+            ctx_cancelled,
             profile,
             saved_profile,
             captcha_domain_from_redirect_uri(&challenge.redirect_uri),
-        )?;
+        );
         let attempts = max_attempts.max(1);
         for attempt in 1..=attempts {
+            if session.ctx_cancelled.load(Ordering::SeqCst) {
+                return Err(captcha_error("operation cancelled"));
+            }
             session.rotate_identity();
             match session.solve_once(challenge).await {
                 Ok(token) => return Ok(token),
@@ -139,8 +142,19 @@ impl CaptchaV2Session {
                     return Err(error)
                 }
                 Err(error) => {
+                    if session.ctx_cancelled.load(Ordering::SeqCst) {
+                        return Err(captcha_error("operation cancelled"));
+                    }
                     eprintln!("[КАПЧА] v2: ошибка на попытке {attempt}: {error}");
-                    tokio::time::sleep(Duration::from_millis((attempt.min(10) * 500) as u64)).await;
+                    let mut remaining = Duration::from_millis((attempt.min(10) * 500) as u64);
+                    while !remaining.is_zero() {
+                        if session.ctx_cancelled.load(Ordering::SeqCst) {
+                            return Err(captcha_error("operation cancelled"));
+                        }
+                        let step = remaining.min(Duration::from_millis(10));
+                        tokio::time::sleep(step).await;
+                        remaining -= step;
+                    }
                 }
             }
         }
