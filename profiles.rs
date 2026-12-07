@@ -99,3 +99,106 @@ mod tests {
         assert!(profile_list().iter().any(|candidate| candidate.user_agent == profile.user_agent));
     }
 }
+
+
+// rotateCaptchaBrowserFP — полная ротация профиля капчи (fp + UA + device_json).
+pub fn rotate_captcha_browser_fp() -> Result<SavedProfile, String> {
+    rotate_captcha_profile()
+}
+
+pub fn rotate_captcha_profile() -> Result<SavedProfile, String> {
+    let browser_fp = captcha_v2_browser_fp()?;
+    let profile = get_random_profile();
+    let device_json = captcha_v2_varied_device_json(CAPTCHA_V2_DEVICE_INFO);
+    let saved = SavedProfile {
+        profile,
+        device_json,
+        browser_fp: browser_fp.clone(),
+    };
+    let data = serde_json::to_vec(&saved).map_err(|error| error.to_string())?;
+    fs::write(PROFILE_FILE, data).map_err(|error| error.to_string())?;
+    fs::write(CAPTCHA_BROWSER_FP_FILE, browser_fp.as_bytes())
+        .map_err(|error| error.to_string())?;
+    eprintln!(
+        "[КАПЧА] Новый профиль капчи (отпечаток {}…)",
+        &browser_fp[..8]
+    );
+    Ok(saved)
+}
+
+const CAPTCHA_V2_DEVICE_INFO: &str = r#"{"screenWidth":1920,"screenHeight":1080,"screenAvailWidth":1920,"screenAvailHeight":1080,"innerWidth":1920,"innerHeight":951,"devicePixelRatio":1,"language":"en-US","languages":["en-US","en"],"webdriver":false,"hardwareConcurrency":8,"notificationsPermission":"denied"}"#;
+
+pub fn captcha_v2_browser_fp() -> Result<String, String> {
+    use rand::RngCore;
+    let mut bytes = [0u8; 16];
+    rand::rngs::OsRng
+        .try_fill_bytes(&mut bytes)
+        .map_err(|error| format!("browser fp generate: {error}"))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+pub fn captcha_v2_varied_device_json(base: &str) -> String {
+    use rand::Rng;
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(base) else {
+        return base.to_owned();
+    };
+    let Some(object) = value.as_object_mut() else {
+        return base.to_owned();
+    };
+    let mut rng = rand::thread_rng();
+
+    for (key, delta) in [
+        ("screenWidth", 18),
+        ("screenHeight", 24),
+        ("screenAvailWidth", 18),
+        ("screenAvailHeight", 24),
+        ("innerWidth", 18),
+        ("innerHeight", 20),
+    ] {
+        if let Some(number) = object.get(key).and_then(serde_json::Value::as_f64) {
+            let varied = number as i32 + rng.gen_range(-delta..=delta);
+            object.insert(key.to_owned(), serde_json::Value::from(varied.max(320)));
+        }
+    }
+
+    let dpr = object
+        .get("devicePixelRatio")
+        .and_then(serde_json::Value::as_f64);
+    if dpr.is_none() || rng.gen_range(0..3) != 0 {
+        let options = [1.0, 1.25, 1.5, 2.0, 2.5, 3.0];
+        object.insert(
+            "devicePixelRatio".to_owned(),
+            serde_json::Value::from(options[rng.gen_range(0..options.len())]),
+        );
+    }
+
+    object.insert(
+        "hardwareConcurrency".to_owned(),
+        serde_json::Value::from(4 + rng.gen_range(0..5)),
+    );
+    let languages: &[&str] = match rng.gen_range(0..3) {
+        0 => &["ru-RU", "ru", "en-US"],
+        1 => &["ru-RU", "ru"],
+        _ => &["en-US", "en", "ru-RU"],
+    };
+    object.insert(
+        "language".to_owned(),
+        serde_json::Value::from(languages[0]),
+    );
+    object.insert(
+        "languages".to_owned(),
+        serde_json::Value::Array(
+            languages
+                .iter()
+                .map(|language| serde_json::Value::from(*language))
+                .collect(),
+        ),
+    );
+    let permissions = ["default", "denied", "granted"];
+    object.insert(
+        "notificationsPermission".to_owned(),
+        serde_json::Value::from(permissions[rng.gen_range(0..permissions.len())]),
+    );
+
+    serde_json::to_string(&value).unwrap_or_else(|_| base.to_owned())
+}
