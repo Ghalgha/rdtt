@@ -355,7 +355,6 @@ impl CaptchaV2Session {
         let saved = self.saved_profile.get_or_insert_with(SavedProfile::default);
         saved.profile = self.profile.clone();
         saved.browser_fp = fp;
-        saved.device_json = self.varied_device_json.clone();
     }
 }
 
