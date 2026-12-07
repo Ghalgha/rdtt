@@ -157,7 +157,9 @@ fn failure(step: &str, kind: VkCallsFailureKind, error: impl fmt::Display) -> Vk
 }
 
 fn query_escape(value: &str) -> String {
-    form_urlencoded::byte_serialize(value.as_bytes()).collect()
+    let mut serializer = form_urlencoded::Serializer::new(String::new());
+    serializer.append_pair("", value);
+    serializer.finish().trim_start_matches('=').to_owned()
 }
 
 fn value_at_path<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
@@ -327,7 +329,6 @@ pub async fn get_vk_creds_via_vk_calls_path(
     let name_encoded = query_escape(&name);
     let emulation = Emulation::builder()
         .profile(Profile::Chrome146)
-        .headers(false)
         .build();
     let client = Client::builder()
         .timeout(std::time::Duration::from_secs(20))
@@ -380,7 +381,7 @@ pub async fn get_vk_creds_via_vk_calls_path(
 
     let step3 = "step3 messages.getAnonymCallToken";
     let step3_url = format!(
-        "https://{VK_CALLS_API_HOST}/method/messages.getAnonymCallToken?v={VK_CALLS_ANON_API_VERSION}&anonymous_token={anonym_token_encoded}&device_id={device_id}&link={link_url}&name={name_encoded}&user_id={user_id}&secret={}",
+        "https://{VK_CALLS_API_HOST}/method/messages.getAnonymCallToken?v={VK_CALLS_ANON_API_VERSION}&anonymous_token={anonym_token_encoded}&device_id={device_id}&link={link_url}&name={name_encoded}&user_id={user_id}&secret={}&lang=en",
         query_escape(&secret)
     );
     let response3 = post_json(&client, step3, &step3_url).await?;
