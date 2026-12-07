@@ -199,6 +199,7 @@ pub fn parse_slider_puzzle_v2(
     for item in raw_steps {
         let value = item
             .as_i64()
+            .or_else(|| item.as_f64().map(|value| value as i64))
             .or_else(|| item.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
             .ok_or_else(|| SliderError(format!("invalid numeric value: {item}")))?;
         steps.push(value);
@@ -688,7 +689,10 @@ pub async fn solve_slider_captcha_async<S: CaptchaV2SliderSessionAsync>(
         ("access_token", ""),
         ("captcha_settings", settings),
     ];
-    let response = session.captcha_request_async("captchaNotRobot.getContent", &values).await?;
+    let response = session
+        .captcha_request_async("captchaNotRobot.getContent", &values)
+        .await
+        .map_err(|error| SliderError(format!("slider getContent failed: {error}")))?;
     let puzzle = parse_slider_puzzle_v2(&response)?;
     eprintln!(
         "[КАПЧА] Слайдер: сетка {}, попыток {}, перестановок {}",
@@ -708,7 +712,10 @@ pub async fn solve_slider_captcha_async<S: CaptchaV2SliderSessionAsync>(
         ("browser_fp", browser_fp),
         ("device", device_json.as_str()),
     ];
-    session.captcha_request_async("captchaNotRobot.componentDone", &component_values).await?;
+    session
+        .captcha_request_async("captchaNotRobot.componentDone", &component_values)
+        .await
+        .map_err(|error| SliderError(format!("captcha componentDone failed: {error}")))?;
     for i in 0..limit {
         if session.is_cancelled_async() {
             return Err(Box::new(SliderError("operation cancelled".into())));
@@ -731,7 +738,18 @@ pub async fn solve_slider_captcha_async<S: CaptchaV2SliderSessionAsync>(
             return Err(Box::new(SliderError("captcha session rate limit reached".into())));
         }
         if i + 1 < limit {
-            tokio::time::sleep(Duration::from_millis(rand::thread_rng().gen_range(350..650))).await;
+            let deadline = tokio::time::Instant::now()
+                + Duration::from_millis(rand::thread_rng().gen_range(350..650));
+            loop {
+                if session.is_cancelled_async() {
+                    return Err(Box::new(SliderError("operation cancelled".into())));
+                }
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                tokio::time::sleep(min(remaining, Duration::from_millis(10))).await;
+            }
         }
     }
     Err(Box::new(SliderError("slider guesses exhausted".into())))
