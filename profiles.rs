@@ -151,7 +151,7 @@ pub fn captcha_v2_varied_device_json(base: &str) -> String {
         ("screenWidth", 18),
         ("screenHeight", 24),
         ("screenAvailWidth", 18),
-        ("screenAvailHeight", 18),
+        ("screenAvailHeight", 24),
         ("innerWidth", 18),
         ("innerHeight", 20),
     ] {
