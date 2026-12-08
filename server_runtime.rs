@@ -105,7 +105,7 @@ pub fn refresh_wrap_keys_from_db() -> Result<(), String> {
         .passwords
         .iter()
         .filter(|(_, entry)| {
-            !server_db::is_password_expired(Some(entry), now) && !entry.is_deactivated
+            entry.as_ref().is_some_and(|entry| !server_db::is_password_expired(Some(entry), now) && !entry.is_deactivated)
         })
         .map(|(password, _)| password.clone())
         .collect();
@@ -144,13 +144,14 @@ pub fn generated_owner_entry<'a>(
     if !device.owner_id.is_empty() {
         return db.passwords.iter().find_map(|(password, entry)| {
             (wrap_key_id(password) == device.owner_id
-                && password_entry_has_device(Some(entry), device_id))
-            .then_some(entry)
+                && password_entry_has_device(entry.as_ref(), device_id))
+            .then_some(entry.as_ref()).flatten()
         });
     }
 
     let mut owner: Option<(&str, &PasswordEntry)> = None;
     for (password, entry) in &db.passwords {
+        let Some(entry) = entry.as_ref() else { continue; };
         if !password_entry_has_device(Some(entry), device_id) {
             continue;
         }
@@ -232,13 +233,14 @@ pub fn flush_raw_device_traffic_locked() {
         let owner_password = if !device.owner_id.is_empty() {
             db.passwords.iter().find_map(|(password, entry)| {
                 (wrap_key_id(password) == device.owner_id
-                    && password_entry_has_device(Some(entry), &device_id))
+                    && password_entry_has_device(entry.as_ref(), &device_id))
                 .then_some(password.clone())
             })
         } else {
             let mut owner: Option<String> = None;
             let mut ambiguous = false;
             for (password, entry) in &db.passwords {
+                let Some(entry) = entry.as_ref() else { continue; };
                 if !password_entry_has_device(Some(entry), &device_id) {
                     continue;
                 }
@@ -253,7 +255,7 @@ pub fn flush_raw_device_traffic_locked() {
 
         if let Some(password) = owner_password {
             device.owner_id = wrap_key_id(&password);
-            if let Some(entry) = db.passwords.get_mut(&password) {
+            if let Some(Some(entry)) = db.passwords.get_mut(&password) {
                 entry.up_bytes += counter.up;
                 entry.down_bytes += counter.down;
             }
@@ -279,15 +281,15 @@ pub fn reload_db_with_wg(running: &crate::wireguard::RunningWireGuard) -> Result
     next.bot_token = bot_token;
 
     let expired: Vec<String> = next.passwords.iter()
-        .filter(|(_, entry)| server_db::is_password_expired(Some(entry), server_db::unix_now()))
+         .filter(|(_, entry)| entry.as_ref().is_none_or(|entry| server_db::is_password_expired(Some(entry), server_db::unix_now())))
         .map(|(password, _)| password.clone())
         .collect();
     for password in expired {
         crate::credential_connections::disconnect_credential_connections(&password);
         let mut ids = next.passwords.get(&password)
-            .and_then(|entry| entry.device_ids.clone()).unwrap_or_default();
+            .and_then(|entry| entry.as_ref()).and_then(|entry| entry.device_ids.clone()).unwrap_or_default();
         if ids.is_empty() {
-            if let Some(entry) = next.passwords.get(&password) {
+            if let Some(Some(entry)) = next.passwords.get(&password) {
                 if !entry.device_id.is_empty() && entry.device_id != "multi" {
                     ids.push(entry.device_id.clone());
                 }
@@ -313,7 +315,7 @@ pub fn reload_db_with_wg(running: &crate::wireguard::RunningWireGuard) -> Result
 
     let now = server_db::unix_now();
     let passwords: Vec<String> = next.passwords.iter()
-        .filter(|(_, entry)| !server_db::is_password_expired(Some(entry), now) && !entry.is_deactivated)
+        .filter(|(_, entry)| entry.as_ref().is_some_and(|entry| !server_db::is_password_expired(Some(entry), now) && !entry.is_deactivated))
         .map(|(password, _)| password.clone())
         .collect();
     server_wrap_keys().set_passwords(&next.main_password, &passwords)?;
