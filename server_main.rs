@@ -599,11 +599,12 @@ async fn handle_admin_h2_stream(
         return;
     }
 
-    if tokio::time::timeout_at(
+    match tokio::time::timeout_at(
         deadline,
         send_h2_response_body(body, &mut send_stream),
-    ).await.is_err_or(|result| result.is_err()) {
-        send_stream.send_reset(h2::Reason::INTERNAL_ERROR);
+    ).await {
+        Ok(Ok(())) => {}
+        _ => send_stream.send_reset(h2::Reason::INTERNAL_ERROR),
     }
 }
 
@@ -711,7 +712,7 @@ async fn serve_admin_api(
                 builder
                     .timer(TokioTimer::new())
                     .header_read_timeout(Duration::from_secs(5))
-                    .max_headers(100)
+                    .max_header_size(16 * 1024)
                     .keep_alive(true);
                 tokio::select! {
                     _ = cancellation.cancelled() => {},
