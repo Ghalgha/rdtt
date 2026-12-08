@@ -269,6 +269,7 @@ pub fn is_wrapped_rtp_packet(raw: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wrap_key_store::wrap_key_id;
     use crate::obfs::{new_obfs_config, new_obfs_state, unwrap_packet, wrap_packet};
     use crate::rtp_streams::obfs_peer_wants_extension;
     use crate::wrap::derive_wrap_key;
@@ -337,7 +338,7 @@ mod tests {
     #[test]
     fn connection_binding_is_removed_when_session_closes() {
         let binding = wrap_connection_binding_id(Some("local"), Some("remote"));
-        bind_wrap_credential(&binding, "pass:test");
+        bind_wrap_credential(&binding, &format!("pass:{}", wrap_key_id("test")));
         assert!(connection_credential_matches(Some("local"), Some("remote"), "test"));
         unbind_wrap_credential(&binding);
         assert!(!connection_credential_matches(Some("local"), Some("remote"), "test"));
