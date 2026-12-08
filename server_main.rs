@@ -484,7 +484,7 @@ impl http_body::Body for H2RecvBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.as_mut().get_mut();
-        if this.read_timed_out || (this.data_done && this.trailers_done) {
+        if this.read_timed_out || (this.data_done && this.trailers_done) || this.stream.is_end_stream() {
             return Poll::Ready(None);
         }
         if this.read_deadline.as_mut().poll(cx).is_ready() {
