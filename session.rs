@@ -313,7 +313,7 @@ where
                     report_session_error(
                         &keepalive_error,
                         &keepalive_cancel,
-                        format!("поток не отвечает {} с", step.silent.as_secs()),
+                        format!("поток не отвечает {} с", step.silent / 1_000),
                     );
                     return;
                 }
