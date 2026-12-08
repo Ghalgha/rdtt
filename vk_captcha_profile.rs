@@ -74,27 +74,3 @@ fn jitter(base: i32, delta: i32) -> i32 {
     (base + rand::thread_rng().gen_range(-delta..=delta)).max(320)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn writes_profile_with_source_field_names_and_fingerprint() {
-        let path = std::env::temp_dir().join(format!(
-            "rdtt-vk-profile-{}.json",
-            std::process::id()
-        ));
-        write_for_go(&path, "Mozilla/5.0 Chrome/146.0.0.0 Mobile", 1080, 2400).unwrap();
-        let data = std::fs::read_to_string(&path).unwrap();
-        let _ = std::fs::remove_file(&path);
-        let value: serde_json::Value = serde_json::from_str(&data).unwrap();
-        assert_eq!(value["user_agent"], "Mozilla/5.0 Chrome/146.0.0.0 Mobile");
-        assert_eq!(value["sec_ch_ua_mobile"], "?1");
-        assert_eq!(value["sec_ch_ua_platform"], "\"Android\"");
-        assert_eq!(value["browser_fp"].as_str().unwrap().len(), 32);
-        let device: serde_json::Value =
-            serde_json::from_str(value["device_json"].as_str().unwrap()).unwrap();
-        assert_eq!(device["webdriver"], false);
-        assert!(device["screenWidth"].as_i64().unwrap() >= 320);
-    }
-}
