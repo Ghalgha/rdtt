@@ -58,7 +58,7 @@ pub struct Database {
     #[serde(skip)]
     pub bot_token: String,
     #[serde(default)]
-    pub passwords: HashMap<String, PasswordEntry>,
+    pub passwords: HashMap<String, Option<PasswordEntry>>,
     #[serde(default)]
     pub devices: HashMap<String, ClientDevice>,
 }
