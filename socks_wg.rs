@@ -344,7 +344,7 @@ async fn handle_socks5_connection(
 
     // handleRequest resolves FQDNs before switching on the command.
     let address = match host.parse::<IpAddr>() {
-        Ok(address) => address,
+        Ok(address) => normalize_ipv4_mapped(address),
         Err(_) => match engine.resolve(&host).await {
             Ok(IpAddr::V4(address)) => IpAddr::V4(address),
             Ok(IpAddr::V6(_)) | Err(_) => {
