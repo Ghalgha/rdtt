@@ -125,8 +125,10 @@ fn resolve_socket(addr: &str) -> io::Result<SocketAddr> {
     addr.to_socket_addrs()?.next().ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "no address resolved"))
 }
 
-fn udp_exchange(addr: &str, query: &[u8]) -> io::Result<Vec<u8>> {
+fn udp_exchange(addr: &str, cancellation: &CancellationToken, query: &[u8]) -> io::Result<Vec<u8>> {
+    if cancellation.is_cancelled() { return Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled")); }
     let target = resolve_socket(addr)?;
+    if cancellation.is_cancelled() { return Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled")); }
     let bind = if target.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
     let socket = UdpSocket::bind(bind)?;
     socket.connect(target)?;
@@ -142,9 +144,33 @@ fn udp_exchange(addr: &str, query: &[u8]) -> io::Result<Vec<u8>> {
     }
 }
 
-fn tcp_exchange(addr: &str, query: &[u8]) -> io::Result<Vec<u8>> {
+fn tcp_connect_cancellable(target: SocketAddr, cancellation: &CancellationToken) -> io::Result<TcpStream> {
+    let cancellation = cancellation.clone();
+    std::thread::Builder::new()
+        .name("dns-tcp-connect".to_owned())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))?;
+            runtime.block_on(async move {
+                tokio::select! {
+                    _ = cancellation.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled")),
+                    result = tokio::time::timeout(DNS_TCP_TIMEOUT, tokio::net::TcpStream::connect(target)) => {
+                        let stream = result.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "DNS TCP connect timeout"))??;
+                        stream.into_std()
+                    }
+                }
+            })
+        })
+        .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))?
+        .join()
+        .map_err(|_| io::Error::new(io::ErrorKind::Other, "DNS TCP connect worker panicked"))?
+}
+
+fn tcp_exchange(addr: &str, cancellation: &CancellationToken, query: &[u8]) -> io::Result<Vec<u8>> {
+    if cancellation.is_cancelled() { return Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled")); }
     let target = resolve_socket(addr)?;
-    let mut stream = TcpStream::connect_timeout(&target, DNS_TCP_TIMEOUT)?;
+    if cancellation.is_cancelled() { return Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled")); }
+    let mut stream = tcp_connect_cancellable(target, cancellation)?;
     stream.set_read_timeout(Some(DNS_TCP_TIMEOUT))?;
     stream.set_write_timeout(Some(DNS_TCP_TIMEOUT))?;
     stream.write_all(&frame_dns_for_tcp(query))?;
@@ -156,9 +182,10 @@ fn tcp_exchange(addr: &str, query: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 fn exchange(upstream: &DnsUpstream, cancellation: &CancellationToken, query: &[u8]) -> io::Result<Vec<u8>> {
+    if cancellation.is_cancelled() { return Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled")); }
     if upstream.kind == "doh" { return doh_exchange(&upstream.addr, cancellation, query); }
-    let reply = udp_exchange(&upstream.addr, query)?;
-    if reply.len() > 2 && reply[2] & 0x02 != 0 { return tcp_exchange(&upstream.addr, query); }
+    let reply = udp_exchange(&upstream.addr, cancellation, query)?;
+    if reply.len() > 2 && reply[2] & 0x02 != 0 { return tcp_exchange(&upstream.addr, cancellation, query); }
     Ok(reply)
 }
 
