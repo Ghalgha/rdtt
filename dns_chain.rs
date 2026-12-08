@@ -159,31 +159,38 @@ fn exchange(upstream: &DnsUpstream, query: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 fn doh_exchange(endpoint: &str, query: &[u8]) -> io::Result<Vec<u8>> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
     let endpoint = endpoint.to_owned();
     let query = query.to_vec();
-    runtime.block_on(async move {
-        let client = wreq::Client::builder().timeout(DNS_DOH_TIMEOUT).build()
-            .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
-        let mut request = client.post(&endpoint)
-            .header("Accept", "application/dns-message")
-            .header("Content-Type", "application/dns-message")
-            .body(query);
-        if let Ok(url) = url::Url::parse(&endpoint) {
-            if let Some(host) = url.host_str() {
-                if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-                    let sni = doh_host_header(&format!("https://{}/", ip)).to_owned();
-                    if !sni.is_empty() { request = request.header("Host", sni); }
+    std::thread::Builder::new()
+        .name("dns-doh".to_owned())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+            runtime.block_on(async move {
+                let client = wreq::Client::builder().timeout(DNS_DOH_TIMEOUT).build()
+                    .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+                let mut request = client.post(&endpoint)
+                    .header("Accept", "application/dns-message")
+                    .header("Content-Type", "application/dns-message")
+                    .body(query);
+                if let Ok(url) = url::Url::parse(&endpoint) {
+                    if let Some(host) = url.host_str() {
+                        if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+                            let sni = doh_host_header(&format!("https://{}/", ip)).to_owned();
+                            if !sni.is_empty() { request = request.header("Host", sni); }
+                        }
+                    }
                 }
-            }
-        }
-        let response = request.send().await.map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
-        if !response.status().is_success() {
-            return Err(io::Error::new(io::ErrorKind::Other, format!("HTTP {}", response.status().as_u16())));
-        }
-        response.bytes().await.map(|b| b.to_vec()).map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))
-    })
+                let response = request.send().await.map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+                if !response.status().is_success() {
+                    return Err(io::Error::new(io::ErrorKind::Other, format!("HTTP {}", response.status().as_u16())));
+                }
+                response.bytes().await.map(|b| b.to_vec()).map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))
+            })
+        })
+        .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))?
+        .join()
+        .map_err(|_| io::Error::new(io::ErrorKind::Other, "DoH worker panicked"))?
 }
 
 pub fn short_dns_err(error: &str) -> String {
