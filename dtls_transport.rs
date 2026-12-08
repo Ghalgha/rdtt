@@ -257,6 +257,15 @@ fn drive_dtls(
         return;
     }
 
+    if let Err(error) = flush_transmits(&mut endpoint, &*transport, peer) {
+        let message = error.to_string();
+        if let Some(sender) = handshake_tx.take() {
+            let _ = sender.send(Err(message.clone()));
+        }
+        let _ = incoming_tx.send(Err(message));
+        return;
+    }
+
     let mut handshake_complete = false;
     let mut handshake_permit = Some(permit);
     let mut buffer = vec![0u8; 2048];
