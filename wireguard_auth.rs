@@ -29,20 +29,20 @@ pub fn handle_get_config(
     let is_main_password = !password.is_empty() && password == db.main_password;
     let is_generated_password = db.passwords.contains_key(password);
     let valid = is_main_password
-        || db.passwords.get(password).is_some_and(|entry| {
+        || db.passwords.get(password).and_then(Option::as_ref).is_some_and(|entry| {
             !server_db::is_password_expired(Some(entry), server_db::unix_now())
         });
 
     if valid
         && is_generated_password
-        && db.passwords.get(password).is_some_and(|entry| entry.is_deactivated)
+        && db.passwords.get(password).and_then(Option::as_ref).is_some_and(|entry| entry.is_deactivated)
     {
         return GetConfigResult::Denied("DENIED:deactivated");
     }
 
     if valid
         && is_generated_password
-        && !db.passwords.get_mut(password).is_some_and(|entry| {
+        && !db.passwords.get_mut(password).and_then(Option::as_mut).is_some_and(|entry| {
             entry.can_connect_and_bind(device_id)
         })
     {
@@ -50,9 +50,7 @@ pub fn handle_get_config(
     }
 
     if !valid {
-        let expired = db.passwords.get(password).is_some_and(|entry| {
-            server_db::is_password_expired(Some(entry), server_db::unix_now())
-        });
+        let expired = db.passwords.get(password).is_none_or(|entry| entry.as_ref().is_none_or(|entry| server_db::is_password_expired(Some(entry), server_db::unix_now())));
         return GetConfigResult::Denied(if expired {
             "DENIED:expired"
         } else {
@@ -107,7 +105,7 @@ pub fn handle_auth(
     password: &str,
 ) -> AuthResult {
     let is_main_password = !password.is_empty() && password == db.main_password;
-    let entry = db.passwords.get(password);
+    let entry = db.passwords.get(password).and_then(Option::as_ref);
     let valid = is_main_password
         || entry.is_some_and(|entry| {
             !server_db::is_password_expired(Some(entry), server_db::unix_now())
@@ -205,14 +203,14 @@ pub fn cleanup_expired_passwords_with_wg(
 
     let mut db = server_runtime::runtime().db.lock().unwrap();
     let expired: Vec<String> = db.passwords.iter()
-        .filter(|(_, entry)| server_db::is_password_expired(Some(entry), server_db::unix_now()))
+        .filter(|(_, entry)| entry.as_ref().is_none_or(|entry| server_db::is_password_expired(Some(entry), server_db::unix_now())))
         .map(|(password, _)| password.clone())
         .collect();
 
     let mut removed = 0;
     for password in expired {
         crate::credential_connections::disconnect_credential_connections(&password);
-        let device_ids = db.passwords.get(&password).map(|entry| {
+        let device_ids = db.passwords.get(&password).and_then(|entry| entry.as_ref()).map(|entry| {
             let ids = entry.device_ids.clone().unwrap_or_default();
             if ids.is_empty() && !entry.device_id.is_empty() && entry.device_id != "multi" {
                 vec![entry.device_id.clone()]
