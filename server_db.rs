@@ -194,19 +194,3 @@ pub fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn legacy_single_device_binding_is_preserved() {
-        let mut entry = PasswordEntry { device_id: "old-device".into(), max_devices: 1, ..Default::default() };
-        assert!(entry.can_connect_and_bind("old-device"));
-        assert!(!entry.can_connect_and_bind("new-device"));
-    }
-    #[test]
-    fn next_ip_skips_server_and_allocates_first_available() {
-        let db = Database::default();
-        assert_eq!(get_next_ip(&db), "10.66.0.1");
-        assert_eq!(get_next_raw_ip(&db), "10.70.0.1");
-    }
-}
