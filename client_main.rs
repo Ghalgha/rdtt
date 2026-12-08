@@ -1,6 +1,9 @@
 use crate::creds_teams_store::TurnCredentials;
 use crate::vk_anon_disabled::is_vk_anon_disabled_error;
+use std::io::BufRead;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -38,6 +41,29 @@ pub fn handle_stdin_line(
         _ => {}
     }
     false
+}
+
+/// Starts the stdin scanner used by the Go client's main function.
+pub fn spawn_stdin_handler(
+    pause_flag: Arc<AtomicI32>,
+    cancellation: CancellationToken,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines() {
+            match line {
+                Ok(line) => {
+                    if handle_stdin_line(&line, pause_flag.as_ref(), &cancellation) {
+                        return;
+                    }
+                }
+                Err(error) => {
+                    eprintln!("[STDIN] {error}");
+                    return;
+                }
+            }
+        }
+    })
 }
 
 /// Classifies hash-check failures using the same precedence as go_client/main.go.
