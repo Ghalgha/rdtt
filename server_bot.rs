@@ -354,7 +354,7 @@ async fn handle_callback(
     } else if let Some(password) = data.strip_prefix("getfile_") {
         let entry = crate::server_runtime::runtime().db.lock().unwrap()
             .passwords.get(password).cloned().flatten();
-        if let Some(Some(entry)) = entry {
+        if let Some(entry) = entry {
             let server_ip = get_public_ip().await;
             let label = crate::server_db::password_entry_label(Some(&entry), password, 0);
             let conf = crate::bot_links::build_qwdtt_conf(
