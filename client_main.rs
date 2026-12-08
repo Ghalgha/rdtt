@@ -265,3 +265,68 @@ pub async fn get_turn_credentials(
     )
     .await
 }
+
+
+/// Performs the same TURN allocation and DTLS handshake used by the Go
+/// RunPing path. A completed handshake is the ping round trip.
+pub async fn run_ping(
+    cancellation: &CancellationToken,
+    params: crate::turn_endpoint::TurnParams,
+    peer: std::net::SocketAddr,
+    link: &str,
+    stream_id: i64,
+) -> Result<i64, String> {
+    use crate::dtls_transport::{DatagramIo, DtlsIo};
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    let started = Instant::now();
+    let session = crate::turn_session::TurnSession::connect(
+        cancellation,
+        params.clone(),
+        stream_id,
+        link,
+        0,
+        peer,
+        None,
+        {
+            let cancellation = cancellation.clone();
+            move |requested_link, requested_stream| {
+                let cancellation = cancellation.clone();
+                async move {
+                    get_turn_credentials(cancellation, &requested_link, requested_stream).await
+                }
+            }
+        },
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+
+    let result = async {
+        let binding_cancel = cancellation.child_token();
+        let _binding = session.start_binding_keepalive(binding_cancel.clone());
+        let transport = if params.wrap_key.len() == crate::WRAP_KEY_LEN {
+            Arc::new(
+                session
+                    .obfs_direct_conn(params.wrap_key.clone(), &params.obfs_mode, peer)
+                    .map_err(|error| error.to_string())?,
+            ) as Arc<dyn DatagramIo>
+        } else {
+            Arc::new(DtlsRawRelay::new(session.relay_arc())) as Arc<dyn DatagramIo>
+        };
+        let dtls = DtlsIo::connect(
+            transport,
+            session.relay().local_addr(),
+            peer,
+            cancellation,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        dtls.close();
+        binding_cancel.cancel();
+        Ok::<i64, String>(started.elapsed().as_millis() as i64)
+    }
+    .await;
+    let _ = session.close();
+    result
+}
