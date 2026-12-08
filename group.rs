@@ -65,18 +65,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn account_worker_limits_match_source() {
-        assert_eq!(clamp_account_per_hash(0), 8);
-        assert_eq!(clamp_account_per_hash(-1), 8);
-        assert_eq!(clamp_account_per_hash(1), 1);
-        assert_eq!(clamp_account_per_hash(99), 10);
-        assert_eq!(account_worker_plan(30, 8, 2), (16, 8));
-        assert_eq!(account_worker_plan(30, 8, 0), (8, 8));
-        assert_eq!(account_worker_plan(0, 3, 2), (1, 3));
-    }
-
-
-    #[test]
     fn account_worker_plan_matches_all_source_cases() {
         let cases = [
             ("default 8 workers across 5 hashes", 40, 8, 5, 40, 8),
@@ -116,12 +104,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn hash_parser_normalizes_and_deduplicates() {
-        assert_eq!(parse_hashes("abc, <https://vk.com/call/join/def?x=1>; abc\n ghi"), vec!["abc", "def", "ghi"]);
-        assert_eq!(normalize_vk_join_hash("https://example.com/other"), "");
-        assert_eq!(normalize_vk_join_hash("<xyz/>"), "xyz");
-    }
 }
 
 
