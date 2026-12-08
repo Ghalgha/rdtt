@@ -4,6 +4,7 @@ pub mod wrap;
 pub mod protocol;
 pub mod turn_endpoint;
 pub mod turn_tcp_conn;
+pub mod turn_stun;
 
 pub const WRAP_KEY_LEN: usize = 32;
 pub mod server_keys;
