@@ -1460,8 +1460,7 @@ pub async fn run_client_diagnostics(
             Vec::new(), facts)
     };
     relay.close();
-    client_diag_emit_verdict(&reporter, &verdict);
-    verdict
+    client_diag_finish(&reporter, verdict, trigger)
 }
 
 
