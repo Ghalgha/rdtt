@@ -299,7 +299,7 @@ impl TurnClient {
 }
 
 struct Permission {
-    permitted: bool,
+    addr: SocketAddr,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -384,15 +384,13 @@ impl TurnRelayInner {
         self.bindings.lock().unwrap_or_else(|e| e.into_inner()).by_number.get(&channel).map(|b| b.peer)
     }
 
-    fn authenticated_message(&self, method: u16) -> Result<Message, TurnError> {
-        let client = self.client()?;
-        let mut message = client.new_message(method, CLASS_REQUEST)?;
+    fn append_authentication(&self, message: &mut Message) -> Result<(), TurnError> {
         let nonce = self.nonce.lock().unwrap_or_else(|e| e.into_inner()).clone();
         message.add_string(ATTR_USERNAME, &self.username);
         message.add_string(ATTR_REALM, &self.realm);
         message.add_string(ATTR_NONCE, &nonce);
         message.add_long_term_integrity(&self.username, &self.realm, &self.password)?;
-        Ok(message)
+        Ok(())
     }
 
     fn update_nonce(&self, response: &Message) {
@@ -405,10 +403,12 @@ impl TurnRelayInner {
         if peers.is_empty() { return Ok(()); }
         let mut last_error = None;
         for _ in 0..MAX_RETRY_ATTEMPTS {
-            let mut message = self.authenticated_message(METHOD_CREATE_PERMISSION)?;
+            let client = self.client()?;
+            let mut message = client.new_message(METHOD_CREATE_PERMISSION, CLASS_REQUEST)?;
             for peer in peers {
                 message.add(turn_stun::ATTR_XOR_PEER_ADDRESS, turn_stun::encode_xor_address(*peer, &message.transaction_id));
             }
+            self.append_authentication(&mut message)?;
             message.add_fingerprint()?;
             let result = self.client()?.perform_transaction(message, false)?;
             let response = Message::decode(result.message.as_deref().ok_or_else(|| TurnError::Transaction("missing CreatePermission response".into()))?)?;
@@ -422,7 +422,7 @@ impl TurnRelayInner {
                 return Err(TurnError::Protocol(format!("CreatePermission error {code}: {reason}")));
             }
             let mut permissions = self.permissions.lock().unwrap_or_else(|e| e.into_inner());
-            for peer in peers { permissions.insert(peer.ip(), Permission { permitted: true }); }
+            for peer in peers { permissions.insert(peer.ip(), Permission { addr: *peer }); }
             return Ok(());
         }
         Err(last_error.unwrap_or_else(|| TurnError::Protocol("CreatePermission retries exhausted".into())))
@@ -431,9 +431,11 @@ impl TurnRelayInner {
     fn bind(&self, binding: &Arc<Binding>) -> Result<(), TurnError> {
         let mut last_stale = false;
         for _ in 0..MAX_RETRY_ATTEMPTS {
-            let mut message = self.authenticated_message(METHOD_CHANNEL_BIND)?;
+            let client = self.client()?;
+            let mut message = client.new_message(METHOD_CHANNEL_BIND, CLASS_REQUEST)?;
             message.add(turn_stun::ATTR_XOR_PEER_ADDRESS, turn_stun::encode_xor_address(binding.peer, &message.transaction_id));
             message.add(turn_stun::ATTR_CHANNEL_NUMBER, turn_stun::channel_number(binding.number));
+            self.append_authentication(&mut message)?;
             message.add_fingerprint()?;
             let result = self.client()?.perform_transaction(message, false)?;
             let response = Message::decode(result.message.as_deref().ok_or_else(|| TurnError::Transaction("missing ChannelBind response".into()))?)?;
@@ -482,12 +484,12 @@ impl TurnRelayInner {
                             *state = BindingState::Ready;
                             return;
                         }
-                        if error.to_string().contains("transaction") {
+                        if matches!(error, TurnError::Transaction(_)) {
                             *state = BindingState::ReadyUnknown;
                             return;
                         }
                     }
-                    *state = if error.to_string().contains("transaction") { BindingState::Unknown } else { BindingState::Failed };
+                    *state = if matches!(error, TurnError::Transaction(_)) { BindingState::Unknown } else { BindingState::Failed };
                     if error.to_string().contains("ChannelBind error 400") && start_state != BindingState::Ready && start_state != BindingState::ReadyUnknown {
                         let _ = inner.refresh_allocation(Duration::ZERO, true);
                         inner.closed.store(true, Ordering::Release);
@@ -498,8 +500,10 @@ impl TurnRelayInner {
     }
 
     fn refresh_allocation(&self, lifetime: Duration, ignore_result: bool) -> Result<(), TurnError> {
-        let mut message = self.authenticated_message(METHOD_REFRESH)?;
+        let client = self.client()?;
+        let mut message = client.new_message(METHOD_REFRESH, CLASS_REQUEST)?;
         message.add_u32(ATTR_LIFETIME, lifetime.as_secs().min(u32::MAX as u64) as u32);
+        self.append_authentication(&mut message)?;
         message.add_fingerprint()?;
         let result = self.client()?.perform_transaction(message, ignore_result)?;
         if ignore_result { return Ok(()); }
@@ -529,7 +533,7 @@ impl TurnRelayInner {
 
     fn refresh_permissions(&self) -> Result<(), TurnError> {
         let peers: Vec<SocketAddr> = self.permissions.lock().unwrap_or_else(|e| e.into_inner())
-            .keys().map(|ip| SocketAddr::new(*ip, 0)).collect();
+            .values().map(|permission| permission.addr).collect();
         if peers.is_empty() { return Ok(()); }
         self.create_permissions(&peers)
     }
@@ -568,12 +572,16 @@ impl TurnRelayInner {
 
     fn close(&self) -> Result<(), TurnError> {
         if self.closed.swap(true, Ordering::AcqRel) { return Err(TurnError::Closed); }
-        self.refresh_with_retries(Duration::ZERO, true)
+        let result = self.refresh_with_retries(Duration::ZERO, true);
+        if let Some(client) = self.client.upgrade() {
+            *client.relay.write().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        result
     }
 
     fn write_to(self: &Arc<Self>, payload: &[u8], peer: SocketAddr) -> Result<usize, TurnError> {
         if self.closed.load(Ordering::Acquire) { return Err(TurnError::Closed); }
-        let permitted = self.permissions.lock().unwrap_or_else(|e| e.into_inner()).get(&peer.ip()).map(|p| p.permitted).unwrap_or(false);
+        let permitted = self.permissions.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&peer.ip());
         if !permitted {
             self.create_permissions(&[peer])?;
         }
