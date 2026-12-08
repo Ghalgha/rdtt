@@ -28,6 +28,22 @@ impl<T: PacketConnection> PacketConnection for std::sync::Arc<T> {
     }
 }
 
+fn is_network_error(error: &io::Error) -> bool {
+    error.raw_os_error().is_some()
+        || matches!(
+            error.kind(),
+            io::ErrorKind::AddrInUse
+                | io::ErrorKind::AddrNotAvailable
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::ConnectionRefused
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::Interrupted
+                | io::ErrorKind::NotConnected
+                | io::ErrorKind::TimedOut
+                | io::ErrorKind::WouldBlock
+        )
+}
+
 pub trait PacketConnection: Send + Sync {
     fn read_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)>;
     fn write_to(&self, buffer: &[u8], address: SocketAddr) -> io::Result<usize>;
@@ -58,7 +74,7 @@ impl<P: PacketConnection> Read for DirectConnection<P> {
         loop {
             match self.packet_conn.read_from(buffer) {
                 Ok((count, _)) => return Ok(count),
-                Err(error) if error.kind() == io::ErrorKind::InvalidData || error.kind() == io::ErrorKind::UnexpectedEof => continue,
+                Err(error) if !is_network_error(&error) => continue,
                 Err(error) => return Err(error),
             }
         }
@@ -136,7 +152,7 @@ impl<P: PacketConnection> BidirectionalConnection for DirectConnection<P> {
         loop {
             match self.packet_conn.read_from(buffer) {
                 Ok((count, _)) => return Ok(count),
-                Err(error) if error.kind() == io::ErrorKind::InvalidData || error.kind() == io::ErrorKind::UnexpectedEof => continue,
+                Err(error) if !is_network_error(&error) => continue,
                 Err(error) => return Err(error),
             }
         }
