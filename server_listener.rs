@@ -279,6 +279,87 @@ impl WrappedUdpListener {
     }
 }
 
+pub struct RawListenerHandle {
+    listener: Arc<WrappedUdpListener>,
+    cancelled: Arc<AtomicBool>,
+    thread: Option<JoinHandle<io::Result<()>>>,
+}
+
+impl RawListenerHandle {
+    pub fn shutdown(&mut self) -> io::Result<()> {
+        self.cancelled.store(true, Ordering::Release);
+        self.listener.shutdown();
+        if let Some(thread) = self.thread.take() {
+            thread.join().map_err(|_| io::Error::other("raw listener thread panicked"))??;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for RawListenerHandle {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.listener.shutdown();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+pub fn start_raw_listener(
+    address: SocketAddr,
+    router: Arc<crate::raw_downlink::RawRouter>,
+    dns: String,
+) -> io::Result<RawListenerHandle> {
+    let listener = Arc::new(WrappedUdpListener::bind(
+        "raw",
+        address,
+        crate::server_runtime::server_wrap_keys(),
+    )?);
+    let local = listener.local_addr()?;
+    crate::server_netdiag::server_diag().set_port("raw", &local.to_string());
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let thread_listener = Arc::clone(&listener);
+    let thread_cancelled = Arc::clone(&cancelled);
+    let thread = thread::Builder::new()
+        .name("raw-listener".into())
+        .spawn(move || serve_raw(thread_listener, router, dns, thread_cancelled))?;
+    Ok(RawListenerHandle { listener, cancelled, thread: Some(thread) })
+}
+
+pub fn serve_raw(
+    listener: Arc<WrappedUdpListener>,
+    router: Arc<crate::raw_downlink::RawRouter>,
+    dns: String,
+    cancelled: Arc<AtomicBool>,
+) -> io::Result<()> {
+    while !listener.stop.load(Ordering::Acquire) {
+        let (connection, remote) = match listener.accept_direct_connection() {
+            Ok(value) => value,
+            Err(_) if listener.stop.load(Ordering::Acquire) => return Ok(()),
+            Err(error) => {
+                eprintln!("[RAW] accept {error}");
+                continue;
+            }
+        };
+        let router = Arc::clone(&router);
+        let dns = dns.clone();
+        let cancelled = Arc::clone(&cancelled);
+        thread::Builder::new()
+            .name(format!("raw-client-{remote}"))
+            .spawn(move || {
+                crate::raw_connection::handle_conn_raw(
+                    Arc::clone(&connection),
+                    router,
+                    &dns,
+                    &cancelled,
+                );
+                connection.close_connection();
+            })?;
+    }
+    Ok(())
+}
+
 pub struct DirectListenerHandle {
     listener: Arc<WrappedUdpListener>,
     thread: Option<JoinHandle<io::Result<()>>>,
