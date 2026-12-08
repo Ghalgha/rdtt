@@ -128,9 +128,11 @@ impl PacketConn for ConnectedUdpPacketConn {
 
 /// Opens the control transport used by the TURN client. TCP carries STUN and
 /// ChannelData frames through the Pion-compatible STUNConn adapter.
-pub fn dial_turn_conn(target: &TurnTarget, timeout: Duration) -> io::Result<Arc<dyn PacketConn>> {
-    let address = target.addr.as_str().to_socket_addrs()?.next()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "TURN address did not resolve"))?;
+fn dial_turn_conn_resolved(
+    target: &TurnTarget,
+    address: SocketAddr,
+    timeout: Duration,
+) -> io::Result<Arc<dyn PacketConn>> {
     if target.transport == TURN_TRANSPORT_TCP {
         let stream = TcpStream::connect_timeout(&address, timeout)?;
         stream.set_nodelay(true)?;
@@ -140,6 +142,12 @@ pub fn dial_turn_conn(target: &TurnTarget, timeout: Duration) -> io::Result<Arc<
     let socket = UdpSocket::bind(bind_addr)?;
     socket.connect(address)?;
     Ok(Arc::new(ConnectedUdpPacketConn::new(socket)))
+}
+
+pub fn dial_turn_conn(target: &TurnTarget, timeout: Duration) -> io::Result<Arc<dyn PacketConn>> {
+    let address = target.addr.as_str().to_socket_addrs()?.next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "TURN address did not resolve"))?;
+    dial_turn_conn_resolved(target, address, timeout)
 }
 
 pub fn dial_turn_conn_default(target: &TurnTarget) -> io::Result<Arc<dyn PacketConn>> {
@@ -154,7 +162,7 @@ pub fn connect_turn_client(
 ) -> Result<Arc<crate::turn_client::TurnClient>, crate::turn_client::TurnError> {
     let server_addr = target.addr.to_socket_addrs()?.next()
         .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "TURN address did not resolve"))?;
-    let conn = dial_turn_conn(target, TURN_DIAL_TIMEOUT)?;
+    let conn = dial_turn_conn_resolved(target, server_addr, TURN_DIAL_TIMEOUT)?;
     let mut config = crate::turn_client::TurnClientConfig::new(server_addr, username, password);
     config.requested_address_family = requested_address_family.or(Some(if server_addr.is_ipv4() { 1 } else { 2 }));
     let client = crate::turn_client::TurnClient::new(conn, config);
