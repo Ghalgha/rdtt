@@ -235,7 +235,7 @@ pub async fn upsert_peer(
     let allowed_ip = format!("{}/32", client.ip)
         .parse::<ipnetwork::IpNetwork>()
         .map_err(|e| format!("WireGuard allowed IP: {e}"))?;
-    let mut peer = SetPeer::new(public_key);
+    let mut peer = SetPeer::new(*public_key.as_bytes());
     peer.peer.allowed_ip.push(allowed_ip);
     send_uapi_set(&running.uapi, Set::builder().build().peer(peer)).await
 }
@@ -250,7 +250,7 @@ pub async fn remove_peer(
     let public_key = decode_public_key(&client.pub_key)?;
     send_uapi_set(
         &running.uapi,
-        Set::builder().build().peer(SetPeer::new(public_key).remove()),
+        Set::builder().build().peer(SetPeer::new(*public_key.as_bytes()).remove()),
     ).await
 }
 
