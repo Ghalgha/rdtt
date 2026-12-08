@@ -716,3 +716,235 @@ pub fn build_client_stun_binding() -> (Vec<u8>, [u8; 12]) {
     packet[8..20].copy_from_slice(&transaction_id);
     (packet, transaction_id)
 }
+
+
+#[derive(Clone)]
+struct ClientDiagKey {
+    name: String,
+    key: Vec<u8>,
+}
+
+struct ClientDiagProbeResult {
+    reply: ClientDiagReply,
+    rtt: Duration,
+    key: String,
+}
+
+struct ClientDiagRelayState {
+    waiters: std::collections::HashMap<String, std::sync::mpsc::SyncSender<ClientDiagProbeResult>>,
+    stun: std::collections::HashMap<[u8; 12], std::sync::mpsc::SyncSender<()>>,
+    sent_at: std::collections::HashMap<String, std::time::Instant>,
+    key_of: std::collections::HashMap<String, String>,
+}
+
+pub struct ClientDiagRelay {
+    client: Arc<crate::turn_client::TurnClient>,
+    relay: Arc<crate::turn_client::TurnRelay>,
+    state: Arc<std::sync::Mutex<ClientDiagRelayState>>,
+    keys: Vec<ClientDiagKey>,
+    obfs_mode: String,
+}
+
+impl ClientDiagRelay {
+    /// Opens an independent TURN allocation for diagnostic traffic.
+    pub fn open(
+        params: &crate::turn_endpoint::TurnParams,
+        credentials: &TurnCredentials,
+        peer: std::net::SocketAddr,
+        index: isize,
+        transport: &str,
+        keys: Vec<(String, Vec<u8>)>,
+    ) -> Result<Self, String> {
+        let mut params = params.clone();
+        params.transport = transport.to_owned();
+        let (client, relay) = crate::turn_endpoint::allocate_turn_relay(
+            &params, credentials, index, peer,
+        ).map_err(|error| error.to_string())?;
+        let relay = Arc::new(relay);
+        let state = Arc::new(std::sync::Mutex::new(ClientDiagRelayState {
+            waiters: std::collections::HashMap::new(),
+            stun: std::collections::HashMap::new(),
+            sent_at: std::collections::HashMap::new(),
+            key_of: std::collections::HashMap::new(),
+        }));
+        let reader_relay = Arc::clone(&relay);
+        let reader_state = Arc::clone(&state);
+        let reader_keys: Vec<ClientDiagKey> = keys.iter().map(|(name, key)| ClientDiagKey {
+            name: name.clone(), key: key.clone(),
+        }).collect();
+        std::thread::Builder::new()
+            .name("client-diag-relay-reader".to_owned())
+            .spawn(move || {
+                let mut wire = vec![0u8; 2048];
+                let mut plain = vec![0u8; 2048];
+                loop {
+                    let (size, _) = match reader_relay.read_from(&mut wire, Some(Duration::from_millis(200))) {
+                        Ok(value) => value,
+                        Err(crate::turn_client::TurnError::ReadTimeout) => continue,
+                        Err(_) => return,
+                    };
+                    let packet = &wire[..size];
+                    if let Some(id) = client_stun_response_txid(packet) {
+                        if let Ok(mut state) = reader_state.lock() {
+                            if let Some(sender) = state.stun.remove(&id) {
+                                let _ = sender.send(());
+                            }
+                        }
+                        continue;
+                    }
+                    if !crate::obfs::is_rtp_packet(packet) {
+                        continue;
+                    }
+                    for key in &reader_keys {
+                        let Ok(plain_size) = crate::obfs::unwrap_packet(&key.key, packet, &mut plain) else {
+                            continue;
+                        };
+                        let Some(reply) = parse_client_diag_reply(&plain[..plain_size]) else {
+                            break;
+                        };
+                        let sender = {
+                            let Ok(mut state) = reader_state.lock() else { break };
+                            let sender = state.waiters.remove(&reply.nonce);
+                            let sent_at = state.sent_at.remove(&reply.nonce);
+                            let key_name = state.key_of.remove(&reply.nonce).unwrap_or_default();
+                            sender.map(|sender| (sender, sent_at, key_name))
+                        };
+                        if let Some((sender, sent_at, key_name)) = sender {
+                            let rtt = sent_at.map(|started| started.elapsed()).unwrap_or_default();
+                            let _ = sender.send(ClientDiagProbeResult { reply, rtt, key: key_name });
+                        }
+                        break;
+                    }
+                }
+            })
+            .map_err(|error| {
+                let _ = relay.close();
+                client.close();
+                error.to_string()
+            })?;
+        Ok(Self {
+            client,
+            relay,
+            state,
+            keys: reader_keys,
+            obfs_mode: params.obfs_mode,
+        })
+    }
+
+    pub fn close(&self) {
+        let _ = self.relay.close();
+        self.client.close();
+    }
+
+    pub fn probe(
+        &self,
+        peer: std::net::SocketAddr,
+        key: &ClientDiagKey,
+        pass_id: &str,
+        device: &str,
+        request_size: usize,
+        reply_size: usize,
+    ) -> Option<ClientDiagProbeResult> {
+        let nonce = new_client_diag_nonce();
+        let payload = build_client_diag_request(
+            &nonce, pass_id, device, request_size, reply_size,
+        );
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        {
+            let mut state = self.state.lock().ok()?;
+            state.waiters.insert(nonce.clone(), sender);
+            state.sent_at.insert(nonce.clone(), std::time::Instant::now());
+            state.key_of.insert(nonce.clone(), key.name.clone());
+        }
+        let cleanup_state = Arc::clone(&self.state);
+        let cleanup_nonce = nonce.clone();
+        let cleanup = move || {
+            if let Ok(mut state) = cleanup_state.lock() {
+                state.waiters.remove(&cleanup_nonce);
+                state.sent_at.remove(&cleanup_nonce);
+                state.key_of.remove(&cleanup_nonce);
+            }
+        };
+
+        let config = match crate::obfs::new_obfs_config(&self.obfs_mode) {
+            Ok(config) => config,
+            Err(_) => { cleanup(); return None; }
+        };
+        let mut obfs_state = match crate::obfs::new_obfs_state() {
+            Ok(state) => state,
+            Err(_) => { cleanup(); return None; }
+        };
+        let started = std::time::Instant::now();
+        let retransmits = [
+            Duration::ZERO,
+            Duration::from_millis(700),
+            Duration::from_millis(1700),
+        ];
+        for offset in retransmits {
+            if let Some(result) = receiver.try_iter().next() {
+                cleanup();
+                return Some(result);
+            }
+            let wait_until = started + offset;
+            if let Some(wait) = wait_until.checked_duration_since(std::time::Instant::now()) {
+                match receiver.recv_timeout(wait) {
+                    Ok(result) => { cleanup(); return Some(result); }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => { cleanup(); return None; }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            }
+            let wrapped = match crate::obfs::wrap_packet(&key.key, &payload, &config, &mut obfs_state) {
+                Ok(packet) => packet,
+                Err(_) => { cleanup(); return None; }
+            };
+            let _ = self.relay.write_to(&wrapped, peer);
+        }
+        let result = receiver.recv_timeout(CLIENT_DIAG_PROBE_WINDOW.saturating_sub(started.elapsed())).ok();
+        cleanup();
+        result
+    }
+
+    pub fn probe_any_key(
+        &self,
+        peer: std::net::SocketAddr,
+        pass_id: &str,
+        device: &str,
+        request_size: usize,
+        reply_size: usize,
+    ) -> Option<ClientDiagProbeResult> {
+        for (index, key) in self.keys.iter().enumerate() {
+            if index > 0 {
+                std::thread::sleep(Duration::from_millis(220));
+            }
+            if let Some(result) = self.probe(peer, key, pass_id, device, request_size, reply_size) {
+                return Some(result);
+            }
+        }
+        None
+    }
+
+    pub fn stun_check(&self, addresses: &[std::net::SocketAddr]) -> Option<String> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        for address in addresses {
+            let (packet, id) = build_client_stun_binding();
+            let (stun_sender, stun_receiver) = std::sync::mpsc::sync_channel(1);
+            if let Ok(mut state) = self.state.lock() {
+                state.stun.insert(id, stun_sender);
+            }
+            let relay = Arc::clone(&self.relay);
+            let sender = sender.clone();
+            let address = *address;
+            std::thread::spawn(move || {
+                for _ in 0..3 {
+                    let _ = relay.write_to(&packet, address);
+                    match stun_receiver.recv_timeout(Duration::from_millis(800)) {
+                        Ok(()) => { let _ = sender.send(address.to_string()); return; }
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                }
+            });
+        }
+        receiver.recv_timeout(Duration::from_secs(3)).ok()
+    }
+}
