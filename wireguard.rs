@@ -151,7 +151,6 @@ fn send_uapi_set(_iface_name: &str, _request: &str) -> Result<(), String> {
 pub struct RunningWireGuard {
     pub device: WgDevice,
     pub keys: crate::server_keys::WgKeys,
-
 }
 
 pub async fn start_userspace_wg(
@@ -233,7 +232,7 @@ pub fn persisted_peers(db: &crate::server_db::Database) -> Vec<Peer> {
 }
 
 pub async fn upsert_peer(
-    running: &RunningWireGuard,
+    _running: &RunningWireGuard,
     client: &crate::server_db::ClientDevice,
 ) -> Result<(), String> {
     if client.pub_key.is_empty() || client.ip.is_empty() {
@@ -241,13 +240,13 @@ pub async fn upsert_peer(
     }
     let public_key = crate::server_keys::base64_to_hex(&client.pub_key)?;
     send_uapi_set(
-        WG_IFACE_NAME,
+        crate::server_core::WG_IFACE_NAME,
         &format!("public_key={public_key}\\nallowed_ip={}/32\\n\\n", client.ip),
     )
 }
 
 pub async fn remove_peer(
-    running: &RunningWireGuard,
+    _running: &RunningWireGuard,
     client: &crate::server_db::ClientDevice,
 ) -> Result<(), String> {
     if client.pub_key.is_empty() {
