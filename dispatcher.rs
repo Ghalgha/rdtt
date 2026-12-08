@@ -463,9 +463,6 @@ fn unix_millis() -> i64 {
         .as_millis() as i64
 }
 
-pub fn worker_channels(id: usize) -> Arc<WorkerSlot> {
-    Arc::new(WorkerSlot::new(id, 128, PRIO_BUF))
-}
 
 #[cfg(test)]
 mod tests {
