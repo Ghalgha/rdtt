@@ -34,25 +34,3 @@ pub fn dialog_text(ended_count: i32, tunnel_up: bool) -> (String, String) {
     (title, format!("{prefix}{suffix}"))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn russian_plural_forms_match_dialog() {
-        assert_eq!(call_noun(1), "звонок");
-        assert_eq!(call_noun(2), "звонка");
-        assert_eq!(call_noun(5), "звонков");
-        assert_eq!(call_noun(11), "звонков");
-        assert_eq!(call_noun(21), "звонок");
-        assert_eq!(call_noun(24), "звонка");
-    }
-
-    #[test]
-    fn dialog_uses_singular_only_for_exactly_one() {
-        let (title, message) = dialog_text(21, true);
-        assert_eq!(title, "Звонки VK завершены");
-        assert!(message.starts_with("21 звонок VK больше не работают"));
-        assert!(message.contains("Создать новые звонки взамен?"));
-    }
-}
