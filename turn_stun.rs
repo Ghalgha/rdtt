@@ -230,8 +230,8 @@ impl Message {
     pub fn check_fingerprint(&self, raw: &[u8]) -> Result<(), StunError> {
         let value = self.get(ATTR_FINGERPRINT)?;
         if value.len() != 4 || raw.len() < 8 { return Err(StunError::InvalidAttribute("FINGERPRINT length")); }
-        let pos = raw.windows(4).rposition(|w| w == [0x80, 0x28, 0, 4]).ok_or(StunError::MissingAttribute(ATTR_FINGERPRINT))?;
-        let expected = crc32(&raw[..pos]) ^ 0x5354_554e;
+        let attr_start = raw.len().checked_sub(8).ok_or(StunError::InvalidLength)?;
+        let expected = crc32(&raw[..attr_start]) ^ 0x5354_554e;
         let actual = u32::from_be_bytes([value[0], value[1], value[2], value[3]]);
         if actual == expected { Ok(()) } else { Err(StunError::FingerprintMismatch) }
     }
