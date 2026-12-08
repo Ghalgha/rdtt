@@ -208,7 +208,7 @@ impl CredentialConnection for WrappedPacketConnection {
 
 pub struct WrappedUdpListener {
     accept_rx: Mutex<mpsc::Receiver<(Arc<WrappedPacketConnection>, SocketAddr)>>,
-    stop: Arc<AtomicBool>,
+    accepting: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     socket: Arc<UdpSocket>,
 }
@@ -232,8 +232,8 @@ impl WrappedUdpListener {
         let local = socket.local_addr()?;
         let (accept_tx, accept_rx) = mpsc::sync_channel(128);
         let (close_tx, close_rx) = mpsc::channel::<SocketAddr>();
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread_stop = Arc::clone(&stop);
+        let accepting = Arc::new(AtomicBool::new(true));
+        let thread_accepting = Arc::clone(&accepting);
         let thread_socket = Arc::clone(&socket);
         let name = name.into();
 
@@ -243,9 +243,12 @@ impl WrappedUdpListener {
                 let mut peers: HashMap<SocketAddr, Arc<WrappedPacketConnection>> = HashMap::new();
                 let mut wire = vec![0u8; 8192];
 
-                while !thread_stop.load(Ordering::Acquire) {
+                loop {
                     while let Ok(remote) = close_rx.try_recv() {
                         peers.remove(&remote);
+                    }
+                    if !thread_accepting.load(Ordering::Acquire) && peers.is_empty() {
+                        break;
                     }
 
                     let (count, remote) = match thread_socket.recv_from(&mut wire) {
@@ -264,6 +267,9 @@ impl WrappedUdpListener {
                         if let Some(sender) = peer.incoming_tx.lock().unwrap().as_ref() {
                             let _ = sender.send(packet);
                         }
+                        continue;
+                    }
+                    if !thread_accepting.load(Ordering::Acquire) {
                         continue;
                     }
 
@@ -296,7 +302,7 @@ impl WrappedUdpListener {
 
         Ok(Self {
             accept_rx: Mutex::new(accept_rx),
-            stop,
+            accepting,
             thread: Some(thread),
             socket,
         })
@@ -304,9 +310,12 @@ impl WrappedUdpListener {
 
     pub fn accept(&self) -> io::Result<(Arc<WrappedPacketConnection>, SocketAddr)> {
         loop {
+            if !self.accepting.load(Ordering::Acquire) {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "wrapped UDP listener closed"));
+            }
             match self.accept_rx.lock().unwrap().recv_timeout(Duration::from_millis(100)) {
                 Ok(connection) => return Ok(connection),
-                Err(mpsc::RecvTimeoutError::Timeout) if !self.stop.load(Ordering::Acquire) => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "wrapped UDP listener closed")),
             }
         }
@@ -317,15 +326,21 @@ impl WrappedUdpListener {
     }
 
     pub fn shutdown(&self) {
-        self.stop.store(true, Ordering::Release);
+        self.accepting.store(false, Ordering::Release);
+        if let Ok(receiver) = self.accept_rx.lock() {
+            while let Ok((connection, _)) = receiver.try_recv() {
+                connection.close();
+            }
+        }
         let _ = self.socket.set_read_timeout(Some(Duration::from_millis(10)));
     }
 
     pub fn close(&mut self) {
         self.shutdown();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        // Pion's listener close does not close already accepted packet
+        // connections. The receive loop exits after the final peer closes.
+        // Dropping the handle detaches that loop when active peers remain.
+        self.thread.take();
     }
 }
 
