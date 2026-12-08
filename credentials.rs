@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
 use tokio::sync::Mutex as AsyncMutex;
 
 const STREAMS_PER_CACHE: i64 = 10;
@@ -52,10 +53,14 @@ pub fn invalidate(stream_id: i64) {
     *cache.credentials.lock().unwrap() = None;
     cache.error_count.store(0, Ordering::SeqCst);
     *cache.last_error_time.lock().unwrap() = None;
+    if crate::vk_account::get_vk_auth_mode() == crate::vk_account::VK_AUTH_MODE_TEAMS {
+        crate::creds_teams_store::drop_teams_stored(cache_id(stream_id));
+    }
     eprintln!("[STREAM {stream_id}] [VK Auth] Кэш кредов сброшен");
 }
 
 pub async fn get_or_refresh<F, Fut>(
+    cancellation: &CancellationToken,
     stream_id: i64,
     link: &str,
     fetch: F,
@@ -102,7 +107,13 @@ where
         }
     }
 
-    let mut fresh = fetch(link.to_owned(), stream_id).await?;
+    if cancellation.is_cancelled() {
+        return Err("credential request cancelled".to_owned());
+    }
+    let mut fresh = tokio::select! {
+        _ = cancellation.cancelled() => return Err("credential request cancelled".to_owned()),
+        result = fetch(link.to_owned(), stream_id) => result?,
+    };
     if Utc::now() >= fresh.expires_at
         || fresh.server_addrs.is_empty()
         || fresh.username.is_empty()
@@ -133,7 +144,7 @@ pub fn handle_auth_error(stream_id: i64) -> bool {
     let now = Instant::now();
     {
         let mut last = cache.last_error_time.lock().unwrap();
-        if last.is_none_or(|value| now.duration_since(value) > ERROR_WINDOW) {
+        if last.map_or(true, |value| now.duration_since(value) > ERROR_WINDOW) {
             cache.error_count.store(0, Ordering::SeqCst);
         }
         *last = Some(now);
