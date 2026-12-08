@@ -691,11 +691,7 @@ async fn serve_admin_api(
     let acceptor = TlsAcceptor::from(Arc::new(tls_config));
     let listener = tokio::net::TcpListener::bind(address).await
         .map_err(|error| format!("admin HTTPS listen {address}: {error}"))?;
-    let app: Router = rdtt::admin_api::register_admin_api_routes()
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            Duration::from_secs(10),
-        ));
+    let app: Router = rdtt::admin_api::register_admin_api_routes();
 
     loop {
         let (stream, remote) = tokio::select! {
@@ -730,7 +726,12 @@ async fn serve_admin_api(
                     }
                 }
             } else {
-                let service = app.layer(axum::Extension(ConnectInfo(remote)));
+                let service = app
+                    .layer(TimeoutLayer::with_status_code(
+                        StatusCode::REQUEST_TIMEOUT,
+                        Duration::from_secs(10),
+                    ))
+                    .layer(axum::Extension(ConnectInfo(remote)));
                 let mut builder = hyper::server::conn::http1::Builder::new();
                 builder
                     .timer(TokioTimer::new())
