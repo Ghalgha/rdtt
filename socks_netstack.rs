@@ -1,0 +1,514 @@
+use std::collections::VecDeque;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant as StdInstant};
+
+use gotatun::packet::{Ip, Packet, PacketBufPool};
+use gotatun::tun::{IpRecv, IpSend, MtuWatcher};
+use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
+use smoltcp::phy::{
+    ChecksumCapabilities, Device as SmolDevice, DeviceCapabilities, Medium, RxToken, TxToken,
+};
+use smoltcp::socket::{dns, tcp};
+use smoltcp::time::Instant as SmolInstant;
+use smoltcp::wire::{
+    DnsQueryType, HardwareAddress, IpAddress, IpCidr, Ipv4Address, Ipv6Address,
+};
+use tokio::sync::{mpsc, oneshot};
+
+type ByteTx = mpsc::Sender<Vec<u8>>;
+type ByteRx = mpsc::Receiver<Vec<u8>>;
+
+enum Command {
+    Connect {
+        target: SocketAddr,
+        to_stack: ByteRx,
+        from_stack: ByteTx,
+        ack: oneshot::Sender<Result<SocketAddr, String>>,
+    },
+    Resolve {
+        name: String,
+        reply: oneshot::Sender<Result<IpAddr, String>>,
+    },
+}
+
+pub struct NetstackHandle {
+    commands: mpsc::Sender<Command>,
+}
+
+impl Clone for NetstackHandle {
+    fn clone(&self) -> Self {
+        Self {
+            commands: self.commands.clone(),
+        }
+    }
+}
+
+impl NetstackHandle {
+    pub async fn open_stream(
+        &self,
+        target: SocketAddr,
+    ) -> Result<(ByteTx, ByteRx, SocketAddr), String> {
+        let (to_stack_tx, to_stack_rx) = mpsc::channel(128);
+        let (from_stack_tx, from_stack_rx) = mpsc::channel(128);
+        let (ack_tx, ack_rx) = oneshot::channel();
+        self.commands
+            .send(Command::Connect {
+                target,
+                to_stack: to_stack_rx,
+                from_stack: from_stack_tx,
+                ack: ack_tx,
+            })
+            .await
+            .map_err(|_| "netstack stopped".to_owned())?;
+
+        let local = match tokio::time::timeout(Duration::from_secs(20), ack_rx).await {
+            Ok(Ok(Ok(local))) => local,
+            Ok(Ok(Err(error))) => return Err(error),
+            Ok(Err(_)) => return Err("netstack stopped".to_owned()),
+            Err(_) => return Err("connection timed out".to_owned()),
+        };
+        Ok((to_stack_tx, from_stack_rx, local))
+    }
+
+    pub async fn resolve(&self, name: &str) -> Result<IpAddr, String> {
+        if let Ok(address) = name.parse::<IpAddr>() {
+            return Ok(address);
+        }
+
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.commands
+            .send(Command::Resolve {
+                name: name.to_owned(),
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| "netstack stopped".to_owned())?;
+
+        match tokio::time::timeout(Duration::from_secs(15), reply_rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("netstack stopped".to_owned()),
+            Err(_) => Err("DNS query timed out".to_owned()),
+        }
+    }
+}
+
+struct TunPacketSend {
+    tx: mpsc::Sender<Vec<u8>>,
+}
+
+impl IpSend for TunPacketSend {
+    async fn send(&mut self, packet: Packet<Ip>) -> io::Result<()> {
+        self.tx
+            .send(packet.into_bytes().as_ref().to_vec())
+            .await
+            .map_err(|error| io::Error::new(io::ErrorKind::BrokenPipe, error))
+    }
+}
+
+struct TunPacketRecv {
+    rx: mpsc::Receiver<Vec<u8>>,
+    mtu: MtuWatcher,
+}
+
+impl IpRecv for TunPacketRecv {
+    async fn recv<'a>(
+        &'a mut self,
+        _pool: &mut PacketBufPool,
+    ) -> io::Result<impl Iterator<Item = Packet<Ip>> + Send + 'a> {
+        let bytes = self
+            .rx
+            .recv()
+            .await
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "netstack channel closed"))?;
+        let packet = Packet::<[u8]>::copy_from(bytes.as_slice())
+            .try_into_ip()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        Ok(std::iter::once(packet))
+    }
+
+    fn mtu(&self) -> MtuWatcher {
+        self.mtu.clone()
+    }
+}
+
+struct PacketDevice {
+    rx_queue: VecDeque<Vec<u8>>,
+    tx_queue: VecDeque<Vec<u8>>,
+    mtu: usize,
+}
+
+impl PacketDevice {
+    fn new(mtu: usize) -> Self {
+        Self {
+            rx_queue: VecDeque::new(),
+            tx_queue: VecDeque::new(),
+            mtu,
+        }
+    }
+
+    fn push_rx(&mut self, packet: Vec<u8>) {
+        self.rx_queue.push_back(packet);
+    }
+
+    fn drain_tx(&mut self) -> Vec<Vec<u8>> {
+        self.tx_queue.drain(..).collect()
+    }
+}
+
+struct PacketRxToken(Vec<u8>);
+
+impl RxToken for PacketRxToken {
+    fn consume<R, F>(self, f: F) -> R
+    where
+        F: FnOnce(&[u8]) -> R,
+    {
+        f(&self.0)
+    }
+}
+
+struct PacketTxToken<'a>(&'a mut VecDeque<Vec<u8>>);
+
+impl TxToken for PacketTxToken<'_> {
+    fn consume<R, F>(self, length: usize, f: F) -> R
+    where
+        F: FnOnce(&mut [u8]) -> R,
+    {
+        let mut packet = vec![0; length];
+        let result = f(&mut packet);
+        self.0.push_back(packet);
+        result
+    }
+}
+
+impl SmolDevice for PacketDevice {
+    type RxToken<'a> = PacketRxToken;
+    type TxToken<'a> = PacketTxToken<'a>;
+
+    fn receive(
+        &mut self,
+        _timestamp: SmolInstant,
+    ) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
+        self.rx_queue.pop_front().map(|packet| {
+            (
+                PacketRxToken(packet),
+                PacketTxToken(&mut self.tx_queue),
+            )
+        })
+    }
+
+    fn transmit(&mut self, _timestamp: SmolInstant) -> Option<Self::TxToken<'_>> {
+        Some(PacketTxToken(&mut self.tx_queue))
+    }
+
+    fn capabilities(&self) -> DeviceCapabilities {
+        let mut capabilities = DeviceCapabilities::default();
+        capabilities.max_transmission_unit = self.mtu;
+        capabilities.max_burst_size = None;
+        capabilities.medium = Medium::Ip;
+        capabilities.checksum = ChecksumCapabilities::default();
+        capabilities
+    }
+}
+
+struct TcpConnection {
+    handle: SocketHandle,
+    to_stack: ByteRx,
+    from_stack: ByteTx,
+    ack: Option<oneshot::Sender<Result<SocketAddr, String>>>,
+    local_addr: SocketAddr,
+    staging: VecDeque<u8>,
+    client_gone: bool,
+    fin_sent: bool,
+}
+
+struct PendingDns {
+    handle: dns::QueryHandle,
+    reply: Option<oneshot::Sender<Result<IpAddr, String>>>,
+}
+
+pub fn spawn(
+    addresses: Vec<IpAddr>,
+    dns_servers: Vec<IpAddr>,
+    mtu: usize,
+    wg_to_stack_rx: mpsc::Receiver<Vec<u8>>,
+    stack_to_wg_tx: mpsc::Sender<Vec<u8>>,
+) -> (NetstackHandle, Arc<AtomicBool>, JoinHandle<()>) {
+    let (command_tx, command_rx) = mpsc::channel(64);
+    let stopped = Arc::new(AtomicBool::new(false));
+    let thread_stopped = stopped.clone();
+
+    let local_v4 = addresses
+        .iter()
+        .copied()
+        .find(IpAddr::is_ipv4)
+        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+
+    let join = thread::Builder::new()
+        .name("socks-netstack".to_owned())
+        .spawn(move || {
+            run(
+                addresses,
+                dns_servers,
+                mtu,
+                local_v4,
+                wg_to_stack_rx,
+                stack_to_wg_tx,
+                command_rx,
+                thread_stopped,
+            );
+        })
+        .expect("spawn SOCKS netstack thread");
+
+    (
+        NetstackHandle {
+            commands: command_tx,
+        },
+        stopped,
+        join,
+    )
+}
+
+fn smol_ip(address: IpAddr) -> IpAddress {
+    match address {
+        IpAddr::V4(address) => IpAddress::Ipv4(address),
+        IpAddr::V6(address) => IpAddress::Ipv6(address),
+    }
+}
+
+fn std_ip(address: IpAddress) -> IpAddr {
+    match address {
+        IpAddress::Ipv4(address) => IpAddr::V4(address),
+        IpAddress::Ipv6(address) => IpAddr::V6(address),
+        #[allow(unreachable_patterns)]
+        _ => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+    }
+}
+
+fn run(
+    addresses: Vec<IpAddr>,
+    dns_servers: Vec<IpAddr>,
+    mtu: usize,
+    local_v4: IpAddr,
+    mut wg_to_stack_rx: mpsc::Receiver<Vec<u8>>,
+    stack_to_wg_tx: mpsc::Sender<Vec<u8>>,
+    mut command_rx: mpsc::Receiver<Command>,
+    stopped: Arc<AtomicBool>,
+) {
+    let epoch = StdInstant::now();
+    let now = || SmolInstant::from_millis(epoch.elapsed().as_millis() as i64);
+
+    let mut device = PacketDevice::new(mtu);
+    let mut interface = Interface::new(
+        Config::new(HardwareAddress::Ip),
+        &mut device,
+        now(),
+    );
+    interface.update_ip_addrs(|ip_addresses| {
+        for address in &addresses {
+            let prefix = if address.is_ipv4() { 32 } else { 128 };
+            let _ = ip_addresses.push(IpCidr::new(smol_ip(*address), prefix));
+        }
+    });
+    if addresses.iter().any(IpAddr::is_ipv4) {
+        let _ = interface
+            .routes_mut()
+            .add_default_ipv4_route(Ipv4Address::UNSPECIFIED);
+    }
+    if addresses.iter().any(IpAddr::is_ipv6) {
+        let _ = interface
+            .routes_mut()
+            .add_default_ipv6_route(Ipv6Address::UNSPECIFIED);
+    }
+
+    let mut sockets = SocketSet::new(Vec::new());
+    let dns_addresses: Vec<IpAddress> = dns_servers.into_iter().map(smol_ip).collect();
+    let dns_handle = sockets.add(dns::Socket::new(&dns_addresses, Vec::new()));
+
+    let mut connections: Vec<TcpConnection> = Vec::new();
+    let mut pending_dns: Vec<PendingDns> = Vec::new();
+    let mut next_port = 49152u16;
+
+    while !stopped.load(Ordering::Relaxed) {
+        loop {
+            match command_rx.try_recv() {
+                Ok(Command::Connect {
+                    target,
+                    to_stack,
+                    from_stack,
+                    ack,
+                }) => {
+                    let mut socket = tcp::Socket::new(
+                        tcp::SocketBuffer::new(vec![0; 65536]),
+                        tcp::SocketBuffer::new(vec![0; 65536]),
+                    );
+                    socket.set_nagle_enabled(false);
+                    let local_port = next_port;
+                    next_port = if next_port == u16::MAX {
+                        49152
+                    } else {
+                        next_port + 1
+                    };
+                    let remote = (smol_ip(target.ip()), target.port());
+                    let local_addr = SocketAddr::new(local_v4, local_port);
+                    match socket.connect(interface.context(), remote, local_port) {
+                        Ok(()) => {
+                            let handle = sockets.add(socket);
+                            connections.push(TcpConnection {
+                                handle,
+                                to_stack,
+                                from_stack,
+                                ack: Some(ack),
+                                local_addr,
+                                staging: VecDeque::new(),
+                                client_gone: false,
+                                fin_sent: false,
+                            });
+                        }
+                        Err(error) => {
+                            let _ = ack.send(Err(error.to_string()));
+                        }
+                    }
+                }
+                Ok(Command::Resolve { name, reply }) => {
+                    let dns_socket = sockets.get_mut::<dns::Socket>(dns_handle);
+                    match dns_socket.start_query(interface.context(), &name, DnsQueryType::A) {
+                        Ok(handle) => pending_dns.push(PendingDns {
+                            handle,
+                            reply: Some(reply),
+                        }),
+                        Err(error) => {
+                            let _ = reply.send(Err(error.to_string()));
+                        }
+                    }
+                }
+                Err(mpsc::error::TryRecvError::Empty) => break,
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    stopped.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+        }
+
+        while let Ok(packet) = wg_to_stack_rx.try_recv() {
+            device.push_rx(packet);
+        }
+
+        interface.poll(now(), &mut device, &mut sockets);
+
+        for packet in device.drain_tx() {
+            if stack_to_wg_tx.blocking_send(packet).is_err() {
+                stopped.store(true, Ordering::Relaxed);
+                break;
+            }
+        }
+
+        let mut dns_index = 0;
+        while dns_index < pending_dns.len() {
+            let dns_socket = sockets.get_mut::<dns::Socket>(dns_handle);
+            match dns_socket.get_query_result(pending_dns[dns_index].handle) {
+                Ok(addresses) => {
+                    let address = addresses
+                        .iter()
+                        .copied()
+                        .map(std_ip)
+                        .find(IpAddr::is_ipv4);
+                    let pending = pending_dns.remove(dns_index);
+                    if let Some(reply) = pending.reply {
+                        let result = address.ok_or_else(|| "no IPv4 addresses returned".to_owned());
+                        let _ = reply.send(result);
+                    }
+                }
+                Err(dns::GetQueryResultError::Pending) => dns_index += 1,
+                Err(dns::GetQueryResultError::Failed) => {
+                    let pending = pending_dns.remove(dns_index);
+                    if let Some(reply) = pending.reply {
+                        let _ = reply.send(Err("DNS query failed".to_owned()));
+                    }
+                }
+            }
+        }
+
+        let mut remove = Vec::new();
+        for connection in connections.iter_mut() {
+            let socket = sockets.get_mut::<tcp::Socket>(connection.handle);
+
+            if connection.ack.is_some() {
+                match socket.state() {
+                    tcp::State::Established => {
+                        if let Some(ack) = connection.ack.take() {
+                            let _ = ack.send(Ok(connection.local_addr));
+                        }
+                    }
+                    tcp::State::Closed => {
+                        if let Some(ack) = connection.ack.take() {
+                            let _ = ack.send(Err("connection closed before it was established".to_owned()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            if !connection.client_gone {
+                loop {
+                    match connection.to_stack.try_recv() {
+                        Ok(chunk) => connection.staging.extend(chunk),
+                        Err(mpsc::error::TryRecvError::Empty) => break,
+                        Err(mpsc::error::TryRecvError::Disconnected) => {
+                            connection.client_gone = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            while socket.can_send() && !connection.staging.is_empty() {
+                let (front, _) = connection.staging.as_slices();
+                match socket.send_slice(front) {
+                    Ok(length) => {
+                        connection.staging.drain(..length);
+                    }
+                    Err(_) => break,
+                }
+            }
+
+            if connection.client_gone && connection.staging.is_empty() && !connection.fin_sent {
+                socket.close();
+                connection.fin_sent = true;
+            }
+
+            let mut client_gone = false;
+            while socket.can_recv() {
+                let mut buffer = vec![0u8; 16384];
+                match socket.recv_slice(&mut buffer) {
+                    Ok(length) if length > 0 => {
+                        buffer.truncate(length);
+                        if connection.from_stack.try_send(buffer).is_err() {
+                            client_gone = true;
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+
+            if client_gone || socket.state() == tcp::State::Closed {
+                remove.push(connection.handle);
+            }
+        }
+
+        if !remove.is_empty() {
+            connections.retain(|connection| !remove.contains(&connection.handle));
+            for handle in remove {
+                sockets.remove(handle);
+            }
+        }
+
+        thread::sleep(Duration::from_millis(1));
+    }
+}
