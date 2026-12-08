@@ -190,9 +190,7 @@ where
             tokio::select! {
                 _ = ticker_cancel.cancelled() => return,
                 _ = ticker.tick() => {
-                    if allocate_tx.send(Instant::now()).await.is_err() {
-                        return;
-                    }
+                    let _ = allocate_tx.try_send(Instant::now());
                 }
             }
         }
