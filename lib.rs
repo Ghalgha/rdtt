@@ -8,6 +8,8 @@ pub mod turn_stun;
 pub mod turn_transaction;
 pub mod turn_client;
 pub mod turn_session;
+pub mod dtls_transport;
+pub mod session;
 
 pub const WRAP_KEY_LEN: usize = 32;
 pub mod server_keys;
