@@ -17,7 +17,7 @@ use smoltcp::phy::{
 use smoltcp::socket::{dns, tcp};
 use smoltcp::time::Instant as SmolInstant;
 use smoltcp::wire::{
-    DnsQueryType, HardwareAddress, IpAddress, IpCidr, Ipv4Address,
+    DnsQueryType, HardwareAddress, IpAddress, IpCidr, Ipv4Address, Ipv6Address,
 };
 use tokio::sync::{mpsc, oneshot};
 
