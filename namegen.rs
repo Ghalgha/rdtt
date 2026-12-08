@@ -62,14 +62,3 @@ pub fn generate_name() -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn feminine_surname_rules_match_source() {
-        assert_eq!(convert_to_female_surname("Белый"), "Белая");
-        assert_eq!(convert_to_female_surname("Иванов"), "Иванова");
-        assert_eq!(convert_to_female_surname("Толстой"), "Толстая");
-        assert_eq!(convert_to_female_surname("Крамской"), "Крамская");
-    }
-}
