@@ -241,6 +241,9 @@ impl Dispatcher {
                 match (&**file).read(&mut buffer) {
                     Ok(count) => (count, None),
                     Err(error) => {
+                        if self.cancelled.load(Ordering::SeqCst) {
+                            return;
+                        }
                         self.log_read_error("tunFile", &error);
                         thread::sleep(Duration::from_millis(10));
                         continue;
