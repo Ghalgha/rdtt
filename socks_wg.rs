@@ -179,7 +179,7 @@ pub async fn run_socks5_server(
 
     let allowed_ips = cfg.allowed_ips
         .iter()
-        .map(|value| value.parse::<ipnetwork::IpNetwork>()
+        .map(|value| value.parse::<ipnetwork21::IpNetwork>()
             .map_err(|error| format!("WireGuard AllowedIPs {value:?}: {error}")))
         .collect::<Result<Vec<_>, _>>()?;
     let mut peer = gotatun::device::Peer::new(
