@@ -52,6 +52,7 @@ pub mod server_netdiag;
 pub mod server_runtime;
 pub mod raw_connection;
 pub mod vk_calls;
+pub mod credentials;
 pub mod captcha_v2_slider;
 pub mod captcha_v2;
 pub mod wireguard;
