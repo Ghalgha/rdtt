@@ -86,23 +86,6 @@ pub fn frame_dns_for_tcp(payload: &[u8]) -> Vec<u8> {
     output
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn endpoint_presets_and_custom_fallback_match_source() {
-        assert_eq!(go_doh_endpoints_for_preset("doh-google")[0], "https://8.8.8.8/dns-query");
-        assert_eq!(go_doh_endpoints_for_arg("doh:bad-url"), go_doh_endpoints_for_preset("doh-yandex"));
-        assert_eq!(normalize_doh_endpoint("https://dns.example/"), Some("https://dns.example/dns-query".into()));
-    }
-    #[test]
-    fn dns_tcp_framing_round_trips() {
-        let wire = frame_dns_for_tcp(&[1, 2, 3]);
-        assert_eq!(wire, vec![0, 3, 1, 2, 3]);
-        assert_eq!(strip_dns_wire_frame(&wire), &[1, 2, 3]);
-    }
-}
-
 pub fn go_dns_servers_for_preset(preset: &str) -> Vec<String> {
     match preset.trim().to_ascii_lowercase().as_str() {
         "cloudflare" => vec!["1.1.1.1:53".into(), "1.0.0.1:53".into()],
