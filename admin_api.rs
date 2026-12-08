@@ -239,6 +239,9 @@ async fn handle_passwords(request: Request<Body>) -> Response<Body> {
     if method == Method::OPTIONS {
         return json_response(StatusCode::OK, "GET, POST", json!({}));
     }
+    if method != Method::GET && method != Method::POST {
+        return admin_error(StatusCode::METHOD_NOT_ALLOWED, "GET, POST", "method not allowed");
+    }
     if !admin_authorized(&headers, &remote) {
         return admin_error(StatusCode::UNAUTHORIZED, "GET, POST", "unauthorized");
     }
