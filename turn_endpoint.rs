@@ -66,6 +66,11 @@ pub fn parse_turn_hosts(value: &str) -> Vec<String> {
 pub struct TurnParams {
     pub port: String,
     pub hosts: Vec<String>,
+    pub hashes: Vec<String>,
+    pub wrap_key: Vec<u8>,
+    pub obfs_mode: String,
+    pub no_dtls: bool,
+    pub raw_mode: bool,
     pub transport: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,7 +208,16 @@ mod tests {
     }
     #[test]
     fn turn_target_precedence_matches_source() {
-        let tp = TurnParams { port: "9999".into(), hosts: vec!["[2001:db8::1]:443".into()], transport: "tcp".into() };
+        let tp = TurnParams {
+            port: "9999".into(),
+            hosts: vec!["[2001:db8::1]:443".into()],
+            hashes: Vec::new(),
+            wrap_key: Vec::new(),
+            obfs_mode: "audio".into(),
+            no_dtls: false,
+            raw_mode: false,
+            transport: "tcp".into(),
+        };
         let entries = vec!["turn:turn.example.org:3478?transport=udp".into()];
         assert_eq!(select_turn_target(&tp, &entries, 0).unwrap(),
             TurnTarget { addr: "[2001:db8::1]:443".into(), transport: "tcp" });
