@@ -14,6 +14,7 @@ pub const MAX_GENERATED_PASSWORDS: usize = 10;
 fn is_false(value: &bool) -> bool { !*value }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ClientDevice {
     pub device_id: String,
     pub ip: String,
@@ -30,6 +31,7 @@ pub struct ClientDevice {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PasswordEntry {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
