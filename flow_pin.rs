@@ -232,18 +232,18 @@ mod tests {
         let ws = workers(4);
         let mut p = FlowPinner::default();
         let game = ipv4_packet(17, IP_A, IP_B, 40000, 27015, 120);
-        assert!(p.send(&ws, game.clone(), 1));
+        assert!(p.send(&ws, game.clone(), 1)).is_ok());
         let first = holding(&ws).unwrap();
         assert_eq!(ws[first].prio_rx.len(), 1);
         for i in 0..20 {
             drain(&ws);
-            assert!(p.send(&ws, game.clone(), 2 + i));
+            assert!(p.send(&ws, game.clone(), 2 + i)).is_ok());
             assert_eq!(holding(&ws), Some(first));
         }
         let mut used = std::collections::HashSet::new();
         for port in 1..=4 {
             drain(&ws);
-            assert!(p.send(&ws, ipv4_packet(17, IP_A, IP_B, port, 9999, 100), 30));
+            assert!(p.send(&ws, ipv4_packet(17, IP_A, IP_B, port, 9999, 100), 30)).is_ok());
             used.insert(holding(&ws).unwrap());
         }
         assert_eq!(used.len(), 4);
@@ -257,11 +257,11 @@ mod tests {
         assert!(!p.send(&ws, ipv4_packet(6, IP_A, IP_B, 1, 443, 100), 1));
         assert!(!p.send(&[], ipv4_packet(17, IP_A, IP_B, 1, 53, 60), 1));
         let pkt = ipv4_packet(17, IP_A, IP_B, 1234, 53, 80);
-        assert!(p.send(&ws, pkt.clone(), 2));
+        assert!(p.send(&ws, pkt.clone(), 2)).is_ok());
         let gone = holding(&ws).unwrap();
         drain(&ws);
         let rest: Vec<_> = ws.iter().filter(|w| w.id != gone).cloned().collect();
-        assert!(p.send(&rest, pkt.clone(), 3));
+        assert!(p.send(&rest, pkt.clone(), 3)).is_ok());
         assert!(holding(&rest).is_some());
         assert_eq!(ws[gone].queued(), 0);
     }
@@ -271,7 +271,7 @@ mod tests {
         let ws = workers(2);
         let mut p = FlowPinner::default();
         let pkt = ipv4_packet(17, IP_A, IP_B, 1, 53, 80);
-        assert!(p.send(&ws, pkt.clone(), 0));
+        assert!(p.send(&ws, pkt.clone(), 0)).is_ok());
         let pinned = holding(&ws).unwrap();
         for _ in ws[pinned].prio_rx.len()..ws[pinned].prio_ch.capacity().unwrap() {
             ws[pinned].prio_ch.try_send(pkt.clone()).unwrap();
@@ -282,7 +282,7 @@ mod tests {
         assert!(p.send(&ws, pkt.clone(), 2));
         assert_eq!(ws[1 - pinned].prio_rx.len(), 1);
 
-        assert!(p.send(&ws, ipv4_packet(17, IP_A, IP_B, 2, 53, 80), PINNED_FLOW_IDLE_MS + PINNED_SWEEP_EVERY_MS + 1));
+        assert!(p.send(&ws, ipv4_packet(17, IP_A, IP_B, 2, 53, 80), PINNED_FLOW_IDLE_MS + PINNED_SWEEP_EVERY_MS + 1)).is_ok());
         assert_eq!(p.flow_count(), 1);
     }
 }
