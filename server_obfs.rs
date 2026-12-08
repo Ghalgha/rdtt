@@ -264,3 +264,82 @@ impl Drop for WrapPacketSession {
 pub fn is_wrapped_rtp_packet(raw: &[u8]) -> bool {
     is_rtp_packet(raw)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::obfs::{new_obfs_config, new_obfs_state, unwrap_packet, wrap_packet};
+    use crate::rtp_streams::obfs_peer_wants_extension;
+    use crate::wrap::derive_wrap_key;
+
+    #[test]
+    fn server_reads_released_client_fixtures() {
+        let key = derive_wrap_key("cross-module-password").unwrap();
+        let fixtures = [
+            ("offer", "a0efa37e0d507840bc3216f708a59042ffacf15a5e7f287c31726b16bfad225f458350adc8746ca4ce76bde39f01"),
+            ("ext", "b06fb19a03cddd25bc3216f7bede00023266f2155171cc007eafb990b4ea0497b80d7bb6ec4ac755a3dad71986ba255be27ee18ac14f7bd13c03"),
+        ];
+        let mut plain = [0u8; 256];
+        for (name, encoded) in fixtures {
+            let wire = hex::decode(encoded).unwrap();
+            let size = unwrap_packet(&key, &wire, &mut plain).unwrap();
+            assert_eq!(&plain[..size], format!("from-client:{name}").as_bytes());
+            assert!(obfs_peer_wants_extension(&wire));
+        }
+    }
+
+    #[test]
+    fn server_answers_extension_offers_and_preserves_legacy_clients() {
+        let key = derive_wrap_key("server-negotiation").unwrap();
+
+        let config = new_obfs_config("audio").unwrap();
+        let mut offering_state = new_obfs_state().unwrap();
+        let mut offering = wrap_packet(&key, b"hello", &config, &mut offering_state).unwrap();
+        offering[1] |= 0x80;
+
+        let mut modern = WrapPacketSession::default();
+        modern
+            .read_first_packet(
+                key.to_vec(),
+                "pass:modern".to_owned(),
+                &offering,
+                5,
+                "127.0.0.1:56000",
+                "127.0.0.1:40000",
+            )
+            .unwrap();
+        let modern_reply = modern.write_packet(b"hello").unwrap();
+        assert_ne!(modern_reply[0] & 0x10, 0);
+        assert!(crate::rtp_streams::obfs_peer_accepts_dual(&modern_reply));
+        modern.close();
+
+        let config = new_obfs_config("audio").unwrap();
+        let mut legacy_state = new_obfs_state().unwrap();
+        let legacy = wrap_packet(&key, b"hello", &config, &mut legacy_state).unwrap();
+
+        let mut old = WrapPacketSession::default();
+        old.read_first_packet(
+            key.to_vec(),
+            "pass:legacy".to_owned(),
+            &legacy,
+            5,
+            "127.0.0.1:56000",
+            "127.0.0.1:40001",
+        )
+        .unwrap();
+        let old_reply = old.write_packet(b"hello").unwrap();
+        assert_eq!(old_reply[0] & 0x10, 0);
+        assert_eq!(old_reply[1] & 0x80, 0);
+        old.close();
+    }
+
+    #[test]
+    fn connection_binding_is_removed_when_session_closes() {
+        let binding = wrap_connection_binding_id(Some("local"), Some("remote"));
+        bind_wrap_credential(&binding, "pass:test");
+        assert!(connection_credential_matches(Some("local"), Some("remote"), "test"));
+        unbind_wrap_credential(&binding);
+        assert!(!connection_credential_matches(Some("local"), Some("remote"), "test"));
+    }
+}
