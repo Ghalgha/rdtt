@@ -1,4 +1,6 @@
-use axum::body::{to_bytes, Body};
+use axum::body::Body;
+use bytes::BytesMut;
+use http_body::Body as HttpBody;
 use axum::http::{Method, Request, Response, StatusCode, header};
 use axum::extract::ConnectInfo;
 use std::net::SocketAddr;
@@ -37,10 +39,22 @@ async fn parse_request(request: Request<Body>) -> Result<(Method, HashMap<String
             form.insert(key.into_owned(), value.into_owned());
         }
     }
-    let bytes = match to_bytes(body, 64 * 1024).await {
-        Ok(bytes) => bytes,
-        Err(_) => return Err(error_response(StatusCode::BAD_REQUEST, "invalid form data")),
-    };
+    let mut body = Box::pin(body);
+    let mut bytes = BytesMut::new();
+    loop {
+        let frame = match std::future::poll_fn(|cx| body.as_mut().poll_frame(cx)).await {
+            Some(Ok(frame)) => frame,
+            Some(Err(_)) => return Err(error_response(StatusCode::BAD_REQUEST, "invalid form data")),
+            None => break,
+        };
+        if let Ok(data) = frame.into_data() {
+            if bytes.len() + data.len() > 64 * 1024 {
+                return Err(error_response(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"));
+            }
+            bytes.extend_from_slice(&data);
+        }
+    }
+    let bytes = bytes.freeze();
     if !bytes.is_empty() {
         for (key, value) in url::form_urlencoded::parse(&bytes) {
             form.insert(key.into_owned(), value.into_owned());
