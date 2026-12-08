@@ -217,6 +217,10 @@ impl WrapPacketSession {
         )
     }
 
+    pub(crate) fn is_selected(&self) -> bool {
+        self.selected
+    }
+
     pub fn key_id(&self) -> &str {
         &self.key_id
     }
