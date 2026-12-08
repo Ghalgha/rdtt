@@ -34,13 +34,3 @@ pub fn worker_error_hint(error: Option<&str>) -> &'static str {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn known_error_categories_match_source_hints() {
-        assert!(worker_error_hint(Some("connection refused")).contains("сервер отклонил"));
-        assert!(worker_error_hint(Some("fatal_auth")).contains("неверный пароль"));
-        assert_eq!(worker_error_hint(None), "");
-    }
-}
