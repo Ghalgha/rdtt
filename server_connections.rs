@@ -3,25 +3,17 @@ use crate::wireguard_auth::{self, AuthResult, GetConfigResult};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InitialRequest {
-    GetConfig {
-        client_port: String,
-        device_id: String,
-        password: String,
-    },
-    Auth {
-        device_id: String,
-        password: String,
-    },
+    GetConfig { client_port: String, device_id: String, password: String },
+    Auth { device_id: String, password: String },
     Other,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConnectionAction {
     Reply(Vec<u8>),
-    AwaitPacket {
-        device_id: String,
-        password: String,
-    },
+    ReplyAndAwaitPacket { reply: Vec<u8>, device_id: String, password: String, timeout_secs: u64 },
+    AwaitPacket { device_id: String, password: String, timeout_secs: u64 },
+    Tunnel { device_id: String, password: String, first_packet: Vec<u8> },
     Close,
 }
 
@@ -52,30 +44,24 @@ pub fn handle_initial_packet(
     dns: &str,
 ) -> ConnectionAction {
     match parse_initial_request(packet) {
-        InitialRequest::GetConfig {
-            client_port,
-            device_id,
-            password,
-        } => {
+        InitialRequest::GetConfig { client_port, device_id, password } => {
             if !credential_matches {
                 return denied("DENIED:wrong_password");
             }
             match wireguard_auth::handle_get_config_with_wg(
-                running,
-                &device_id,
-                &password,
-                &client_port,
-                dns,
+                running, &device_id, &password, &client_port, dns,
             ) {
-                GetConfigResult::Config { text, .. } => ConnectionAction::Reply(text.into_bytes()),
+                GetConfigResult::Config { text, .. } => ConnectionAction::ReplyAndAwaitPacket {
+                    reply: text.into_bytes(),
+                    device_id,
+                    password,
+                    timeout_secs: 300,
+                },
                 GetConfigResult::Denied(reason) => denied(reason),
                 GetConfigResult::NoConfig => denied("NOCONF"),
             }
         }
-        InitialRequest::Auth {
-            device_id,
-            password,
-        } => {
+        InitialRequest::Auth { device_id, password } => {
             if !credential_matches {
                 return denied("DENIED:wrong_password");
             }
@@ -85,8 +71,7 @@ pub fn handle_initial_packet(
             };
             match result {
                 AuthResult::Authorized => ConnectionAction::AwaitPacket {
-                    device_id,
-                    password,
+                    device_id, password, timeout_secs: 300,
                 },
                 AuthResult::Denied(reason) => denied(reason),
             }
@@ -103,21 +88,18 @@ pub fn handle_post_config_packet(
     if password.is_empty() {
         return ConnectionAction::Close;
     }
-    let _ = (device_id, packet);
-    ConnectionAction::AwaitPacket {
+    if packet == b"READY" {
+        return ConnectionAction::ReplyAndAwaitPacket {
+            reply: b"READY_OK".to_vec(),
+            device_id: device_id.to_owned(),
+            password: password.to_owned(),
+            timeout_secs: 600,
+        };
+    }
+    ConnectionAction::Tunnel {
         device_id: device_id.to_owned(),
         password: password.to_owned(),
-    }
-}
-
-pub fn handle_ready_packet(packet: &[u8]) -> ConnectionAction {
-    if packet == b"READY" {
-        ConnectionAction::Reply(b"READY_OK".to_vec())
-    } else {
-        ConnectionAction::AwaitPacket {
-            device_id: String::new(),
-            password: String::new(),
-        }
+        first_packet: packet.to_vec(),
     }
 }
 
@@ -131,36 +113,22 @@ mod tests {
 
     #[test]
     fn getconf_defaults_match_source() {
-        assert_eq!(
-            parse_initial_request(b"GETCONF:"),
-            InitialRequest::GetConfig {
-                client_port: "9000".into(),
-                device_id: "unknown".into(),
-                password: String::new(),
-            }
-        );
+        assert_eq!(parse_initial_request(b"GETCONF:"), InitialRequest::GetConfig {
+            client_port: "9000".into(), device_id: "unknown".into(), password: String::new(),
+        });
     }
 
     #[test]
     fn getconf_fields_match_source() {
-        assert_eq!(
-            parse_initial_request(b"GETCONF:51820|device-1|secret"),
-            InitialRequest::GetConfig {
-                client_port: "51820".into(),
-                device_id: "device-1".into(),
-                password: "secret".into(),
-            }
-        );
+        assert_eq!(parse_initial_request(b"GETCONF:51820|device-1|secret"), InitialRequest::GetConfig {
+            client_port: "51820".into(), device_id: "device-1".into(), password: "secret".into(),
+        });
     }
 
     #[test]
     fn auth_fields_match_source() {
-        assert_eq!(
-            parse_initial_request(b"AUTH:device-1|secret"),
-            InitialRequest::Auth {
-                device_id: "device-1".into(),
-                password: "secret".into(),
-            }
-        );
+        assert_eq!(parse_initial_request(b"AUTH:device-1|secret"), InitialRequest::Auth {
+            device_id: "device-1".into(), password: "secret".into(),
+        });
     }
 }
