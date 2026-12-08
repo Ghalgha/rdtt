@@ -14,6 +14,11 @@ use std::task::{Context, Poll};
 use axum::extract::ConnectInfo;
 use axum::http::StatusCode;
 use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, Response};
+use http_body::Frame;
+use std::error::Error;
+use tower::Service;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder as AutoConnectionBuilder;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -404,6 +409,97 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for HttpWriteTimeoutStream<S> {
     }
 }
 
+struct Http2WriteTimeoutService<S> {
+    inner: S,
+}
+
+impl<S> Http2WriteTimeoutService<S> {
+    fn new(inner: S) -> Self {
+        Self { inner }
+    }
+}
+
+struct Http2WriteTimeoutBody<B> {
+    body: Pin<Box<B>>,
+    deadline: Instant,
+}
+
+impl<B> http_body::Body for Http2WriteTimeoutBody<B>
+where
+    B: http_body::Body + Send + 'static,
+    B::Data: Send,
+    B::Error: Error + Send + Sync + 'static,
+{
+    type Data = B::Data;
+    type Error = Box<dyn Error + Send + Sync>;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        if Instant::now() >= self.deadline {
+            return Poll::Ready(Some(Err(Box::new(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "HTTP/2 stream write timeout",
+            )))));
+        }
+        match self.body.as_mut().poll_frame(cx) {
+            Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(Box::new(error)))),
+            Poll::Ready(Some(Ok(frame))) => Poll::Ready(Some(Ok(frame))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => {
+                let deadline = self.deadline;
+                let sleep = tokio::time::sleep_until(deadline);
+                tokio::pin!(sleep);
+                match sleep.as_mut().poll(cx) {
+                    Poll::Ready(()) => Poll::Ready(Some(Err(Box::new(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "HTTP/2 stream write timeout",
+                    ))))),
+                    Poll::Pending => Poll::Pending,
+                }
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.body.size_hint()
+    }
+}
+
+impl<S> Service<Request<Body>> for Http2WriteTimeoutService<S>
+where
+    S: Service<Request<Body>, Response = Response<Body>> + Send + 'static,
+    S::Future: Send + 'static,
+    S::Error: Error + Send + Sync + 'static,
+{
+    type Response = Response<Http2WriteTimeoutBody<Body>>;
+    type Error = Box<dyn Error + Send + Sync>;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx).map_err(|error| Box::new(error) as Self::Error)
+    }
+
+    fn call(&mut self, request: Request<Body>) -> Self::Future {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let future = self.inner.call(request);
+        Box::pin(async move {
+            let response = tokio::time::timeout_at(deadline, future).await
+                .map_err(|_| Box::new(io::Error::new(io::ErrorKind::TimedOut, "HTTP/2 stream write timeout")) as Self::Error)?
+                .map_err(|error| Box::new(error) as Self::Error)?;
+            Ok(response.map(|body| Http2WriteTimeoutBody {
+                body: Box::pin(body),
+                deadline,
+            }))
+        })
+    }
+}
+
 async fn serve_profile_api(
     address: SocketAddr,
     cancellation: CancellationToken,
@@ -501,6 +597,7 @@ async fn serve_admin_api(
                 }
             };
             let service = app.layer(axum::Extension(ConnectInfo(remote)));
+            let service = Http2WriteTimeoutService::new(service);
             let mut builder = AutoConnectionBuilder::new(TokioExecutor::new());
             builder.http1()
                 .timer(TokioTimer::new())
