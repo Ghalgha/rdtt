@@ -850,6 +850,20 @@ impl ClientDiagRelay {
         request_size: usize,
         reply_size: usize,
     ) -> Option<ClientDiagProbeResult> {
+        self.probe_inner(peer, key, pass_id, device, request_size, reply_size, None)
+    }
+
+    fn probe_inner(
+        &self,
+        peer: std::net::SocketAddr,
+        key: &ClientDiagKey,
+        pass_id: &str,
+        device: &str,
+        request_size: usize,
+        reply_size: usize,
+        cancelled: Option<&AtomicBool>,
+    ) -> Option<ClientDiagProbeResult> {
+        let is_cancelled = || cancelled.is_some_and(|flag| flag.load(Ordering::Acquire));
         let nonce = new_client_diag_nonce();
         let payload = build_client_diag_request(
             &nonce, pass_id, device, request_size, reply_size,
@@ -886,17 +900,23 @@ impl ClientDiagRelay {
             Duration::from_millis(1700),
         ];
         for offset in retransmits {
-            if let Some(result) = receiver.try_iter().next() {
-                cleanup();
-                return Some(result);
-            }
-            let wait_until = started + offset;
-            if let Some(wait) = wait_until.checked_duration_since(std::time::Instant::now()) {
+            let send_at = started + offset;
+            while std::time::Instant::now() < send_at {
+                if is_cancelled() {
+                    cleanup();
+                    return None;
+                }
+                let wait = send_at.saturating_duration_since(std::time::Instant::now())
+                    .min(Duration::from_millis(50));
                 match receiver.recv_timeout(wait) {
                     Ok(result) => { cleanup(); return Some(result); }
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => { cleanup(); return None; }
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 }
+            }
+            if is_cancelled() {
+                cleanup();
+                return None;
             }
             let wrapped = match crate::obfs::wrap_packet(&key.key, &payload, &config, &mut obfs_state) {
                 Ok(packet) => packet,
@@ -904,9 +924,24 @@ impl ClientDiagRelay {
             };
             let _ = self.relay.write_to(&wrapped, peer);
         }
-        let result = receiver.recv_timeout(CLIENT_DIAG_PROBE_WINDOW.saturating_sub(started.elapsed())).ok();
-        cleanup();
-        result
+
+        let deadline = started + CLIENT_DIAG_PROBE_WINDOW;
+        loop {
+            if is_cancelled() {
+                cleanup();
+                return None;
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                cleanup();
+                return None;
+            }
+            match receiver.recv_timeout(remaining.min(Duration::from_millis(50))) {
+                Ok(result) => { cleanup(); return Some(result); }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => { cleanup(); return None; }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
     }
 
     pub fn probe_any_key(
@@ -939,7 +974,7 @@ impl ClientDiagRelay {
                     let _ = sender.send(None);
                     return;
                 }
-                let result = relay.probe(peer, &key, &pass_id, &device, request_size, reply_size);
+                let result = relay.probe_inner(peer, &key, &pass_id, &device, request_size, reply_size, Some(cancelled.as_ref()));
                 if result.is_some() {
                     cancelled.store(true, Ordering::Release);
                 }
