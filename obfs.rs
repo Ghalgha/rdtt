@@ -193,3 +193,103 @@ pub fn is_rtp_packet(wire: &[u8]) -> bool {
     }
     matches!(wire[1] & 0x7f, 111 | 96)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rtp_streams::{obfs_partner_ssrc, ReplayWindow};
+    use crate::wrap::derive_wrap_key;
+
+    #[test]
+    fn released_server_fixtures_are_readable() {
+        let key = derive_wrap_key("cross-module-password").unwrap();
+        let fixtures = [
+            ("legacy", "a06f269022eff0ba0cde95d5f5744f1bcc80857a9721a7005a0f7d3a5f92ff83212052f93e7ebd5040178afef2f7b65335fbc5e58d674f2406c60d"),
+            ("ext", "b06f69b1e3c4f2d72bc61e43bede0002325133a05175eb005cf36054b9e49f4d50d4ae8ed813186085cc767234e9aa0ced60d0889ddef343127193c0b761de9ca4f9e4a4280f"),
+        ];
+        let mut plain = [0u8; 256];
+        for (name, encoded) in fixtures {
+            let wire = hex::decode(encoded).unwrap();
+            let size = unwrap_packet(&key, &wire, &mut plain).unwrap();
+            assert_eq!(&plain[..size], format!("from-server:{name}").as_bytes());
+        }
+    }
+
+    #[test]
+    fn legacy_and_extension_packets_round_trip() {
+        let key = derive_wrap_key("obfs-test-password").unwrap();
+        let config = new_obfs_config("audio").unwrap();
+
+        let mut legacy_state = new_obfs_state().unwrap();
+        let legacy = wrap_packet(&key, b"legacy payload", &config, &mut legacy_state).unwrap();
+        assert_eq!(legacy[0] & 0x10, 0);
+        let mut plain = [0u8; 128];
+        let size = unwrap_packet(&key, &legacy, &mut plain).unwrap();
+        assert_eq!(&plain[..size], b"legacy payload");
+
+        let mut extension_state = new_obfs_state().unwrap();
+        extension_state.enable_extension();
+        let extension = wrap_packet(&key, b"extension payload", &config, &mut extension_state).unwrap();
+        assert_ne!(extension[0] & 0x10, 0);
+        assert_eq!(extension.len() >= 24 + b"extension payload".len() + AEAD_TAG_LEN, true);
+        let size = unwrap_packet(&key, &extension, &mut plain).unwrap();
+        assert_eq!(&plain[..size], b"extension payload");
+    }
+
+    #[test]
+    fn extension_offer_marks_only_the_first_ten_packets() {
+        let key = derive_wrap_key("offer-test").unwrap();
+        let config = new_obfs_config("audio").unwrap();
+        let mut state = new_obfs_state().unwrap();
+        state.offer_extension();
+        for index in 0..15 {
+            let wire = wrap_packet(&key, b"offer", &config, &mut state).unwrap();
+            assert_eq!(wire[1] & 0x80 != 0, index < 10, "packet {index}");
+            assert_eq!(wire[0] & 0x10, 0, "offer remains in legacy format");
+        }
+    }
+
+    #[test]
+    fn extension_header_uses_expected_layout() {
+        let key = derive_wrap_key("extension-layout").unwrap();
+        let config = new_obfs_config("audio").unwrap();
+        let mut state = new_obfs_state().unwrap();
+        state.enable_extension();
+        let wire = wrap_packet(&key, b"payload", &config, &mut state).unwrap();
+        assert_eq!(wire[0] & 0x10, 0x10);
+        assert_eq!(&wire[12..14], &[0xbe, 0xde]);
+        assert_eq!(&wire[14..16], &[0, 2]);
+        assert_eq!(wire[16], 0x32);
+        assert_eq!(wire[20], 0x51);
+        assert_eq!(wire[23], 0);
+    }
+
+    #[test]
+    fn replay_window_accepts_only_the_keyed_partner_stream() {
+        let key = derive_wrap_key("replay-window").unwrap();
+        let config = new_obfs_config("audio").unwrap();
+        let partner = obfs_partner_ssrc(&key, config.ssrc);
+        assert_ne!(partner, config.ssrc);
+        assert_ne!(
+            obfs_partner_ssrc(&derive_wrap_key("another-password").unwrap(), config.ssrc),
+            partner
+        );
+
+        let packet = |ssrc: u32, sequence: u16| {
+            let mut wire = vec![0u8; 13];
+            wire[0] = 0x80;
+            wire[2..4].copy_from_slice(&sequence.to_be_bytes());
+            wire[8..12].copy_from_slice(&ssrc.to_be_bytes());
+            wire
+        };
+
+        let window = ReplayWindow::default();
+        assert!(window.accept(&key, &packet(config.ssrc, 1)));
+        assert!(!window.paired());
+        assert!(!window.accept(&key, &packet(config.ssrc ^ 0x55aa, 1)));
+        assert!(window.accept(&key, &packet(partner, 1)));
+        assert!(window.paired());
+        assert!(!window.accept(&key, &packet(partner, 1)));
+    }
+}
