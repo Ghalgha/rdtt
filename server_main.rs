@@ -250,6 +250,8 @@ fn join_connections(threads: &ConnectionThreads) {
 struct TimedTcpStream {
     stream: tokio::net::TcpStream,
     read_deadline: Pin<Box<Sleep>>,
+    request_read_deadline: Pin<Box<Sleep>>,
+    request_read_active: bool,
     write_deadline: Pin<Box<Sleep>>,
 }
 
@@ -258,12 +260,18 @@ impl TimedTcpStream {
         Self {
             stream,
             read_deadline: Box::pin(tokio::time::sleep(Duration::from_secs(30))),
+            request_read_deadline: Box::pin(tokio::time::sleep(Duration::from_secs(10))),
+            request_read_active: false,
             write_deadline: Box::pin(tokio::time::sleep(Duration::from_secs(10))),
         }
     }
 
     fn reset_read_deadline(&mut self) {
         self.read_deadline.as_mut().reset(Instant::now() + Duration::from_secs(30));
+    }
+
+    fn reset_request_read_deadline(&mut self) {
+        self.request_read_deadline.as_mut().reset(Instant::now() + Duration::from_secs(10));
     }
 
     fn reset_write_deadline(&mut self) {
@@ -280,10 +288,17 @@ impl AsyncRead for TimedTcpStream {
         if self.read_deadline.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "HTTP idle timeout")));
         }
+        if self.request_read_active && self.request_read_deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "HTTP request read timeout")));
+        }
         let before = buffer.filled().len();
         let result = Pin::new(&mut self.stream).poll_read(cx, buffer);
         if result.is_ready() && buffer.filled().len() > before {
             self.reset_read_deadline();
+            if !self.request_read_active {
+                self.reset_request_read_deadline();
+                self.request_read_active = true;
+            }
             self.reset_write_deadline();
         }
         result
@@ -302,6 +317,7 @@ impl AsyncWrite for TimedTcpStream {
         let result = Pin::new(&mut self.stream).poll_write(cx, buffer);
         if matches!(result, Poll::Ready(Ok(n)) if n > 0) {
             self.reset_read_deadline();
+            self.request_read_active = false;
         }
         result
     }
