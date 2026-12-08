@@ -126,6 +126,23 @@ impl WrapPacketSession {
         }
     }
 
+    pub fn read_first_packet(
+        &mut self,
+        key: Vec<u8>,
+        key_id: String,
+        raw: &[u8],
+        decoded_len: usize,
+        local: &str,
+        remote: &str,
+    ) -> Result<usize, String> {
+        self.select_key(key, key_id, raw, local, remote, false)?;
+        if !self.replay.accept(&self.key, raw) {
+            return Err("wrap: replay".into());
+        }
+        self.note_peer_extension(raw);
+        Ok(decoded_len)
+    }
+
     /// Decrypt one incoming RTP-obfs datagram, selecting or refreshing its key.
     pub fn read_packet(
         &mut self,
