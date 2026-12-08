@@ -195,7 +195,18 @@ impl Message {
     pub fn check_long_term_integrity(&self, username: &str, realm: &str, password: &str, raw: &[u8]) -> Result<(), StunError> {
         let attr = self.get(ATTR_MESSAGE_INTEGRITY)?;
         if attr.len() != 20 { return Err(StunError::InvalidAttribute("MESSAGE-INTEGRITY length")); }
-        let pos = raw.windows(4).position(|w| w == [0, 8, 0, 20]).ok_or(StunError::MissingAttribute(ATTR_MESSAGE_INTEGRITY))?;
+        let mut pos = HEADER_SIZE;
+        let mut found = false;
+        for attribute in &self.attributes {
+            if attribute.kind == ATTR_MESSAGE_INTEGRITY {
+                found = true;
+                break;
+            }
+            pos += 4 + ((attribute.value.len() + 3) & !3);
+        }
+        if !found || pos > raw.len() {
+            return Err(StunError::MissingAttribute(ATTR_MESSAGE_INTEGRITY));
+        }
         let mut prefix = raw[..pos].to_vec();
         let adjusted_len = pos + 24 - HEADER_SIZE;
         if adjusted_len > u16::MAX as usize { return Err(StunError::InvalidLength); }
