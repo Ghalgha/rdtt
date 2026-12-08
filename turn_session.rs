@@ -1,6 +1,6 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 
@@ -40,6 +40,7 @@ impl TurnSession {
         link: &str,
         session_index: isize,
         peer: SocketAddr,
+        allocate_gate: Option<&mut tokio::sync::mpsc::Receiver<Instant>>,
         fetch_credentials: F,
     ) -> Result<Self, TurnSessionError>
     where
@@ -59,6 +60,17 @@ impl TurnSession {
             return Err(TurnSessionError::Credentials(
                 "credential request cancelled".to_owned(),
             ));
+        }
+
+        if let Some(gate) = allocate_gate {
+            tokio::select! {
+                _ = cancellation.cancelled() => {
+                    return Err(TurnSessionError::Credentials(
+                        "credential request cancelled".to_owned(),
+                    ));
+                }
+                _ = gate.recv() => {}
+            }
         }
 
         let allocation = tokio::task::spawn_blocking(move || {
