@@ -154,6 +154,9 @@ async fn run() -> Result<(), String> {
     }
     let socks_addr = args.get("socks", "127.0.0.1:1080");
 
+    let network_dns = rdtt::dns_chain::parse_dns_fallback(&args.get("dns-fallback", ""));
+    let _dns_chain = rdtt::dns_chain::setup_global_resolver(&args.get("go-dns", "yandex"), &network_dns);
+
     let auth_mode = rdtt::vk_account::set_vk_auth_mode(&args.get("vk-auth", "anonymous"));
     let anon_path = rdtt::vk_account::set_vk_anon_path(&args.get("vk-anon-path", "vkcalls"));
     let captcha_mode = rdtt::captcha_mode::set_captcha_mode(&args.get("captcha-mode", "auto"));
