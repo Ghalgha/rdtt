@@ -138,10 +138,11 @@ fn spawn_dtls_accept_loop(
             let dns = dns.clone();
             let threads_for_connection = Arc::clone(&threads);
             let handle = thread::spawn(move || {
+                rdtt::server_runtime::TOTAL_CONNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 match rdtt::server_dtls::ServerDtlsConnection::accept(packet_connection, config) {
                     Ok(connection) => {
                         let connection: Arc<dyn rdtt::server_connections::BidirectionalConnection> = connection;
-                        if let Err(error) = rdtt::server_connections::handle_direct_connection(
+                        if let Err(error) = rdtt::server_connections::handle_direct_connection_counted(
                             connection, &running, &dns, wg_endpoint,
                         ) {
                             eprintln!("[DTLS] connection: {error}");
