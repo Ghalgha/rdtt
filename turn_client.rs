@@ -273,9 +273,9 @@ impl TurnClient {
 
         let mut authenticated = self.new_message(METHOD_ALLOCATE, CLASS_REQUEST)?;
         authenticated.add(ATTR_REQUESTED_TRANSPORT, turn_stun::requested_transport(17));
-        authenticated.add_string(ATTR_USERNAME, &self.config.username);
-        authenticated.add_string(ATTR_REALM, &realm);
-        authenticated.add_string(ATTR_NONCE, &nonce);
+        authenticated.add_text(ATTR_USERNAME, &self.config.username)?;
+        authenticated.add_text(ATTR_REALM, &realm)?;
+        authenticated.add_text(ATTR_NONCE, &nonce)?;
         authenticated.add_long_term_integrity(&self.config.username, &realm, &self.config.password)?;
         if self.config.requested_address_family == Some(2) {
             authenticated.add(ATTR_REQUESTED_ADDRESS_FAMILY, turn_stun::requested_address_family(true));
@@ -395,9 +395,9 @@ impl TurnRelayInner {
 
     fn append_authentication(&self, message: &mut Message) -> Result<(), TurnError> {
         let nonce = self.nonce.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        message.add_string(ATTR_USERNAME, &self.username);
-        message.add_string(ATTR_REALM, &self.realm);
-        message.add_string(ATTR_NONCE, &nonce);
+        message.add_text(ATTR_USERNAME, &self.username)?;
+        message.add_text(ATTR_REALM, &self.realm)?;
+        message.add_text(ATTR_NONCE, &nonce)?;
         message.add_long_term_integrity(&self.username, &self.realm, &self.password)?;
         Ok(())
     }
