@@ -337,7 +337,7 @@ async fn handle_socks5_connection(
     stream.read_exact(&mut port_bytes).await?;
     let port = u16::from_be_bytes(port_bytes);
     let host = match destination {
-        Socks5Address::Ip(address) => address.to_string(),
+        Socks5Address::Ip(address) => normalize_ipv4_mapped(address).to_string(),
         Socks5Address::Name(name) => name,
         Socks5Address::Unknown => unreachable!(),
     };
@@ -479,6 +479,17 @@ async fn handle_socks5_connection(
     relay_result
 }
 
+
+
+fn normalize_ipv4_mapped(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V6(address) => address
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(address)),
+        address => address,
+    }
+}
 
 fn is_benign_socks_noise(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
