@@ -331,7 +331,7 @@ async fn handle_socks5_connection(
 
     // readAddrSpec.
     let destination = read_socks5_address(&mut stream).await?;
-    if matches!(destination, Socks5Address::Unknown) {
+    if matches!(&destination, Socks5Address::Unknown) {
         // ServeConn replies with addrTypeNotSupported when NewRequest
         // reports an unrecognized address type.
         stream.write_all(&[5, 8, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
