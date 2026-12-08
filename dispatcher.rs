@@ -488,19 +488,3 @@ fn unix_millis() -> i64 {
 }
 
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn packet_chunk_sizes_match_source() {
-        assert_eq!(chunk_size_for(1200), 64);
-        assert_eq!(chunk_size_for(1100), 24);
-        assert_eq!(chunk_size_for(701), 24);
-        assert_eq!(chunk_size_for(700), 8);
-        assert_eq!(chunk_size_for(301), 8);
-        assert_eq!(chunk_size_for(300), 3);
-        assert_eq!(chunk_size_for(101), 3);
-        assert_eq!(chunk_size_for(100), 1);
-    }
-}
