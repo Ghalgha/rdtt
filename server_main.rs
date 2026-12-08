@@ -252,7 +252,6 @@ struct TimedTcpStream {
     read_deadline: Pin<Box<Sleep>>,
     request_read_deadline: Pin<Box<Sleep>>,
     request_read_active: bool,
-    write_deadline: Pin<Box<Sleep>>,
 }
 
 impl TimedTcpStream {
@@ -262,7 +261,6 @@ impl TimedTcpStream {
             read_deadline: Box::pin(tokio::time::sleep(Duration::from_secs(30))),
             request_read_deadline: Box::pin(tokio::time::sleep(Duration::from_secs(10))),
             request_read_active: false,
-            write_deadline: Box::pin(tokio::time::sleep(Duration::from_secs(10))),
         }
     }
 
@@ -274,9 +272,6 @@ impl TimedTcpStream {
         self.request_read_deadline.as_mut().reset(Instant::now() + Duration::from_secs(10));
     }
 
-    fn reset_write_deadline(&mut self) {
-        self.write_deadline.as_mut().reset(Instant::now() + Duration::from_secs(10));
-    }
 }
 
 impl AsyncRead for TimedTcpStream {
@@ -299,7 +294,6 @@ impl AsyncRead for TimedTcpStream {
                 self.reset_request_read_deadline();
                 self.request_read_active = true;
             }
-            self.reset_write_deadline();
         }
         result
     }
@@ -311,9 +305,6 @@ impl AsyncWrite for TimedTcpStream {
         cx: &mut Context<'_>,
         buffer: &[u8],
     ) -> Poll<io::Result<usize>> {
-        if self.write_deadline.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "HTTP write timeout")));
-        }
         let result = Pin::new(&mut self.stream).poll_write(cx, buffer);
         if matches!(result, Poll::Ready(Ok(n)) if n > 0) {
             self.reset_read_deadline();
@@ -322,19 +313,91 @@ impl AsyncWrite for TimedTcpStream {
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.write_deadline.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "HTTP write timeout")));
-        }
         let result = Pin::new(&mut self.stream).poll_flush(cx);
         if matches!(result, Poll::Ready(Ok(()))) {
             self.reset_read_deadline();
-            self.request_read_active = false;
         }
         result
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.write_deadline.as_mut().poll(cx).is_ready() {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+struct HttpWriteTimeoutStream<S> {
+    stream: S,
+    write_deadline: Pin<Box<Sleep>>,
+    write_deadline_active: bool,
+    header_tail: [u8; 4],
+    header_tail_len: usize,
+}
+
+impl<S> HttpWriteTimeoutStream<S> {
+    fn new(stream: S) -> Self {
+        Self {
+            stream,
+            write_deadline: Box::pin(tokio::time::sleep(Duration::from_secs(10))),
+            write_deadline_active: false,
+            header_tail: [0; 4],
+            header_tail_len: 0,
+        }
+    }
+
+    fn observe_read_data(&mut self, data: &[u8]) {
+        for byte in data {
+            if self.header_tail_len < 4 {
+                self.header_tail[self.header_tail_len] = *byte;
+                self.header_tail_len += 1;
+            } else {
+                self.header_tail.copy_within(1..4, 0);
+                self.header_tail[3] = *byte;
+            }
+            if self.header_tail_len == 4 && self.header_tail == *b"\\r\\n\\r\\n" {
+                self.write_deadline.as_mut().reset(Instant::now() + Duration::from_secs(10));
+                self.write_deadline_active = true;
+            }
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for HttpWriteTimeoutStream<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buffer.filled().len();
+        let result = Pin::new(&mut self.stream).poll_read(cx, buffer);
+        if result.is_ready() && buffer.filled().len() > before {
+            let data = buffer.filled()[before..].to_vec();
+            self.observe_read_data(&data);
+        }
+        result
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for HttpWriteTimeoutStream<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if self.write_deadline_active && self.write_deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "HTTP write timeout")));
+        }
+        Pin::new(&mut self.stream).poll_write(cx, buffer)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.write_deadline_active && self.write_deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "HTTP write timeout")));
+        }
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.write_deadline_active && self.write_deadline.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "HTTP write timeout")));
         }
         Pin::new(&mut self.stream).poll_shutdown(cx)
@@ -368,7 +431,7 @@ async fn serve_profile_api(
             tokio::select! {
                 _ = cancellation.cancelled() => {},
                 result = builder.serve_connection(
-                    TokioIo::new(TimedTcpStream::new(stream)),
+                    TokioIo::new(HttpWriteTimeoutStream::new(TimedTcpStream::new(stream))),
                     TowerToHyperService::new(service),
                 ) => {
                     if let Err(error) = result {
@@ -448,7 +511,7 @@ async fn serve_admin_api(
             tokio::select! {
                 _ = cancellation.cancelled() => {},
                 result = builder.serve_connection_with_upgrades(
-                    TokioIo::new(tls_stream),
+                    TokioIo::new(HttpWriteTimeoutStream::new(tls_stream)),
                     TowerToHyperService::new(service),
                 ) => {
                     if let Err(error) = result {
