@@ -293,3 +293,84 @@ mod tests {
         assert!(!window.accept(&key, &packet(partner, 1)));
     }
 }
+
+
+#[cfg(test)]
+mod packet_shape_tests {
+    use super::*;
+
+    #[test]
+    fn padding_is_limited_to_small_packets_and_mtu_budget() {
+        for (mode, inner_size, max_ip, max_padding) in [
+            ("audio", 1280usize, 1352usize, 24usize),
+            ("video", 1280, 1352, 60),
+            ("audio", 1358, 1430, 24),
+            ("video", 1358, 1430, 60),
+        ] {
+            let key = crate::wrap::derive_wrap_key("padding-test-password").unwrap();
+            let config = new_obfs_config(mode).unwrap();
+            let mut state = new_obfs_state().unwrap();
+            state.enable_extension();
+            let mut plain = vec![0u8; 2048];
+            let mut padded = 0usize;
+            let mut unpadded = 0usize;
+
+            for index in 0..2000 {
+                let size = if index == 1999 {
+                    inner_size
+                } else {
+                    1 + index * inner_size / 2000
+                };
+                let payload = vec![index as u8; size];
+                let wire = wrap_packet(&key, &payload, &config, &mut state).unwrap();
+                let padding = wire.len() - 24 - size - AEAD_TAG_LEN;
+                assert_eq!(wire[0] & 0x20 != 0, padding > 0);
+                assert!(padding <= max_padding);
+                if size >= 1000 {
+                    assert_eq!(padding, 0);
+                }
+                if padding > 0 {
+                    padded += 1;
+                } else if size < 1000 {
+                    unpadded += 1;
+                }
+                assert!(wire.len() + 32 <= max_ip);
+                let decoded = unwrap_packet(&key, &wire, &mut plain).unwrap();
+                assert_eq!(&plain[..decoded], payload.as_slice());
+            }
+            assert!(padded > 0, "{mode}: no packets were padded");
+            assert!(unpadded > 0, "{mode}: no small packets were left unpadded");
+        }
+    }
+
+    #[test]
+    fn extension_header_layout_is_valid_for_audio_and_video() {
+        for mode in ["audio", "video"] {
+            let key = crate::wrap::derive_wrap_key("extension-header-test").unwrap();
+            let config = new_obfs_config(mode).unwrap();
+            let mut state = new_obfs_state().unwrap();
+            let _ = wrap_packet(&key, b"legacy", &config, &mut state).unwrap();
+            state.enable_extension();
+            let mut previous_twcc = None;
+            let mut plain = [0u8; 64];
+
+            for _ in 0..3 {
+                let wire = wrap_packet(&key, b"extended", &config, &mut state).unwrap();
+                assert_eq!(wire[0] & !0x20, 0x90);
+                assert_eq!(wire[1] & 0x80, 0);
+                assert_eq!(wire[1] & 0x7f, config.payload_type);
+                assert_eq!(&wire[12..16], &[0xbe, 0xde, 0, 2]);
+                assert_eq!(wire[16], 0x32);
+                assert_eq!(wire[20], 0x51);
+                assert_eq!(wire[23], 0);
+                let twcc = u16::from_be_bytes([wire[21], wire[22]]);
+                if let Some(previous) = previous_twcc {
+                    assert_eq!(twcc, previous.wrapping_add(1));
+                }
+                previous_twcc = Some(twcc);
+                let decoded = unwrap_packet(&key, &wire, &mut plain).unwrap();
+                assert_eq!(&plain[..decoded], b"extended");
+            }
+        }
+    }
+}
