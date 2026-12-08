@@ -11,7 +11,7 @@ use crate::server_obfs::WrapPacketSession;
 use crate::wrap_key_store::WrapKeyStore;
 
 pub struct WrappedPacketConnection {
-    socket: Weak<UdpSocket>,
+    socket: Mutex<Option<Arc<UdpSocket>>>,
     session: Mutex<WrapPacketSession>,
     incoming: Mutex<mpsc::Receiver<Vec<u8>>>,
     incoming_tx: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
@@ -27,7 +27,7 @@ pub struct WrappedPacketConnection {
 
 impl WrappedPacketConnection {
     fn new(
-        socket: Weak<UdpSocket>,
+        socket: Arc<UdpSocket>,
         session: WrapPacketSession,
         incoming: mpsc::Receiver<Vec<u8>>,
         incoming_tx: mpsc::Sender<Vec<u8>>,
@@ -38,7 +38,7 @@ impl WrappedPacketConnection {
         local: SocketAddr,
     ) -> Self {
         Self {
-            socket,
+            socket: Mutex::new(Some(socket)),
             session: Mutex::new(session),
             incoming: Mutex::new(incoming),
             incoming_tx: Mutex::new(Some(incoming_tx)),
@@ -98,7 +98,7 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
                         &key_id,
                         &self.remote.to_string(),
                     ) {
-                        if let Some(socket) = self.socket.upgrade() {
+                        if let Some(socket) = self.socket.lock().unwrap().as_ref() {
                             let _ = socket.send_to(&reply, self.remote);
                         }
                     }
@@ -127,7 +127,7 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
                         &self.remote.to_string(),
                     ) {
                         crate::server_netdiag::DiagProbeResult::Reply(reply) => {
-                            if let Some(socket) = self.socket.upgrade() {
+                            if let Some(socket) = self.socket.lock().unwrap().as_ref() {
                                 let _ = socket.send_to(&reply, self.remote);
                             }
                         }
@@ -153,7 +153,7 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
                 &buffer[..size],
                 &self.remote.to_string(),
             ) {
-                if let Some(socket) = self.socket.upgrade() {
+                if let Some(socket) = self.socket.lock().unwrap().as_ref() {
                     let _ = socket.send_to(&reply, self.remote);
                 }
             }
@@ -173,7 +173,8 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
         }
         let wrapped = self.session.lock().unwrap().write_packet(buffer)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        self.socket.upgrade()
+        self.socket.lock().unwrap()
+            .as_ref()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "UDP listener closed"))?
             .send_to(&wrapped, address)
             .map(|_| buffer.len())
@@ -204,6 +205,7 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
         if !self.closed.swap(true, Ordering::AcqRel) {
             self.session.lock().unwrap().close();
             self.incoming_tx.lock().unwrap().take();
+            self.socket.lock().unwrap().take();
             if let Some(peers) = self.peers.upgrade() {
                 peers.lock().unwrap().remove(&self.remote);
             }
@@ -288,7 +290,7 @@ impl WrappedUdpListener {
 
                     let (packet_tx, packet_rx) = mpsc::channel();
                     let connection = Arc::new(WrappedPacketConnection::new(
-                        Arc::downgrade(&thread_socket),
+                        Arc::clone(&thread_socket),
                         WrapPacketSession::default(),
                         packet_rx,
                         packet_tx.clone(),
