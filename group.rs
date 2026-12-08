@@ -164,13 +164,19 @@ where
     }
     let link = args.params.hashes[args.hash_index % args.params.hashes.len()].clone();
     let stream_id = args.group_id * 100;
-    credentials::get_or_refresh_credentials(
+    match credentials::get_or_refresh_credentials(
         &args.cancellation,
         stream_id,
         &link,
         fetch_credentials.clone(),
     )
-    .await?;
+    .await {
+        Ok(_) => crate::client_main::mark_diag_credentials_ready(),
+        Err(error) => {
+            crate::client_main::mark_diag_credentials_failed();
+            return Err(error);
+        }
+    }
 
     if let Some(signal_ready) = args.signal_ready {
         tokio::spawn(async move {
