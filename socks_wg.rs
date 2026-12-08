@@ -335,27 +335,16 @@ async fn handle_socks5_connection(
     stream.read_exact(&mut port_bytes).await?;
     let port = u16::from_be_bytes(port_bytes);
     let host = match destination {
-        Socks5Address::Ip(IpAddr::V4(address)) => address.to_string(),
-        Socks5Address::Ip(IpAddr::V6(_)) => {
-            // ipv4OnlyRule rejects an IP destination that is not IPv4.
-            stream.write_all(&[5, 2, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "IPv6 blocked by rules"));
-        }
+        Socks5Address::Ip(address) => address.to_string(),
         Socks5Address::Name(name) => name,
         Socks5Address::Unknown => unreachable!(),
     };
 
     // handleRequest resolves FQDNs before switching on the command.
     let address = match host.parse::<IpAddr>() {
-        Ok(IpAddr::V4(address)) => IpAddr::V4(address),
-        Ok(IpAddr::V6(_)) => {
-            stream.write_all(&[5, 2, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "IPv6 blocked by rules"));
-        }
+        Ok(address) => address,
         Err(_) => match engine.resolve(&host).await {
             Ok(IpAddr::V4(address)) => IpAddr::V4(address),
-            // netstackNameResolver returns an error when it cannot find an IPv4
-            // address; armon/go-socks5 answers hostUnreachable in that case.
             Ok(IpAddr::V6(_)) | Err(_) => {
                 stream.write_all(&[5, 4, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
                 return Err(io::Error::new(io::ErrorKind::AddrNotAvailable, format!("Failed to resolve destination '{host}'")));
@@ -363,12 +352,27 @@ async fn handle_socks5_connection(
         },
     };
 
-    // The configured RuleSet is ipv4OnlyRule. BIND and UDP ASSOCIATE pass
-    // this IPv4 rule and are then rejected by armon/go-socks5 as unsupported.
-    if command != 1 {
-        stream.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-        return Err(io::Error::new(io::ErrorKind::Unsupported, format!("Unsupported command: {command}")));
-    }
+    // Rules are invoked only by CONNECT, BIND and UDP ASSOCIATE handlers.
+    match command {
+        1 => {
+            if !address.is_ipv4() {
+                stream.write_all(&[5, 2, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "IPv6 blocked by rules"));
+            }
+        }
+        2 | 3 => {
+            if !address.is_ipv4() {
+                stream.write_all(&[5, 2, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "IPv6 blocked by rules"));
+            }
+            stream.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+            return Ok(());
+        }
+        _ => {
+            stream.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+            return Err(io::Error::new(io::ErrorKind::Unsupported, format!("Unsupported command: {command}")));
+        }
+    };
 
     // Dial through the configured userspace network stack.
     let (to_tunnel, mut from_tunnel, bound_addr) = match engine
