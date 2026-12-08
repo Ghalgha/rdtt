@@ -422,6 +422,7 @@ impl<S> Http2WriteTimeoutService<S> {
 struct Http2WriteTimeoutBody<B> {
     body: Pin<Box<B>>,
     deadline: Instant,
+    timer: Pin<Box<Sleep>>,
 }
 
 impl<B> http_body::Body for Http2WriteTimeoutBody<B>
@@ -447,17 +448,12 @@ where
             Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(Box::new(error)))),
             Poll::Ready(Some(Ok(frame))) => Poll::Ready(Some(Ok(frame))),
             Poll::Ready(None) => Poll::Ready(None),
-            Poll::Pending => {
-                let deadline = self.deadline;
-                let sleep = tokio::time::sleep_until(deadline);
-                tokio::pin!(sleep);
-                match sleep.as_mut().poll(cx) {
-                    Poll::Ready(()) => Poll::Ready(Some(Err(Box::new(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "HTTP/2 stream write timeout",
-                    ))))),
-                    Poll::Pending => Poll::Pending,
-                }
+            Poll::Pending => match self.timer.as_mut().poll(cx) {
+                Poll::Ready(()) => Poll::Ready(Some(Err(Box::new(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "HTTP/2 stream write timeout",
+                ))))),
+                Poll::Pending => Poll::Pending,
             }
         }
     }
@@ -495,6 +491,7 @@ where
             Ok(response.map(|body| Http2WriteTimeoutBody {
                 body: Box::pin(body),
                 deadline,
+                timer: Box::pin(tokio::time::sleep_until(deadline)),
             }))
         })
     }
