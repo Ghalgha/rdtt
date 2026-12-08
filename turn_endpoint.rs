@@ -119,6 +119,10 @@ impl PacketConn for ConnectedUdpPacketConn {
         self.socket.send(buffer)
     }
 
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.socket.set_read_timeout(timeout)
+    }
+
     #[cfg(unix)]
     fn as_raw_fd(&self) -> std::os::fd::RawFd {
         use std::os::fd::AsRawFd;
