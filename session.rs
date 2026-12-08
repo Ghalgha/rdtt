@@ -70,6 +70,33 @@ impl SessionIo for DtlsIo {
     }
 }
 
+struct SessionCleanup {
+    cancellation: CancellationToken,
+    connection: Arc<dyn SessionIo>,
+    binding_keepalive: tokio::task::JoinHandle<()>,
+    turn_session: TurnSession,
+    dispatcher: Arc<Dispatcher>,
+    slot: Option<Arc<WorkerSlot>>,
+    stats: Arc<Stats>,
+    counted: bool,
+}
+
+impl Drop for SessionCleanup {
+    fn drop(&mut self) {
+        self.cancellation.cancel();
+        self.connection.set_read_deadline(Some(Instant::now()));
+        self.connection.close();
+        self.binding_keepalive.abort();
+        let _ = self.turn_session.close();
+        if let Some(slot) = self.slot.as_ref() {
+            self.dispatcher.unregister(slot);
+        }
+        if self.counted {
+            self.stats.active_connections.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
 struct ProtocolAdapter {
     inner: Arc<dyn SessionIo>,
 }
@@ -189,6 +216,17 @@ where
         }
     };
 
+    let mut cleanup = SessionCleanup {
+        cancellation: session_cancel.clone(),
+        connection: Arc::clone(&active_conn),
+        binding_keepalive,
+        turn_session,
+        dispatcher: Arc::clone(&dispatcher),
+        slot: None,
+        stats: Arc::clone(&stats),
+        counted: false,
+    };
+
     let mut config_delivered = false;
     let mut protocol_conn = ProtocolAdapter {
         inner: Arc::clone(&active_conn),
@@ -204,10 +242,6 @@ where
                 }
                 Ok(_) => {}
                 Err(error) if error.contains("FATAL_AUTH") => {
-                    session_cancel.cancel();
-                    binding_keepalive.abort();
-                    active_conn.close();
-                    let _ = turn_session.close();
                     return Err(error);
                 }
                 Err(error) => {
@@ -222,8 +256,6 @@ where
                 }
                 Ok(_) => {}
                 Err(error) if error.contains("FATAL_AUTH") => {
-                    active_conn.close();
-                    let _ = turn_session.close();
                     return Err(error);
                 }
                 Err(error) => {
@@ -240,12 +272,14 @@ where
     }
 
     stats.active_connections.fetch_add(1, Ordering::SeqCst);
+    cleanup.counted = true;
     let slot = Arc::new(WorkerSlot::new(
         session_id,
         WORKER_SEND_BUFFER,
         WORKER_PRIORITY_BUFFER,
     ));
     dispatcher.register(Arc::clone(&slot));
+    cleanup.slot = Some(Arc::clone(&slot));
 
     let (session_error_tx, session_error_rx) = mpsc::sync_channel::<String>(1);
     let liveness = Arc::new(SessionLiveness::new_shared(
@@ -375,10 +409,6 @@ where
         };
         let _ = adapter.write_all(format!("DISCONNECT_RAW:{device_id}").as_bytes());
     }
-    active_conn.close();
-    binding_keepalive.abort();
-    let _ = turn_session.close();
-    dispatcher.unregister(&slot);
     session_cancel.cancel();
 
     let _ = tokio::task::spawn_blocking(move || {
@@ -387,7 +417,7 @@ where
         let _ = reader_thread.join();
     })
     .await;
-    stats.active_connections.fetch_sub(1, Ordering::SeqCst);
+    drop(cleanup);
 
     match session_error {
         Some(error) => Err(error),
