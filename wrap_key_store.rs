@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
 
-use crate::{obfs::unwrap_packet, wrap::derive_wrap_key};
+use crate::{obfs::{evict_aead, unwrap_packet}, wrap::derive_wrap_key};
 
 struct WrapKeyEntry {
     id: String,
@@ -39,7 +39,10 @@ impl WrapKeyStore {
         let mut entries = self.entries.lock().unwrap();
         let mut old = std::mem::replace(&mut *entries, next);
         drop(entries);
-        for entry in &mut old { entry.key.fill(0); }
+        for entry in &mut old {
+            evict_aead(&entry.key);
+            entry.key.fill(0);
+        }
         Ok(())
     }
 
@@ -61,6 +64,7 @@ impl WrapKeyStore {
         let mut entries = self.entries.lock().unwrap();
         if let Some(index) = entries.iter().position(|entry| entry.id == id) {
             let mut entry = entries.remove(index);
+            evict_aead(&entry.key);
             entry.key.fill(0);
         }
     }
