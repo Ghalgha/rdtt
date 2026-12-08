@@ -235,10 +235,15 @@ impl TurnClient {
                 if let Some(inner) = self.relay.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(Weak::upgrade) {
                     if let Some(peer) = inner.peer_for_channel(channel) {
                         inner.deliver(&data[4..4 + size], peer);
+                    } else {
+                        return Err(TurnError::Protocol(format!("ChannelBind not found for channel {channel}")));
                     }
                 }
                 return Ok(true);
             }
+        }
+        if from == self.config.server_addr {
+            return Err(TurnError::Protocol("non-STUN packet received from TURN server".into()));
         }
         Ok(false)
     }
