@@ -221,6 +221,8 @@ impl TurnSession {
             }
         };
 
+        crate::credentials::reset_error_count(stream_id);
+
         Ok(Self {
             client,
             relay: Arc::new(relay),
