@@ -127,6 +127,8 @@ pub trait BidirectionalConnection: crate::credential_connections::CredentialConn
     fn set_read_deadline(&self, deadline: Option<std::time::Instant>) -> io::Result<()>;
     fn set_write_deadline(&self, deadline: Option<std::time::Instant>) -> io::Result<()>;
     fn close_connection(&self);
+    fn local_addr_string(&self) -> io::Result<String>;
+    fn remote_addr_string(&self) -> String;
 }
 
 impl<P: PacketConnection> BidirectionalConnection for DirectConnection<P> {
@@ -158,6 +160,81 @@ impl<P: PacketConnection> BidirectionalConnection for DirectConnection<P> {
 
     fn close_connection(&self) {
         self.packet_conn.close();
+    }
+}
+
+struct ActiveConnectionGuard;
+
+impl ActiveConnectionGuard {
+    fn new() -> Self {
+        crate::server_runtime::TOTAL_CONNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        crate::server_runtime::ACTIVE_CONNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self
+    }
+}
+
+impl Drop for ActiveConnectionGuard {
+    fn drop(&mut self) {
+        crate::server_runtime::ACTIVE_CONNS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub fn handle_direct_connection(
+    connection: std::sync::Arc<dyn BidirectionalConnection>,
+    running: &RunningWireGuard,
+    dns: &str,
+    wg_endpoint: SocketAddr,
+) -> io::Result<()> {
+    let _active = ActiveConnectionGuard::new();
+    connection.set_read_deadline(Some(std::time::Instant::now() + Duration::from_secs(30)))?;
+    let mut buffer = vec![0u8; 1600];
+    let count = connection.read_packet_stream(&mut buffer)?;
+    let first_packet = buffer[..count].to_vec();
+    let local = connection.local_addr_string()?;
+    let remote = connection.remote_addr_string();
+
+    let mut action = handle_initial_packet(
+        running,
+        &first_packet,
+        crate::server_obfs::connection_credential_matches(
+            Some(&local), Some(&remote), &extract_password(&first_packet),
+        ),
+        dns,
+    );
+
+    loop {
+        match action {
+            ConnectionAction::Reply(reply) => {
+                let _ = connection.write_packet_stream(&reply)?;
+                return Ok(());
+            }
+            ConnectionAction::ReplyAndAwaitPacket { reply, device_id, password, timeout_secs } => {
+                connection.write_packet_stream(&reply)?;
+                connection.set_read_deadline(Some(
+                    std::time::Instant::now() + Duration::from_secs(timeout_secs),
+                ))?;
+                let count = connection.read_packet_stream(&mut buffer)?;
+                action = handle_post_config_packet(&device_id, &password, &buffer[..count]);
+            }
+            ConnectionAction::AwaitPacket { device_id, password, timeout_secs } => {
+                connection.set_read_deadline(Some(
+                    std::time::Instant::now() + Duration::from_secs(timeout_secs),
+                ))?;
+                let count = connection.read_packet_stream(&mut buffer)?;
+                action = handle_post_config_packet(&device_id, &password, &buffer[..count]);
+            }
+            ConnectionAction::Tunnel { device_id, password, first_packet } => {
+                return relay_wireguard(connection, &first_packet, &device_id, &password, wg_endpoint);
+            }
+            ConnectionAction::Close => return Ok(()),
+        }
+    }
+}
+
+fn extract_password(packet: &[u8]) -> String {
+    match parse_initial_request(packet) {
+        InitialRequest::GetConfig { password, .. } | InitialRequest::Auth { password, .. } => password,
+        InitialRequest::Other => String::new(),
     }
 }
 
