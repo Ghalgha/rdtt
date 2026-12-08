@@ -330,7 +330,7 @@ pub async fn get_vk_creds_via_vk_calls_path(
     let emulation = Emulation::builder()
         .profile(Profile::Chrome146)
         .build();
-    let client = crate::dns_chain::configure_wreq_builder(Client::builder(), &[VK_CALLS_API_HOST])
+    let client = crate::dns_chain::configure_wreq_builder(Client::builder(), &[VK_CALLS_API_HOST, "calls.okcdn.ru"])
         .timeout(std::time::Duration::from_secs(20))
         .emulation(emulation)
         .cookie_store(true)
