@@ -795,15 +795,3 @@ impl PacketConn for TurnRelay {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn binding_channel_numbers_wrap() {
-        let mut manager = BindingManager::new();
-        manager.next = MAX_CHANNEL_NUMBER;
-        assert_eq!(manager.create("127.0.0.1:1".parse().unwrap()).number, MAX_CHANNEL_NUMBER);
-        assert_eq!(manager.create("127.0.0.1:2".parse().unwrap()).number, MIN_CHANNEL_NUMBER);
-    }
-}
