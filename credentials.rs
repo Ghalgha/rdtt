@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use rand::Rng;
 use tokio_util::sync::CancellationToken;
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -163,4 +164,38 @@ pub fn handle_auth_error(stream_id: i64) -> bool {
         return true;
     }
     false
+}
+
+static VK_REQUEST_SERIALIZER: OnceLock<AsyncMutex<Option<Instant>>> = OnceLock::new();
+
+fn vk_request_serializer() -> &'static AsyncMutex<Option<Instant>> {
+    VK_REQUEST_SERIALIZER.get_or_init(|| AsyncMutex::new(None))
+}
+
+pub async fn fetch_serialized<F, Fut, T>(
+    cancellation: &CancellationToken,
+    fetch: F,
+) -> Result<T, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let mut last_fetch = vk_request_serializer().lock().await;
+    let min_interval = Duration::from_millis(rand::thread_rng().gen_range(600..=999));
+    if let Some(previous) = *last_fetch {
+        let elapsed = previous.elapsed();
+        if elapsed < min_interval {
+            tokio::select! {
+                _ = cancellation.cancelled() => return Err("credential request cancelled".to_owned()),
+                _ = tokio::time::sleep(min_interval - elapsed) => {}
+            }
+        }
+    }
+
+    let result = tokio::select! {
+        _ = cancellation.cancelled() => Err("credential request cancelled".to_owned()),
+        result = fetch() => result,
+    };
+    *last_fetch = Some(Instant::now());
+    result
 }
