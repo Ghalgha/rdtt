@@ -8,7 +8,7 @@ use rand::RngCore;
 use tokio::sync::mpsc as async_mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::dispatcher::Dispatcher;
+use crate::credentials;\nuse crate::dispatcher::Dispatcher;
 use crate::dtls_transport::{DatagramIo, DtlsIo, RawTurnDatagram};
 use crate::flow_pin::WorkerSlot;
 use crate::liveness::{LivenessPlanner, SessionLiveness, LOW_POWER_MODE, SERVER_ANSWERS_KEEPALIVE, LIVENESS_TICK};
@@ -233,6 +233,10 @@ where
         }
     } else if let Err(error) = protocol::send_auth(&mut protocol_conn, device_id, password) {
         eprintln!("[ВОРКЕР #{session_id}] Ошибка авторизации: {error}");
+    }
+
+    if crate::vk_account::get_vk_auth_mode() == crate::vk_account::VK_AUTH_MODE_TEAMS {
+        crate::creds_teams_store::confirm_teams_stored(credentials::cache_id(stream_id));
     }
 
     stats.active_connections.fetch_add(1, Ordering::SeqCst);
