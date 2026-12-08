@@ -144,32 +144,49 @@ where
     .await
     .map_err(|error| error.to_string())?;
 
-    let _binding_keepalive = turn_session.start_binding_keepalive(session_cancel.clone());
+    let binding_keepalive = turn_session.start_binding_keepalive(session_cancel.clone());
     let use_wrap = params.wrap_key.len() == crate::WRAP_KEY_LEN;
     let direct_mode = use_wrap && (params.no_dtls || params.raw_mode);
 
     let active_conn: Arc<dyn SessionIo> = if direct_mode {
-        Arc::new(
-            turn_session
-                .obfs_direct_conn(params.wrap_key.clone(), &params.obfs_mode, peer)?,
-        )
+        match turn_session.obfs_direct_conn(params.wrap_key.clone(), &params.obfs_mode, peer) {
+            Ok(connection) => Arc::new(connection),
+            Err(error) => {
+                session_cancel.cancel();
+                binding_keepalive.abort();
+                let _ = turn_session.close();
+                return Err(error);
+            }
+        }
     } else {
         let transport: Arc<dyn DatagramIo> = if use_wrap {
-            Arc::new(
-                turn_session
-                    .obfs_direct_conn(params.wrap_key.clone(), &params.obfs_mode, peer)?,
-            )
+            match turn_session.obfs_direct_conn(params.wrap_key.clone(), &params.obfs_mode, peer) {
+                Ok(connection) => Arc::new(connection),
+                Err(error) => {
+                    session_cancel.cancel();
+                    binding_keepalive.abort();
+                    let _ = turn_session.close();
+                    return Err(error);
+                }
+            }
         } else {
             Arc::new(RawTurnDatagram::new(turn_session.relay_arc()))
         };
-        let dtls = DtlsIo::connect(
+        match DtlsIo::connect(
             transport,
             turn_session.relay().local_addr(),
             peer,
             &session_cancel,
         )
-        .await?;
-        dtls
+        .await {
+            Ok(connection) => connection,
+            Err(error) => {
+                session_cancel.cancel();
+                binding_keepalive.abort();
+                let _ = turn_session.close();
+                return Err(error);
+            }
+        }
     };
 
     let mut config_delivered = false;
@@ -187,6 +204,8 @@ where
                 }
                 Ok(_) => {}
                 Err(error) if error.contains("FATAL_AUTH") => {
+                    session_cancel.cancel();
+                    binding_keepalive.abort();
                     active_conn.close();
                     let _ = turn_session.close();
                     return Err(error);
@@ -353,6 +372,7 @@ where
         let _ = adapter.write_all(format!("DISCONNECT_RAW:{device_id}").as_bytes());
     }
     active_conn.close();
+    binding_keepalive.abort();
     let _ = turn_session.close();
     dispatcher.unregister(&slot);
     session_cancel.cancel();
