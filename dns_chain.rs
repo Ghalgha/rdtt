@@ -434,12 +434,12 @@ pub fn resolve_host_port(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
 
 pub fn configure_wreq_builder(
     mut builder: wreq::ClientBuilder,
-    hosts: &[&str],
+    hosts: &[&'static str],
 ) -> wreq::ClientBuilder {
     for host in hosts {
         if let Ok(addresses) = resolve_host_port(host, 0) {
-            if !addresses.is_empty() {
-                builder = builder.resolve_to_addrs((*host).to_owned(), addresses);
+            if let Some(address) = addresses.into_iter().next() {
+                builder = builder.resolve(*host, address);
             }
         }
     }
