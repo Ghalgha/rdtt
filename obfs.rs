@@ -374,3 +374,42 @@ mod packet_shape_tests {
         }
     }
 }
+
+
+#[cfg(test)]
+mod extension_compatibility_tests {
+    use super::*;
+    use crate::rtp_streams::build_nonce;
+    use crate::wrap::derive_wrap_key;
+
+    #[test]
+    fn unwrap_accepts_a_one_word_rtp_extension_block() {
+        let key = derive_wrap_key("long-extension-test").unwrap();
+        let config = new_obfs_config("audio").unwrap();
+        let mut state = new_obfs_state().unwrap();
+        let fields = state.next(&config, 12).unwrap();
+
+        let mut header = vec![0u8; 20];
+        header[0] = 0x90;
+        header[1] = config.payload_type;
+        header[2..4].copy_from_slice(&fields.seq.to_be_bytes());
+        header[4..8].copy_from_slice(&fields.ts.to_be_bytes());
+        header[8..12].copy_from_slice(&config.ssrc.to_be_bytes());
+        header[12..16].copy_from_slice(&[0xbe, 0xde, 0, 1]);
+        header[16..20].copy_from_slice(&[0x10, 0xaa, 0, 0]);
+
+        let nonce = build_nonce(config.ssrc, fields.seq, fields.ts);
+        let cipher = get_aead(&key).unwrap();
+        let mut encrypted = b"one-word-ext".to_vec();
+        let tag = cipher
+            .encrypt_in_place_detached(Nonce::from_slice(&nonce), &header, &mut encrypted)
+            .unwrap();
+
+        let mut wire = header;
+        wire.extend_from_slice(&encrypted);
+        wire.extend_from_slice(&tag);
+        let mut plain = [0u8; 64];
+        let size = unwrap_packet(&key, &wire, &mut plain).unwrap();
+        assert_eq!(&plain[..size], b"one-word-ext");
+    }
+}
