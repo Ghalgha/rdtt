@@ -1,13 +1,14 @@
-use std::fmt;
-
+use crate::creds_teams_store::TurnCredentials;
 use crate::vk_anon_disabled::is_vk_anon_disabled_error;
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 /// Classifies hash-check failures using the same precedence as go_client/main.go.
-pub fn classify_hash_check_error(error: Option<&dyn fmt::Display>) -> (&'static str, String) {
+pub fn classify_hash_check_error(error: Option<&str>) -> (&'static str, String) {
     let Some(error) = error else {
         return ("ok", String::new());
     };
-    let message = error.to_string();
+    let message = error.to_owned();
     let lower = message.to_lowercase();
 
     if is_vk_anon_disabled_error(Some(&message)) {
@@ -37,6 +38,34 @@ pub fn classify_hash_check_error(error: Option<&dyn fmt::Display>) -> (&'static 
     ("error", message)
 }
 
+
+/// Executes the Go client's sequential 90-second hash checks.
+pub async fn run_hash_checks<F, Fut>(cancellation: &CancellationToken, hashes: &[String], fetch: F)
+where
+    F: Fn(String, i64) -> Fut,
+    Fut: std::future::Future<Output = Result<TurnCredentials, String>>,
+{
+    eprintln!("[CHECK] Проверка VK-хешей: {}", hashes.len());
+    for (index, hash) in hashes.iter().enumerate() {
+        if cancellation.is_cancelled() {
+            return;
+        }
+        let number = index + 1;
+        println!("HASH_CHECK_START|{number}|{hash}");
+        let stream_id = 9000 + index as i64;
+        let result = tokio::select! {
+            _ = cancellation.cancelled() => return,
+            result = tokio::time::timeout(Duration::from_secs(90), fetch(hash.clone(), stream_id)) => result,
+        };
+        let (status, message) = match result {
+            Ok(Ok(credentials)) => ("ok", format!("TURN urls={}", credentials.server_addrs.len())),
+            Ok(Err(error)) => classify_hash_check_error(Some(error.as_str())),
+            Err(_) => classify_hash_check_error(Some("timeout")),
+        };
+        println!("HASH_CHECK|{number}|{hash}|{status}|{}", sanitize_hash_check_message(&message));
+    }
+}
+
 /// Sanitizes the machine-readable HASH_CHECK output.
 pub fn sanitize_hash_check_message(message: &str) -> String {
     let message = message.replace('\n', " ").replace('\r', " ").replace('|', "/");
@@ -58,19 +87,19 @@ mod tests {
     fn hash_check_classification_preserves_source_precedence() {
         assert_eq!(classify_hash_check_error(None), ("ok", String::new()));
         assert_eq!(
-            classify_hash_check_error(Some(&"captcha_required timeout".to_owned())),
+            classify_hash_check_error(Some("captcha_required timeout")),
             ("captcha", "VK просит капчу".to_owned())
         );
         assert_eq!(
-            classify_hash_check_error(Some(&"error_code=29 flood".to_owned())),
+            classify_hash_check_error(Some("error_code=29 flood")),
             ("limited", "VK временно ограничил запросы".to_owned())
         );
         assert_eq!(
-            classify_hash_check_error(Some(&"dial network timeout".to_owned())),
+            classify_hash_check_error(Some("dial network timeout")),
             ("network", "Сетевая ошибка".to_owned())
         );
         assert_eq!(
-            classify_hash_check_error(Some(&"unclassified".to_owned())),
+            classify_hash_check_error(Some("unclassified")),
             ("error", "unclassified".to_owned())
         );
     }
