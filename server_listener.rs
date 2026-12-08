@@ -84,6 +84,7 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
         };
 
         let mut session = self.session.lock().unwrap();
+        let was_selected = session.is_selected();
         let size = match session.read_packet(
             self.keys,
             &packet,
@@ -93,17 +94,19 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
         ) {
             Ok(size) => size,
             Err(error) => {
-                if let crate::server_netdiag::DiagProbeResult::Reply(reply) =
-                    crate::server_netdiag::server_diag().try_diag_key(
-                        &self.listener,
-                        &packet,
-                        &self.remote.to_string(),
-                    )
-                {
-                    let _ = self.socket.send_to(&reply, self.remote);
-                } else if crate::server_obfs::is_wrapped_rtp_packet(&packet) {
-                    crate::server_netdiag::server_diag()
-                        .note_auth_failure(&self.listener, &self.remote.to_string());
+                if !was_selected {
+                    if let crate::server_netdiag::DiagProbeResult::Reply(reply) =
+                        crate::server_netdiag::server_diag().try_diag_key(
+                            &self.listener,
+                            &packet,
+                            &self.remote.to_string(),
+                        )
+                    {
+                        let _ = self.socket.send_to(&reply, self.remote);
+                    } else if crate::server_obfs::is_wrapped_rtp_packet(&packet) {
+                        crate::server_netdiag::server_diag()
+                            .note_auth_failure(&self.listener, &self.remote.to_string());
+                    }
                 }
                 return Err(io::Error::new(io::ErrorKind::InvalidData, error));
             }
@@ -122,7 +125,7 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
             }
             let _ = request;
             return Err(io::Error::new(
-                io::ErrorKind::Other,
+                io::ErrorKind::InvalidData,
                 "diagnostic probe",
             ));
         }
@@ -193,8 +196,8 @@ impl WrappedUdpListener {
         let socket = Arc::new(UdpSocket::bind(address)?);
         {
             let socket_ref = socket2::SockRef::from(&*socket);
-            socket_ref.set_recv_buffer_size(8 * 1024 * 1024)?;
-            socket_ref.set_send_buffer_size(8 * 1024 * 1024)?;
+            let _ = socket_ref.set_recv_buffer_size(8 * 1024 * 1024);
+            let _ = socket_ref.set_send_buffer_size(8 * 1024 * 1024);
         }
         socket.set_read_timeout(Some(Duration::from_millis(100)))?;
         let local = socket.local_addr()?;
