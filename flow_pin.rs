@@ -84,9 +84,9 @@ pub fn parse_udp_flow_key(pkt: &[u8]) -> Option<UdpFlowKey> {
 }
 
 impl FlowPinner {
-    pub fn send(&mut self, workers: &[Arc<WorkerSlot>], pkt: &[u8], now: i64) -> bool {
-        if pkt.len() > PINNED_UDP_MAX || workers.is_empty() { return false; }
-        let Some(key) = parse_udp_flow_key(pkt) else { return false; };
+    pub fn send(&mut self, workers: &[Arc<WorkerSlot>], pkt: Vec<u8>, now: i64) -> Result<(), Vec<u8>> {
+        if pkt.len() > PINNED_UDP_MAX || workers.is_empty() { return Err(pkt); }
+        let Some(key) = parse_udp_flow_key(&pkt) else { return Err(pkt); };
 
         if now - self.last_sweep >= PINNED_SWEEP_EVERY_MS { self.sweep(now); }
 
@@ -102,20 +102,29 @@ impl FlowPinner {
             }
         };
 
-        let sent = try_send_worker(&worker, pkt);
-        let result = if sent {
-            true
-        } else {
-            let alternative = self.least_loaded(workers);
-            if !Arc::ptr_eq(&alternative, &worker) {
-                worker = alternative.clone();
-                try_send_worker(&alternative, pkt)
-            } else {
-                false
+        let packet = match try_send_worker(&worker, pkt) {
+            Ok(()) => {
+                self.flows.insert(key, PinnedFlow { worker, last_seen: now });
+                return Ok(());
             }
+            Err(packet) => packet,
         };
+        let alternative = self.least_loaded(workers);
+        if !Arc::ptr_eq(&alternative, &worker) {
+            worker = alternative.clone();
+            match try_send_worker(&alternative, packet) {
+                Ok(()) => {
+                    self.flows.insert(key, PinnedFlow { worker, last_seen: now });
+                    return Ok(());
+                }
+                Err(packet) => {
+                    self.flows.insert(key, PinnedFlow { worker, last_seen: now });
+                    return Err(packet);
+                }
+            }
+        }
         self.flows.insert(key, PinnedFlow { worker, last_seen: now });
-        result
+        Err(packet)
     }
 
     fn least_loaded(&mut self, workers: &[Arc<WorkerSlot>]) -> Arc<WorkerSlot> {
@@ -144,12 +153,14 @@ impl FlowPinner {
     pub fn flow_count(&self) -> usize { self.flows.len() }
 }
 
-fn try_send_worker(worker: &WorkerSlot, pkt: &[u8]) -> bool {
-    match worker.prio_ch.try_send(pkt.to_vec()) {
-        Ok(()) => true,
-        Err(TrySendError::Disconnected(_)) => false,
-        Err(TrySendError::Full(_)) => worker.send_ch.try_send(pkt.to_vec()).is_ok(),
-    }
+fn try_send_worker(worker: &WorkerSlot, pkt: Vec<u8>) -> Result<(), Vec<u8>> {
+    let pkt = match worker.prio_ch.try_send(pkt) {
+        Ok(()) => return Ok(()),
+        Err(TrySendError::Full(pkt)) | Err(TrySendError::Disconnected(pkt)) => pkt,
+    };
+    worker.send_ch.try_send(pkt).map_err(|error| match error {
+        TrySendError::Full(pkt) | TrySendError::Disconnected(pkt) => pkt,
+    })
 }
 
 #[cfg(test)]
