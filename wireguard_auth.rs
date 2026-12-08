@@ -134,17 +134,15 @@ pub fn handle_get_config_with_wg(
     client_port: &str,
     dns: &str,
 ) -> GetConfigResult {
-    let result = {
-        let mut db = server_runtime::runtime().db.lock().unwrap();
-        handle_get_config(
-            &mut db,
-            device_id,
-            password,
-            client_port,
-            dns,
-            &running.keys.server_public,
-        )
-    };
+    let mut db = server_runtime::runtime().db.lock().unwrap();
+    let result = handle_get_config(
+        &mut db,
+        device_id,
+        password,
+        client_port,
+        dns,
+        &running.keys.server_public,
+    );
 
     if let GetConfigResult::Config { device, .. } = &result {
         let _ = crate::wireguard::upsert_peer(running, device);
