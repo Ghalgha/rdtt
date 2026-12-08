@@ -416,3 +416,292 @@ async fn handle_callback(
         send_password_list(token, admin_id, running).await;
     }
 }
+
+
+#[derive(Default)]
+struct BotInputState {
+    waiting_for_days: bool,
+    waiting_for_ports: bool,
+    waiting_for_hash: bool,
+    target_password: String,
+    temp_days: i64,
+    temp_max_devices: i64,
+    temp_ports: String,
+}
+
+async fn telegram_updates(
+    token: &str,
+    offset: i64,
+) -> Result<Value, String> {
+    let client = Client::builder()
+        .timeout(Duration::from_secs(65))
+        .build()
+        .map_err(|error| error.to_string())?;
+    let url = format!("https://api.telegram.org/bot{token}/getUpdates?timeout=60&offset={offset}");
+    let mut response = client.get(url).send().await.map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    while bytes.len() < 4 * 1024 * 1024 {
+        match response.chunk().await {
+            Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
+            Ok(None) => break,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+}
+
+async fn handle_new_password(
+    token: &str,
+    admin_id: i64,
+    state: &mut BotInputState,
+    hash: String,
+    running: &crate::wireguard::RunningWireGuard,
+) {
+    if state.target_password == "main" {
+        state.target_password.clear();
+        let server_ip = get_public_ip().await;
+        let name = format!("qWDTT - Main ({server_ip})");
+        let diagnostics = Diagnostics;
+        let link = crate::bot_links::build_qwdtt_link(
+            &name, &server_ip, &hash,
+            &crate::server_runtime::runtime().db.lock().unwrap().main_password,
+            &diagnostics,
+        );
+        let main_password = crate::server_runtime::runtime().db.lock().unwrap().main_password.clone();
+        let mut message = format!("🔗 *Быстрая ссылка qWDTT для главного пароля:* `{link}`");
+        let legacy = crate::bot_links::legacy_wdtt_link(
+            &server_ip, &state.temp_ports, &main_password, &hash,
+        );
+        if !legacy.is_empty() {
+            message += &format!("\n\n🔗 *Legacy ссылка:*\n`{legacy}`");
+        }
+        send_telegram(token, admin_id, &message, None).await;
+        let conf = crate::bot_links::build_qwdtt_conf(
+            &name, &server_ip, &hash, &main_password, &diagnostics,
+        );
+        send_telegram_file(
+            token, admin_id, &format!("qwdtt_main_{server_ip}.conf"), &conf,
+        ).await;
+        return;
+    }
+
+    if let Err(_) = crate::wireguard_auth::cleanup_expired_passwords_with_wg(running) {}
+    let new_password = {
+        let mut db = crate::server_runtime::runtime().db.lock().unwrap();
+        if db.passwords.len() >= crate::server_db::MAX_GENERATED_PASSWORDS {
+            drop(db);
+            send_telegram(
+                token, admin_id,
+                &format!("❌ Лимит паролей: максимум {} активных. Удалите ненужный пароль через /list.", crate::server_db::MAX_GENERATED_PASSWORDS),
+                None,
+            ).await;
+            return;
+        }
+        let mut generated = String::new();
+        for _ in 0..10 {
+            let Ok(candidate) = crate::server_db::generate_password() else { break; };
+            if !db.passwords.contains_key(&candidate) {
+                generated = candidate;
+                break;
+            }
+        }
+        if generated.is_empty() {
+            drop(db);
+            send_telegram(token, admin_id, "❌ Не удалось создать уникальный пароль. Повторите /new.", None).await;
+            return;
+        }
+        if crate::server_runtime::server_wrap_keys().add_password(&generated).is_err() {
+            drop(db);
+            send_telegram(token, admin_id, "❌ Не удалось создать WRAP-ключ для пароля. Повторите /new.", None).await;
+            return;
+        }
+        let expires_at = crate::server_db::unix_now() + state.temp_days * 24 * 60 * 60;
+        let label = crate::server_db::next_password_label(&db);
+        db.passwords.insert(generated.clone(), crate::server_db::PasswordEntry {
+            label: label.clone(),
+            expires_at,
+            max_devices: state.temp_max_devices,
+            vk_hash: hash.clone(),
+            ports: state.temp_ports.clone(),
+            ..Default::default()
+        });
+        let _ = crate::server_runtime::save_db_locked(&db);
+        (generated, label, expires_at)
+    };
+    let (password, label, expires_at) = new_password;
+    let date = chrono::DateTime::from_timestamp(expires_at, 0)
+        .map(|value| value.format("%d.%m.%Y").to_string()).unwrap_or_default();
+    let server_ip = get_public_ip().await;
+    let diagnostics = Diagnostics;
+    let link = crate::bot_links::build_qwdtt_link(
+        &label, &server_ip, &hash, &password, &diagnostics,
+    );
+    let mut message = format!(
+        "👤 Имя: *{label}*\n🔑 Новый пароль:\n`{password}`\n\n⏰ Действует {} дн. (до {date})\n📱 Лимит: {} устройств\nОжидает первого подключения\n\n🔗 *Быстрая ссылка qWDTT:* `{link}`",
+        state.temp_days, state.temp_max_devices,
+    );
+    let legacy = crate::bot_links::legacy_wdtt_link(
+        &server_ip, &state.temp_ports, &password, &hash,
+    );
+    if !legacy.is_empty() {
+        message += &format!("\n\n🔗 *Legacy ссылка:* `{legacy}`");
+    }
+    send_telegram(token, admin_id, &message, None).await;
+    let conf = crate::bot_links::build_qwdtt_conf(
+        &label, &server_ip, &hash, &password, &diagnostics,
+    );
+    send_telegram_file(token, admin_id, &format!("qwdtt_{password}.conf"), &conf).await;
+}
+
+pub async fn bot_loop(
+    token: String,
+    admin_id_text: String,
+    running: std::sync::Arc<crate::wireguard::RunningWireGuard>,
+) {
+    if token.is_empty() || admin_id_text.is_empty() {
+        return;
+    }
+    let admin_id = admin_id_text.parse::<i64>().unwrap_or(0);
+    if admin_id == 0 {
+        return;
+    }
+
+    let commands = json!({"commands":[
+        {"command":"new","description":"Создать временный пароль"},
+        {"command":"list","description":"Управление доступами"}
+    ]});
+    let _ = telegram_client()
+        .post(format!("https://api.telegram.org/bot{token}/setMyCommands"))
+        .header("Content-Type", "application/json")
+        .body(commands.to_string())
+        .send()
+        .await;
+
+    let mut offset = 0i64;
+    let mut state = BotInputState::default();
+    loop {
+        let updates = match telegram_updates(&token, offset).await {
+            Ok(value) => value,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+        };
+        let Some(results) = updates.get("result").and_then(Value::as_array) else {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
+        };
+        for update in results {
+            offset = update.get("update_id").and_then(Value::as_i64).unwrap_or(offset) + 1;
+            if let Some(callback) = update.get("callback_query") {
+                let callback_chat = callback.pointer("/message/chat/id").and_then(Value::as_i64).unwrap_or(0);
+                if callback_chat == admin_id {
+                    let callback_id = callback.get("id").and_then(Value::as_str).unwrap_or("");
+                    let data = callback.get("data").and_then(Value::as_str).unwrap_or("");
+                    answer_callback(&token, callback_id).await;
+                    match data {
+                        "mainlink" => {
+                            state.target_password = "main".to_owned();
+                            let keyboard = json!({"inline_keyboard":[[
+                                {"text":"Да","callback_data":"ports_def"},
+                                {"text":"Нет","callback_data":"ports_custom"}
+                            ]]});
+                            send_telegram(&token, admin_id, "⚙️ Использовать стандартные порты для главного пароля (56000, 56001, 9000)?", Some(keyboard)).await;
+                        }
+                        "ports_def" => {
+                            state.temp_ports = "56000,56001,9000".to_owned();
+                            state.waiting_for_hash = true;
+                            send_telegram(&token, admin_id, crate::bot_links::VK_HASH_PROMPT, None).await;
+                        }
+                        "ports_custom" => {
+                            state.waiting_for_ports = true;
+                            send_telegram(&token, admin_id, "⚙️ Укажите через запятую 3 порта (DTLS,WG,TUN):\nНапример: 56000,56001,9000", None).await;
+                        }
+                        _ => handle_callback(&token, admin_id, data, &running).await,
+                    }
+                }
+            }
+
+            let Some(message) = update.get("message") else { continue; };
+            if message.pointer("/chat/id").and_then(Value::as_i64) != Some(admin_id) {
+                continue;
+            }
+            let command = message.get("text").and_then(Value::as_str).unwrap_or("").trim();
+
+            if state.waiting_for_days {
+                state.waiting_for_days = false;
+                let parts: Vec<&str> = command.split_whitespace().collect();
+                let Some(days) = parts.first().and_then(|value| value.parse::<i64>().ok()).filter(|days| (1..=365).contains(days)) else {
+                    send_telegram(&token, admin_id, "❌ Неверное значение. Укажите число от 1 до 365, или отправьте /new заново.", None).await;
+                    continue;
+                };
+                let max_devices = parts.get(1).and_then(|value| value.parse::<i64>().ok()).filter(|value| *value >= 1).unwrap_or(1);
+                state.temp_days = days;
+                state.temp_max_devices = max_devices;
+                let keyboard = json!({"inline_keyboard":[[
+                    {"text":"Да","callback_data":"ports_def"},
+                    {"text":"Нет","callback_data":"ports_custom"}
+                ]]});
+                send_telegram(&token, admin_id, "⚙️ Использовать стандартные порты (56000, 56001, 9000)?", Some(keyboard)).await;
+                continue;
+            }
+
+            if state.waiting_for_ports {
+                let parts: Vec<&str> = command.split(',').collect();
+                if parts.len() != 3 {
+                    send_telegram(&token, admin_id, "❌ Неверный формат. Укажите 3 порта через запятую (например: 56000,56001,9000):", None).await;
+                    continue;
+                }
+                let values: Vec<String> = parts.iter().map(|value| value.trim().to_owned()).collect();
+                if values.iter().any(|value| value.parse::<i64>().is_err()) {
+                    send_telegram(&token, admin_id, "❌ Неверный порт. Повторите ввод:", None).await;
+                    continue;
+                }
+                state.waiting_for_ports = false;
+                state.temp_ports = values.join(",");
+                state.waiting_for_hash = true;
+                send_telegram(&token, admin_id, crate::bot_links::VK_HASH_PROMPT, None).await;
+                continue;
+            }
+
+            if state.waiting_for_hash {
+                let hash = command.replace(' ', "");
+                if hash.contains("http") || hash.contains('/') {
+                    send_telegram(&token, admin_id, "❌ Пожалуйста, отправьте только хеш (или несколько хешей через запятую). Ссылки не поддерживаются.", None).await;
+                    continue;
+                }
+                state.waiting_for_hash = false;
+                handle_new_password(&token, admin_id, &mut state, if hash == "-" { String::new() } else { hash }, &running).await;
+                continue;
+            }
+
+            if command == "/start" || command == "/help" {
+                send_telegram(&token, admin_id, "🤖 *qWDTT VPN Manager*\n\n/new — Создать пароль\n/list — Список паролей\n/diag — Что приходило от клиентов через VK", None).await;
+            } else if command.starts_with("/new ") || command == "/new" {
+                let args: Vec<&str> = command.strip_prefix("/new").unwrap_or("").split_whitespace().collect();
+                if let Some(days) = args.first().and_then(|value| value.parse::<i64>().ok()).filter(|days| (1..=365).contains(days)) {
+                    state.temp_days = days;
+                    state.temp_max_devices = args.get(1).and_then(|value| value.parse::<i64>().ok()).filter(|value| *value >= 1).unwrap_or(1);
+                    let keyboard = json!({"inline_keyboard":[[
+                        {"text":"Да","callback_data":"ports_def"},
+                        {"text":"Нет","callback_data":"ports_custom"}
+                    ]]});
+                    send_telegram(&token, admin_id, "⚙️ Использовать стандартные порты (56000, 56001, 9000)?", Some(keyboard)).await;
+                    continue;
+                }
+                let _ = crate::wireguard_auth::cleanup_expired_passwords_with_wg(&running);
+                let full = crate::server_runtime::runtime().db.lock().unwrap().passwords.len();
+                if full >= crate::server_db::MAX_GENERATED_PASSWORDS {
+                    send_telegram(&token, admin_id, &format!("❌ Лимит паролей: максимум {} активных. Удалите ненужный пароль через /list.", crate::server_db::MAX_GENERATED_PASSWORDS), None).await;
+                    continue;
+                }
+                state.waiting_for_days = true;
+                send_telegram(&token, admin_id, "📅 Введите срок действия пароля в днях (1–365) и (опционально) лимит устройств через пробел:\n\n_Примеры:_\n`30` — месяц, 1 устройство\n`30 3` — месяц, до 3 устройств", None).await;
+            } else if command == "/list" {
+                send_password_list(&token, admin_id, &running).await;
+            } else if command == "/diag" {
+                send_telegram(&token, admin_id, &crate::server_netdiag::server_diag().report(), None).await;
+            }
+        }
+    }
+}
