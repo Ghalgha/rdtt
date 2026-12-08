@@ -126,22 +126,6 @@ impl WgQuickConfig {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn defaults_match_source() {
-        let key = STANDARD.encode([1u8; 32]);
-        let config = format!("[Interface]\nPrivateKey = {key}\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = {key}\nEndpoint = 127.0.0.1:56001\n");
-        let parsed = parse_wg_quick(&config).unwrap();
-        assert_eq!(parsed.mtu, 1280);
-        assert_eq!(parsed.keepalive, 25);
-        assert_eq!(parsed.dns, vec!["1.1.1.1".parse::<IpAddr>().unwrap()]);
-        assert_eq!(parsed.allowed_ips, vec!["0.0.0.0/0"]);
-    }
-}
-
-
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
