@@ -121,7 +121,9 @@ fn new_teams_client() -> Result<Client, String> {
         .profile(Profile::Chrome146)
         .headers(false)
         .build();
-    Client::builder()
+    crate::dns_chain::configure_wreq_builder(
+        Client::builder(), &["u.myteam.vmailru.net", "calls.okcdn.ru"],
+    )
         .timeout(Duration::from_secs(20))
         .emulation(emulation)
         .cookie_store(true)
