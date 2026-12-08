@@ -90,35 +90,31 @@ impl FlowPinner {
 
         if now - self.last_sweep >= PINNED_SWEEP_EVERY_MS { self.sweep(now); }
 
-        let mut flow = self.flows.remove(&key);
-        if flow.as_ref().is_some_and(|f| !workers.iter().any(|w| Arc::ptr_eq(w, &f.worker))) {
-            flow = None;
-        }
-        let mut flow = match flow {
-            Some(flow) => flow,
-            None => {
+        let existing_worker = self.flows.get(&key).map(|flow| flow.worker.clone());
+        let mut worker = match existing_worker {
+            Some(worker) if workers.iter().any(|w| Arc::ptr_eq(w, &worker)) => worker,
+            _ => {
                 if self.flows.len() >= PINNED_FLOW_MAX {
                     self.sweep(now);
                     if self.flows.len() >= PINNED_FLOW_MAX { self.flows.clear(); }
                 }
-                PinnedFlow { worker: self.least_loaded(workers), last_seen: now }
+                self.least_loaded(workers)
             }
         };
-        flow.last_seen = now;
 
-        let sent = try_send_worker(&flow.worker, pkt);
+        let sent = try_send_worker(&worker, pkt);
         let result = if sent {
             true
         } else {
             let alternative = self.least_loaded(workers);
-            if !Arc::ptr_eq(&alternative, &flow.worker) {
-                flow.worker = alternative.clone();
+            if !Arc::ptr_eq(&alternative, &worker) {
+                worker = alternative.clone();
                 try_send_worker(&alternative, pkt)
             } else {
                 false
             }
         };
-        self.flows.insert(key, flow);
+        self.flows.insert(key, PinnedFlow { worker, last_seen: now });
         result
     }
 
