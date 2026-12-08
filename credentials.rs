@@ -1,0 +1,155 @@
+use crate::creds_teams_store::TurnCredentials;
+use chrono::Utc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, AtomicI32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex as AsyncMutex;
+
+const STREAMS_PER_CACHE: i64 = 10;
+const MAX_CACHE_ERRORS: i32 = 3;
+const ERROR_WINDOW: Duration = Duration::from_secs(10);
+
+pub const CREDENTIAL_LIFETIME: Duration = Duration::from_secs(10 * 60);
+pub const CACHE_SAFETY_MARGIN: Duration = Duration::from_secs(60);
+
+struct CacheEntry {
+    credentials: Option<TurnCredentials>,
+    refresh: AsyncMutex<()>,
+    error_count: AtomicI32,
+    last_error_time: Mutex<Option<Instant>>,
+}
+
+impl Default for CacheEntry {
+    fn default() -> Self {
+        Self {
+            credentials: None,
+            refresh: AsyncMutex::new(()),
+            error_count: AtomicI32::new(0),
+            last_error_time: Mutex::new(None),
+        }
+    }
+}
+
+static CREDENTIALS: OnceLock<Mutex<HashMap<i64, Arc<CacheEntry>>>> = OnceLock::new();
+
+fn caches() -> &'static Mutex<HashMap<i64, Arc<CacheEntry>>> {
+    CREDENTIALS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn cache_id(stream_id: i64) -> i64 {
+    stream_id / STREAMS_PER_CACHE
+}
+
+pub fn get_stream_cache(stream_id: i64) -> Arc<CacheEntry> {
+    let id = cache_id(stream_id);
+    let mut entries = caches().lock().unwrap();
+    entries.entry(id).or_insert_with(|| Arc::new(CacheEntry::default())).clone()
+}
+
+pub fn invalidate(stream_id: i64) {
+    let cache = get_stream_cache(stream_id);
+    *cache.credentials.lock().unwrap() = None;
+    cache.error_count.store(0, Ordering::SeqCst);
+    *cache.last_error_time.lock().unwrap() = None;
+    eprintln!("[STREAM {stream_id}] [VK Auth] Кэш кредов сброшен");
+}
+
+pub async fn get_or_refresh<F, Fut>(
+    stream_id: i64,
+    link: &str,
+    fetch: F,
+) -> Result<(String, String, Vec<String>), String>
+where
+    F: FnOnce(String, i64) -> Fut,
+    Fut: std::future::Future<Output = Result<TurnCredentials, String>>,
+{
+    let cache = get_stream_cache(stream_id);
+    let id = cache_id(stream_id);
+
+    if let Some(credentials) = cache.credentials.lock().unwrap().as_ref() {
+        if credentials.link == link
+            && Utc::now() < credentials.expires_at
+            && !credentials.server_addrs.is_empty()
+        {
+            let expires = credentials.expires_at - Utc::now();
+            let index = stream_id.rem_euclid(credentials.server_addrs.len() as i64) as usize;
+            eprintln!(
+                "[STREAM {stream_id}] [VK Auth] Креды из кэша {id}: TURN {} (всего {}), живут ещё {}",
+                credentials.server_addrs[index],
+                credentials.server_addrs.len(),
+                expires.num_seconds()
+            );
+            return Ok((
+                credentials.username.clone(),
+                credentials.password.clone(),
+                credentials.server_addrs.clone(),
+            ));
+        }
+    }
+
+    let _refresh = cache.refresh.lock().await;
+    if let Some(credentials) = cache.credentials.lock().unwrap().as_ref() {
+        if credentials.link == link
+            && Utc::now() < credentials.expires_at
+            && !credentials.server_addrs.is_empty()
+        {
+            return Ok((
+                credentials.username.clone(),
+                credentials.password.clone(),
+                credentials.server_addrs.clone(),
+            ));
+        }
+    }
+
+    let mut fresh = fetch(link.to_owned(), stream_id).await?;
+    if Utc::now() >= fresh.expires_at
+        || fresh.server_addrs.is_empty()
+        || fresh.username.is_empty()
+        || fresh.password.is_empty()
+    {
+        return Err("TURN source returned expired or incomplete credentials".to_owned());
+    }
+    fresh.link = link.to_owned();
+    let result = (
+        fresh.username.clone(),
+        fresh.password.clone(),
+        fresh.server_addrs.clone(),
+    );
+    *cache.credentials.lock().unwrap() = Some(fresh);
+    Ok(result)
+}
+
+pub fn is_auth_error(error: &str) -> bool {
+    error.contains("401")
+        || error.contains("Unauthorized")
+        || error.contains("authentication")
+        || error.contains("invalid credential")
+        || error.contains("stale nonce")
+}
+
+pub fn handle_auth_error(stream_id: i64) -> bool {
+    let cache = get_stream_cache(stream_id);
+    let now = Instant::now();
+    {
+        let mut last = cache.last_error_time.lock().unwrap();
+        if last.is_none_or(|value| now.duration_since(value) > ERROR_WINDOW) {
+            cache.error_count.store(0, Ordering::SeqCst);
+        }
+        *last = Some(now);
+    }
+    let count = cache.error_count.fetch_add(1, Ordering::SeqCst) + 1;
+    eprintln!(
+        "[STREAM {stream_id}] [VK Auth] Ошибка авторизации TURN (кэш {}, {count}/{MAX_CACHE_ERRORS})",
+        cache_id(stream_id)
+    );
+    if count >= MAX_CACHE_ERRORS {
+        eprintln!(
+            "[VK Auth] Ошибок авторизации подряд: {count}, сбрасываю кэш {}",
+            cache_id(stream_id)
+        );
+        invalidate(stream_id);
+        return true;
+    }
+    false
+}
