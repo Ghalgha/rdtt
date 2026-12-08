@@ -393,6 +393,7 @@ struct TurnRelayInner {
     bindings: Mutex<BindingManager>,
     read_state: Mutex<ReadState>,
     read_ready: Condvar,
+    timer_stop: Arc<(Mutex<bool>, Condvar)>,
     closed: AtomicBool,
 }
 
@@ -405,6 +406,7 @@ impl TurnRelayInner {
             permissions: Mutex::new(HashMap::new()), bindings: Mutex::new(BindingManager::new()),
             read_state: Mutex::new(ReadState { queue: VecDeque::with_capacity(1024), deadline: None }),
             read_ready: Condvar::new(),
+            timer_stop: Arc::new((Mutex::new(false), Condvar::new())),
             closed: AtomicBool::new(false),
         }
     }
@@ -579,11 +581,24 @@ impl TurnRelayInner {
         result
     }
 
+    fn wait_for_timer(stop: &Arc<(Mutex<bool>, Condvar)>, interval: Duration) -> bool {
+        let (stopped, changed) = &**stop;
+        let stopped = stopped.lock().unwrap_or_else(|e| e.into_inner());
+        if *stopped {
+            return false;
+        }
+        let (stopped, result) = changed
+            .wait_timeout_while(stopped, interval, |stopped| !*stopped)
+            .unwrap_or_else(|e| e.into_inner());
+        !*stopped && result.timed_out()
+    }
+
     fn start_refresh_timers(self: &Arc<Self>) {
         let allocation_interval = *self.lifetime.lock().unwrap_or_else(|e| e.into_inner()) / 2;
         let weak = Arc::downgrade(self);
+        let stop = Arc::clone(&self.timer_stop);
         thread::spawn(move || loop {
-            thread::sleep(allocation_interval);
+            if !Self::wait_for_timer(&stop, allocation_interval) { break; }
             let Some(inner) = weak.upgrade() else { break; };
             if inner.closed.load(Ordering::Acquire) { break; }
             let lifetime = *inner.lifetime.lock().unwrap_or_else(|e| e.into_inner());
@@ -591,16 +606,18 @@ impl TurnRelayInner {
         });
 
         let weak = Arc::downgrade(self);
+        let stop = Arc::clone(&self.timer_stop);
         thread::spawn(move || loop {
-            thread::sleep(DEFAULT_PERMISSION_REFRESH);
+            if !Self::wait_for_timer(&stop, DEFAULT_PERMISSION_REFRESH) { break; }
             let Some(inner) = weak.upgrade() else { break; };
             if inner.closed.load(Ordering::Acquire) { break; }
             let _ = inner.refresh_permissions();
         });
 
         let weak = Arc::downgrade(self);
+        let stop = Arc::clone(&self.timer_stop);
         thread::spawn(move || loop {
-            thread::sleep(DEFAULT_BINDING_CHECK);
+            if !Self::wait_for_timer(&stop, DEFAULT_BINDING_CHECK) { break; }
             let Some(inner) = weak.upgrade() else { break; };
             if inner.closed.load(Ordering::Acquire) { break; }
             let bindings: Vec<_> = inner.bindings.lock().unwrap_or_else(|e| e.into_inner()).by_peer.values().cloned().collect();
@@ -614,6 +631,11 @@ impl TurnRelayInner {
             *client.relay.write().unwrap_or_else(|e| e.into_inner()) = None;
         }
         self.read_ready.notify_all();
+        {
+            let (stopped, changed) = &*self.timer_stop;
+            *stopped.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            changed.notify_all();
+        }
         self.refresh_with_retries(Duration::ZERO, true)
     }
 
