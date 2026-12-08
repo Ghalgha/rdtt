@@ -245,6 +245,7 @@ impl CredentialConnection for WrappedPacketConnection {
 pub struct WrappedUdpListener {
     accept_rx: Mutex<mpsc::Receiver<(Arc<WrappedPacketConnection>, SocketAddr)>>,
     accepting: Arc<AtomicBool>,
+    accept_error: Arc<Mutex<Option<(io::ErrorKind, String)>>>,
     thread: Option<JoinHandle<()>>,
     socket: Option<Arc<UdpSocket>>,
     peers: Arc<Mutex<HashMap<SocketAddr, Arc<WrappedPacketConnection>>>>,
@@ -274,6 +275,8 @@ impl WrappedUdpListener {
         let thread_peers = Arc::clone(&peers);
         let accepting = Arc::new(AtomicBool::new(true));
         let thread_accepting = Arc::clone(&accepting);
+        let accept_error = Arc::new(Mutex::new(None));
+        let thread_accept_error = Arc::clone(&accept_error);
         let thread_socket = Arc::clone(&socket);
         let name = name.into();
 
@@ -296,6 +299,8 @@ impl WrappedUdpListener {
                             || error.kind() == io::ErrorKind::Interrupted => continue,
                         Err(error) => {
                             eprintln!("[WRAP] UDP receive error on {name}: {error}");
+                            *thread_accept_error.lock().unwrap() =
+                                Some((error.kind(), error.to_string()));
                             break;
                         }
                     };
@@ -364,6 +369,7 @@ impl WrappedUdpListener {
         Ok(Self {
             accept_rx: Mutex::new(accept_rx),
             accepting,
+            accept_error,
             thread: Some(thread),
             socket: Some(socket),
             peers,
@@ -379,7 +385,12 @@ impl WrappedUdpListener {
             match self.accept_rx.lock().unwrap().recv_timeout(Duration::from_millis(100)) {
                 Ok(connection) => return Ok(connection),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(_) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "wrapped UDP listener closed")),
+                Err(_) => {
+                    if let Some((kind, message)) = self.accept_error.lock().unwrap().as_ref() {
+                        return Err(io::Error::new(*kind, message.clone()));
+                    }
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "wrapped UDP listener closed"));
+                }
             }
         }
     }
