@@ -103,7 +103,7 @@ mod tests {
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, Semaphore};
+use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -203,6 +203,7 @@ where
     let refresh_lock = Arc::new(AsyncMutex::new(()));
     let last_refresh = Arc::new(AtomicI64::new(0));
     let mut workers = JoinSet::new();
+    let group_get_config = args.get_config;
 
     for (index, worker_id) in args.worker_ids.iter().copied().enumerate() {
         let delay = Duration::from_millis(index as u64 * 75);
@@ -229,7 +230,7 @@ where
                 _ = tokio::time::sleep(delay) => {}
             }
 
-            let mut should_get_config = args.get_config;
+            let mut should_get_config = group_get_config;
             let mut attempt = 0u32;
             let mut quota_streak = 0u32;
 
@@ -395,11 +396,12 @@ async fn refresh_group_credentials<F, Fut>(
     if crate::vk_account::get_vk_auth_mode() == "account" {
         crate::vk_account::invalidate_injected_turn_creds(link);
     }
+    let fetch_link = link.to_owned();
     if credentials::get_or_refresh_credentials(
         cancellation,
         stream_id,
         link,
-        fetch_credentials(link.to_owned(), stream_id),
+        move |_, _| fetch_credentials(fetch_link, stream_id),
     )
     .await
     .is_ok()
