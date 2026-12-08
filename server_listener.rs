@@ -105,9 +105,14 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
             }
         };
 
-        // The original Go wrapper reads the wire datagram into a temporary
-        // buffer of len(p)+128 before attempting to unwrap it.
-        let packet = packet[..packet.len().min(buffer.len().saturating_add(128))].to_vec();
+        // Pion's packetio.Buffer.Read discards a datagram and returns
+        // io.ErrShortBuffer when the destination is smaller than the packet.
+        if packet.len() > buffer.len().saturating_add(128) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "packet read buffer too small",
+            ));
+        }
 
         let mut session = self.session.lock().unwrap();
         if !session.is_selected() {
