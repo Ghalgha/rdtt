@@ -355,7 +355,7 @@ mod dual_stream_tests {
     #[test]
     fn server_mirrors_dual_stream_client_and_splits_large_downloads() {
         let key = derive_wrap_key("dual-stream-server-test").unwrap();
-        let mut client_config = new_obfs_config("audio").unwrap();
+        let client_config = new_obfs_config("audio").unwrap();
         let mut client_state = new_obfs_state().unwrap();
         client_state.offer_extension();
         let first = wrap_packet(&key, b"hello", &client_config, &mut client_state).unwrap();
@@ -399,7 +399,6 @@ mod dual_stream_tests {
         );
         assert_eq!(large[1] & 0x7f, 96);
         session.close();
-        client_config.ssrc = client_config.ssrc.wrapping_add(1);
     }
 
     #[test]
