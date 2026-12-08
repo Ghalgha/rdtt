@@ -294,6 +294,9 @@ impl AsyncWrite for TimedTcpStream {
             return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "HTTP write timeout")));
         }
         let result = Pin::new(&mut self.stream).poll_write(cx, buffer);
+        if matches!(result, Poll::Ready(Ok(n)) if n > 0) {
+            self.reset_read_deadline();
+        }
         result
     }
 
@@ -301,7 +304,11 @@ impl AsyncWrite for TimedTcpStream {
         if self.write_deadline.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "HTTP write timeout")));
         }
-        Pin::new(&mut self.stream).poll_flush(cx)
+        let result = Pin::new(&mut self.stream).poll_flush(cx);
+        if result.is_ready() {
+            self.reset_read_deadline();
+        }
+        result
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
