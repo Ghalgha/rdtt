@@ -359,6 +359,9 @@ impl WrappedUdpListener {
                         continue;
                     }
                     let mut peer_map = thread_peers.lock().unwrap();
+                    if !thread_accepting.load(Ordering::Acquire) {
+                        continue;
+                    }
                     peer_map.insert(remote, Arc::clone(&connection));
                     if accept_tx.try_send((Arc::clone(&connection), remote)).is_err() {
                         peer_map.remove(&remote);
@@ -401,6 +404,9 @@ impl WrappedUdpListener {
 
     pub fn shutdown(&self) {
         self.accepting.store(false, Ordering::Release);
+        // Synchronize with peer creation so no unaccepted connection can be
+        // queued after the accept channel has been drained.
+        drop(self.peers.lock().unwrap());
         if let Ok(receiver) = self.accept_rx.lock() {
             while let Ok((connection, _)) = receiver.try_recv() {
                 <WrappedPacketConnection as crate::server_connections::PacketConnection>::close(&connection);
