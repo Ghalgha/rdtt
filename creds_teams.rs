@@ -159,11 +159,24 @@ async fn teams_post(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_owned();
-    let raw = response
-        .bytes()
-        .await
-        .map_err(|error| teams_error(error))?;
-    let raw = &raw[..raw.len().min(1 << 20)];
+    let mut response = response;
+    let mut raw = Vec::with_capacity(1 << 20);
+    while raw.len() < 1 << 20 {
+        let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| teams_error(error))?
+        else {
+            break;
+        };
+        let remaining = (1 << 20) - raw.len();
+        let take = chunk.len().min(remaining);
+        raw.extend_from_slice(&chunk[..take]);
+        if take < chunk.len() {
+            break;
+        }
+    }
+    let raw = raw.as_slice();
     let value: Value = serde_json::from_slice(raw)
         .map_err(|_| format!("HTTP {status}, ответ не JSON"))?;
     if !value.is_object() {
