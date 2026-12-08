@@ -236,8 +236,13 @@ impl WrappedUdpListener {
     }
 
     pub fn accept(&self) -> io::Result<(Arc<WrappedPacketConnection>, SocketAddr)> {
-        self.accept_rx.lock().unwrap().recv()
-            .map_err(|_| io::Error::new(io::ErrorKind::UnexpectedEof, "wrapped UDP listener closed"))
+        loop {
+            match self.accept_rx.lock().unwrap().recv_timeout(Duration::from_millis(100)) {
+                Ok(connection) => return Ok(connection),
+                Err(mpsc::RecvTimeoutError::Timeout) if !self.stop.load(Ordering::Acquire) => continue,
+                Err(_) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "wrapped UDP listener closed")),
+            }
+        }
     }
 
     pub fn accept_direct_connection(
@@ -255,13 +260,51 @@ impl WrappedUdpListener {
         self.socket.local_addr()
     }
 
-    pub fn close(&mut self) {
+    pub fn shutdown(&self) {
         self.stop.store(true, Ordering::Release);
         let _ = self.socket.set_read_timeout(Some(Duration::from_millis(10)));
+    }
+
+    pub fn close(&mut self) {
+        self.shutdown();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
     }
+}
+
+pub fn serve_direct(
+    listener: Arc<WrappedUdpListener>,
+    running: Arc<crate::wireguard::RunningWireGuard>,
+    dns: String,
+    wg_endpoint: SocketAddr,
+) -> io::Result<()> {
+    while !listener.stop.load(Ordering::Acquire) {
+        let (connection, remote) = match listener.accept_direct_connection() {
+            Ok(value) => value,
+            Err(error) if listener.stop.load(Ordering::Acquire) => return Ok(()),
+            Err(error) => {
+                eprintln!("[DIRECT] accept {error}");
+                continue;
+            }
+        };
+        let running = Arc::clone(&running);
+        let dns = dns.clone();
+        thread::Builder::new()
+            .name(format!("direct-client-{remote}"))
+            .spawn(move || {
+                if let Err(error) = crate::server_connections::handle_direct_connection(
+                    Arc::clone(&connection),
+                    &running,
+                    &dns,
+                    wg_endpoint,
+                ) {
+                    eprintln!("[DIRECT] {remote}: {error}");
+                }
+                connection.close_connection();
+            })?;
+    }
+    Ok(())
 }
 
 impl Drop for WrappedUdpListener {
