@@ -517,7 +517,7 @@ fn run(
         for connection in connections.iter_mut() {
             let socket = sockets.get_mut::<tcp::Socket>(connection.handle);
 
-            if connection.ack.as_ref().is_some_and(oneshot::Sender::is_closed) {
+            if connection.ack.as_ref().is_some_and(|ack| ack.is_closed()) {
                 socket.abort();
                 remove.push(connection.handle);
                 continue;
