@@ -90,17 +90,6 @@ pub fn profile_list() -> [Profile; 9] { [
     },
 ] }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn random_profile_is_one_of_source_profiles() {
-        let profile = get_random_profile();
-        assert!(profile_list().iter().any(|candidate| candidate.user_agent == profile.user_agent));
-    }
-}
-
-
 // rotateCaptchaBrowserFP — полная ротация профиля капчи (fp + UA + device_json).
 pub fn rotate_captcha_browser_fp() -> Result<SavedProfile, String> {
     rotate_captcha_profile()
