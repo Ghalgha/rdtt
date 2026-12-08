@@ -224,7 +224,7 @@ mod source_link_compatibility_tests {
         assert!(!escaped_text.contains("<&>"));
         let separators = build_qwdtt_conf("\u{2028}\u{2029}", "203.0.113.5", "h", "p", &TestDiagnostics);
         let separators_text = String::from_utf8(separators).unwrap();
-        assert!(separators_text.contains(r"\\u2028\\u2029"));
+        assert!(separators_text.contains(r"\u2028\u2029"));
         assert_eq!(value["name"], "My \"srv\"");
     }
 }
