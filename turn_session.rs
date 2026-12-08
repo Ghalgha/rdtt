@@ -173,6 +173,7 @@ impl TurnSession {
         if let Some(gate) = allocate_gate {
             tokio::select! {
                 _ = cancellation.cancelled() => {
+                    client.close();
                     return Err(TurnSessionError::Credentials(
                         "credential request cancelled".to_owned(),
                     ));
