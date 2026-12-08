@@ -439,7 +439,7 @@ pub fn configure_wreq_builder(
     for host in hosts {
         if let Ok(addresses) = resolve_host_port(host, 0) {
             if !addresses.is_empty() {
-                builder = builder.resolve_to_addrs(*host, addresses);
+                builder = builder.resolve_to_addrs((*host).to_owned(), addresses);
             }
         }
     }
