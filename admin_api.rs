@@ -242,12 +242,6 @@ async fn handle_passwords(request: Request<Body>) -> Response<Body> {
     if !admin_authorized(&headers, &remote) {
         return admin_error(StatusCode::UNAUTHORIZED, "GET, POST", "unauthorized");
     }
-    if method == Method::OPTIONS {
-        return json_response(StatusCode::OK, "GET, POST", json!({}));
-    }
-    if !admin_authorized(&headers, &remote) {
-        return admin_error(StatusCode::UNAUTHORIZED, "GET, POST", "unauthorized");
-    }
 
     match method {
         Method::GET => {
@@ -333,15 +327,6 @@ async fn handle_password_action(request: Request<Body>, action: &'static str) ->
         return admin_error(StatusCode::METHOD_NOT_ALLOWED, "POST", "method not allowed");
     }
     let form = parse_form(body, query, content_type).await.unwrap_or_default();
-    if method == Method::OPTIONS {
-        return json_response(StatusCode::OK, "POST", json!({}));
-    }
-    if !admin_authorized(&headers, &remote) {
-        return admin_error(StatusCode::UNAUTHORIZED, "POST", "unauthorized");
-    }
-    if method != Method::POST {
-        return admin_error(StatusCode::METHOD_NOT_ALLOWED, "POST", "method not allowed");
-    }
     let password = form.get("password").cloned().unwrap_or_default();
     if password.is_empty() {
         return admin_error(StatusCode::BAD_REQUEST, "POST", "password is required");
@@ -409,15 +394,6 @@ async fn handle_update_password(request: Request<Body>) -> Response<Body> {
         Ok(form) => form,
         Err(()) => return admin_error(StatusCode::BAD_REQUEST, "POST", "invalid form data"),
     };
-    if method == Method::OPTIONS {
-        return json_response(StatusCode::OK, "POST", json!({}));
-    }
-    if !admin_authorized(&headers, &remote) {
-        return admin_error(StatusCode::UNAUTHORIZED, "POST", "unauthorized");
-    }
-    if method != Method::POST {
-        return admin_error(StatusCode::METHOD_NOT_ALLOWED, "POST", "method not allowed");
-    }
     let password = form.get("password").cloned().unwrap_or_default();
     if password.is_empty() {
         return admin_error(StatusCode::BAD_REQUEST, "POST", "password is required");
