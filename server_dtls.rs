@@ -189,11 +189,11 @@ impl BidirectionalConnection for ServerDtlsConnection {
     fn close_connection(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
             let _ = self.commands.send(ServerDtlsCommand::Close);
-            self.packet_connection.close();
         }
         if let Some(thread) = self.thread.lock().unwrap_or_else(|error| error.into_inner()).take() {
             let _ = thread.join();
         }
+        self.packet_connection.close();
     }
 
     fn local_addr_string(&self) -> io::Result<String> {
