@@ -157,7 +157,7 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
         Ok((size, self.remote))
     }
 
-    fn write_to(&self, buffer: &[u8], address: SocketAddr) -> io::Result<usize> {
+    fn write_to(&self, buffer: &[u8], _address: SocketAddr) -> io::Result<usize> {
         if self.write_deadline.lock().unwrap().is_some_and(|deadline| Instant::now() >= deadline) {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "packet write deadline"));
         }
