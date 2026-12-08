@@ -279,6 +279,50 @@ impl WrappedUdpListener {
     }
 }
 
+pub struct DirectListenerHandle {
+    listener: Arc<WrappedUdpListener>,
+    thread: Option<JoinHandle<io::Result<()>>>,
+}
+
+impl DirectListenerHandle {
+    pub fn shutdown(&mut self) -> io::Result<()> {
+        self.listener.shutdown();
+        if let Some(thread) = self.thread.take() {
+            thread.join().map_err(|_| io::Error::other("direct listener thread panicked"))??;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for DirectListenerHandle {
+    fn drop(&mut self) {
+        self.listener.shutdown();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+pub fn start_direct_listener(
+    address: SocketAddr,
+    running: Arc<crate::wireguard::RunningWireGuard>,
+    dns: String,
+) -> io::Result<DirectListenerHandle> {
+    let listener = Arc::new(WrappedUdpListener::bind(
+        "direct",
+        address,
+        crate::server_runtime::server_wrap_keys(),
+    )?);
+    let local = listener.local_addr()?;
+    crate::server_netdiag::server_diag().set_port("direct", &local.to_string());
+    let thread_listener = Arc::clone(&listener);
+    let wg_endpoint = SocketAddr::from(([127, 0, 0, 1], crate::server_core::DEFAULT_INTERNAL_WG_PORT));
+    let thread = thread::Builder::new()
+        .name("direct-listener".into())
+        .spawn(move || serve_direct(thread_listener, running, dns, wg_endpoint))?;
+    Ok(DirectListenerHandle { listener, thread: Some(thread) })
+}
+
 pub fn serve_direct(
     listener: Arc<WrappedUdpListener>,
     running: Arc<crate::wireguard::RunningWireGuard>,
