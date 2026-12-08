@@ -192,7 +192,7 @@ pub fn unbind_devices_with_wg(
 ) -> Vec<(String, String)> {
     let removed = crate::profile_api::unbind_devices(db, password, target_device_id);
     for (_, public_key) in &removed {
-        let _ = crate::wireguard::remove_peer_by_public_key(running, public_key);
+        let _ = crate::wireguard::remove_peer_by_public_key_uapi(public_key);
     }
     removed
 }
@@ -223,7 +223,7 @@ pub fn cleanup_expired_passwords_with_wg(
 
         for device_id in device_ids {
             if let Some(device) = db.devices.remove(&device_id) {
-                let _ = crate::wireguard::remove_peer_by_public_key(running, &device.pub_key);
+                let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
             }
         }
 
