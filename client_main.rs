@@ -1571,3 +1571,63 @@ pub fn spawn_client_diag_watchdog(
         },
     )
 }
+
+
+#[cfg(test)]
+mod diagnostic_protocol_tests {
+    use super::*;
+
+    const DIAG_TOKEN: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+    const DIAG_KEY: &str = "0f2aecd3cd0a9fca825b30c36f38e91e2e81e5a8e4abafd8e758c76fb351702e";
+
+    #[test]
+    fn diagnostic_token_and_key_match_shared_vector() {
+        let secret = parse_diag_token(DIAG_TOKEN).unwrap().unwrap();
+        for (index, byte) in secret.iter().enumerate() {
+            assert_eq!(usize::from(*byte), index);
+        }
+        assert_eq!(hex::encode(derive_client_diag_key(&secret).unwrap()), DIAG_KEY);
+        assert!(parse_diag_token("bad!").is_err());
+        assert!(parse_diag_token("").unwrap().is_none());
+    }
+
+    #[test]
+    fn wrap_key_id_has_the_server_defined_length() {
+        assert_eq!(crate::wrap_key_store::wrap_key_id("secret").len(), 16);
+    }
+
+    #[test]
+    fn diagnostic_requests_match_small_and_large_wire_sizes() {
+        let nonce = "00000000000000000000000000000001";
+        let small = build_client_diag_request(nonce, "p", "d", 0, 0);
+        assert!(small.len() <= 200);
+
+        let large = build_client_diag_request(nonce, "p", "d", CLIENT_DIAG_LARGE_SIZE, 0);
+        assert_eq!(large.len(), CLIENT_DIAG_LARGE_SIZE);
+        let request: crate::server_netdiag::DiagRequest =
+            serde_json::from_slice(&large[crate::server_netdiag::DIAG_REQUEST_MAGIC.len()..])
+                .unwrap();
+        assert_eq!(request.nonce, nonce);
+    }
+
+    #[test]
+    fn diagnostic_port_parser_keeps_only_supported_valid_ports() {
+        let ports = parse_client_diag_ports(" dtls=56000, raw=56003,direct=x,junk=1,raw=70000");
+        assert_eq!(ports.len(), 2);
+        assert_eq!(ports.get("dtls"), Some(&56000));
+        assert_eq!(ports.get("raw"), Some(&56003));
+    }
+
+    #[test]
+    fn stun_response_transaction_id_requires_a_response() {
+        let mut packet = vec![0u8; 20];
+        packet[0..2].copy_from_slice(&0x0001u16.to_be_bytes());
+        packet[4..8].copy_from_slice(&crate::turn_stun::MAGIC_COOKIE.to_be_bytes());
+        let id: [u8; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        packet[8..20].copy_from_slice(&id);
+        assert!(client_stun_response_txid(&packet).is_none());
+
+        packet[0..2].copy_from_slice(&0x0101u16.to_be_bytes());
+        assert_eq!(client_stun_response_txid(&packet), Some(id));
+    }
+}
