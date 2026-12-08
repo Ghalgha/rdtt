@@ -1,5 +1,5 @@
 use rand::Rng;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const WORKERS_PER_GROUP: usize = 9;
 pub const ACCOUNT_DEFAULT_WORKERS_PER_HASH: usize = 8;
