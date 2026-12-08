@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicI32, AtomicI64};
 use std::time::Duration;
 use crate::server_db::{Database, ClientDevice, PasswordEntry, password_entry_has_device};
@@ -105,6 +105,23 @@ impl WireGuardTrafficTracker {
 fn base64_to_hex(value: &str) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.decode(value).map(hex::encode).unwrap_or_default()
+}
+
+static WG_TRAFFIC_TRACKER: OnceLock<Mutex<WireGuardTrafficTracker>> = OnceLock::new();
+
+pub fn update_traffic_from_wg(
+    running: &crate::wireguard::RunningWireGuard,
+) -> Result<(), String> {
+    let ipc = crate::wireguard::get_uapi()?;
+    let delta = {
+        let mut db = crate::server_runtime::runtime().db.lock().unwrap();
+        let tracker = WG_TRAFFIC_TRACKER.get_or_init(|| Mutex::new(WireGuardTrafficTracker::default()));
+        tracker.lock().unwrap().update_from_ipc(&ipc, &mut db)
+    };
+    crate::server_runtime::MAIN_PASS_UP.fetch_add(delta.main_password_up, std::sync::atomic::Ordering::Relaxed);
+    crate::server_runtime::MAIN_PASS_DOWN.fetch_add(delta.main_password_down, std::sync::atomic::Ordering::Relaxed);
+    let _ = running;
+    Ok(())
 }
 
 pub fn format_uptime(d: Duration) -> String {
