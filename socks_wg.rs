@@ -177,56 +177,52 @@ pub async fn run_socks5_server(
         .next()
         .ok_or_else(|| format!("WireGuard endpoint did not resolve: {}", cfg.endpoint))?;
 
-    let bind_ip = if endpoint.is_ipv4() {
-        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-    } else {
-        IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)
-    };
-    let transport = wgproxyrs::tunnel::UdpTransport::new(
-        SocketAddr::new(bind_ip, 0),
-        endpoint,
-    )
-    .map_err(|error| format!("WireGuard UDP bind: {error}"))?;
-
-    let tunnel = wgproxyrs::tunnel::WgTunnel::new(
-        private_key,
-        peer_public_key,
-        None,
-        if cfg.keepalive == 0 { None } else { Some(cfg.keepalive) },
-        Box::new(transport),
-    );
     let allowed_ips = cfg.allowed_ips
         .iter()
-        .map(|value| wgproxyrs::config::Cidr::parse(value).map_err(|error| error.to_string()))
+        .map(|value| value.parse::<ipnetwork::IpNetwork>()
+            .map_err(|error| format!("WireGuard AllowedIPs {value:?}: {error}")))
         .collect::<Result<Vec<_>, _>>()?;
-    let addresses = cfg.addresses
-        .iter()
-        .copied()
-        .map(|address| {
-            let prefix = if address.is_ipv4() { 32 } else { 128 };
-            wgproxyrs::config::Cidr::new(address, prefix)
-                .map_err(|error| error.to_string())
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut peer = gotatun::device::Peer::new(
+        gotatun::x25519::PublicKey::from(peer_public_key),
+    )
+    .with_endpoint(endpoint)
+    .with_allowed_ips(allowed_ips);
+    peer.keepalive = if cfg.keepalive == 0 { None } else { Some(cfg.keepalive) };
 
-    let (engine, engine_thread) = wgproxyrs::stack::spawn_engine(
-        vec![wgproxyrs::stack::PeerTunnel {
-            tunnel,
-            allowed_ips,
-            endpoint: cfg.endpoint.clone(),
-        }],
-        wgproxyrs::stack::EngineConfig {
-            addresses,
-            dns_servers: cfg.dns.clone(),
-            mtu: cfg.mtu,
-        },
+    let mtu = u16::try_from(cfg.mtu)
+        .map_err(|_| format!("WireGuard MTU {} is out of range", cfg.mtu))?;
+    let (wg_to_stack_tx, wg_to_stack_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(256);
+    let (stack_to_wg_tx, stack_to_wg_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(256);
+
+    let tun_tx = crate::socks_netstack::TunPacketSend { tx: wg_to_stack_tx };
+    let tun_rx = crate::socks_netstack::TunPacketRecv {
+        rx: tokio::sync::Mutex::new(stack_to_wg_rx),
+        mtu: gotatun::tun::MtuWatcher::new(mtu),
+    };
+
+    let wireguard = gotatun::device::build()
+        .with_default_udp()
+        .with_ip_pair(tun_tx, tun_rx)
+        .with_private_key(gotatun::x25519::StaticSecret::from(private_key))
+        .with_peer(peer)
+        .build()
+        .await
+        .map_err(|error| format!("WireGuard device startup: {error}"))?;
+
+    let (netstack, netstack_stop, netstack_thread) = crate::socks_netstack::spawn(
+        cfg.addresses.clone(),
+        cfg.dns.clone(),
+        usize::from(mtu),
+        wg_to_stack_rx,
+        stack_to_wg_tx,
     );
 
     let listener = match TcpListener::bind(listen_addr).await {
         Ok(listener) => listener,
         Err(error) => {
-            engine.stop();
-            let _ = engine_thread.join();
+            netstack_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let _ = netstack_thread.join();
+            wireguard.stop().await;
             return Err(format!("listen {listen_addr}: {error}"));
         }
     };
@@ -234,43 +230,36 @@ pub async fn run_socks5_server(
     eprintln!("[SOCKS] WireGuard userspace поднят: {endpoint}");
     eprintln!("[SOCKS] listening {listen_addr}");
 
-    loop {
+    let serve_result = loop {
         tokio::select! {
-            _ = cancellation.cancelled() => break,
+            _ = cancellation.cancelled() => break Ok(()),
             accepted = listener.accept() => {
                 match accepted {
                     Ok((stream, _)) => {
-                        let engine = engine.clone();
-                        let cancellation = cancellation.clone();
+                        let netstack = netstack.clone();
                         let username = username.to_owned();
                         let password = password.to_owned();
                         tokio::spawn(async move {
-                            // armon/go-socks5 does not cancel established ServeConn
-                            // sessions when the listener context is cancelled.
                             let _ = handle_socks5_connection(
                                 stream,
-                                engine,
+                                netstack,
                                 auth_enabled,
                                 &username,
                                 &password,
                             ).await;
                         });
                     }
-                    Err(error) => {
-                        engine.stop();
-                        let _ = engine_thread.join();
-                        return Err(format!("SOCKS5 accept: {error}"));
-                    }
+                    Err(error) => break Err(format!("SOCKS5 accept: {error}")),
                 }
             }
         }
-    }
+    };
 
-    engine.stop();
-    let _ = engine_thread.join();
-    Ok(())
+    netstack_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = netstack_thread.join();
+    wireguard.stop().await;
+    serve_result
 }
-
 async fn handle_socks5_connection(
     mut stream: TcpStream,
     engine: wgproxyrs::stack::EngineHandle,
