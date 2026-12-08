@@ -58,7 +58,7 @@ impl<P: PacketConnection> Read for DirectConnection<P> {
         loop {
             match self.packet_conn.read_from(buffer) {
                 Ok((count, _)) => return Ok(count),
-                Err(error) if error.kind() == io::ErrorKind::InvalidData => continue,
+                Err(error) if error.kind() == io::ErrorKind::InvalidData || error.kind() == io::ErrorKind::UnexpectedEof => continue,
                 Err(error) => return Err(error),
             }
         }
@@ -136,7 +136,7 @@ impl<P: PacketConnection> BidirectionalConnection for DirectConnection<P> {
         loop {
             match self.packet_conn.read_from(buffer) {
                 Ok((count, _)) => return Ok(count),
-                Err(error) if error.kind() == io::ErrorKind::InvalidData => continue,
+                Err(error) if error.kind() == io::ErrorKind::InvalidData || error.kind() == io::ErrorKind::UnexpectedEof => continue,
                 Err(error) => return Err(error),
             }
         }
