@@ -152,3 +152,16 @@ pub fn handle_get_config_with_wg(
 
     result
 }
+
+pub fn unbind_devices_with_wg(
+    running: &crate::wireguard::RunningWireGuard,
+    db: &mut Database,
+    password: &str,
+    target_device_id: &str,
+) -> Vec<(String, String)> {
+    let removed = crate::profile_api::unbind_devices(db, password, target_device_id);
+    for (_, public_key) in &removed {
+        let _ = crate::wireguard::remove_peer_by_public_key(running, public_key);
+    }
+    removed
+}
