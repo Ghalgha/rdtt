@@ -34,10 +34,8 @@ impl<P: PacketConnection> Read for DirectConnection<P> {
         loop {
             match self.packet_conn.read_from(buffer) {
                 Ok((count, _)) => return Ok(count),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock
-                    || error.kind() == io::ErrorKind::TimedOut
-                    || error.kind() == io::ErrorKind::Interrupted => return Err(error),
-                Err(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => continue,
+                Err(error) => return Err(error),
             }
         }
     }
@@ -91,6 +89,163 @@ pub enum ConnectionAction {
     AwaitPacket { device_id: String, password: String, timeout_secs: u64 },
     Tunnel { device_id: String, password: String, first_packet: Vec<u8> },
     Close,
+}
+
+pub trait BidirectionalConnection: Send + Sync {
+    fn read_packet_stream(&self, buffer: &mut [u8]) -> io::Result<usize>;
+    fn write_packet_stream(&self, buffer: &[u8]) -> io::Result<usize>;
+    fn set_read_deadline(&self, deadline: Option<std::time::Instant>) -> io::Result<()>;
+    fn set_write_deadline(&self, deadline: Option<std::time::Instant>) -> io::Result<()>;
+    fn close_connection(&self);
+}
+
+impl<P: PacketConnection> BidirectionalConnection for DirectConnection<P> {
+    fn read_packet_stream(&self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.packet_conn.read_from(buffer) {
+                Ok((count, _)) => return Ok(count),
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn write_packet_stream(&self, buffer: &[u8]) -> io::Result<usize> {
+        self.packet_conn.write_to(buffer, self.remote_addr)
+    }
+
+    fn set_read_deadline(&self, deadline: Option<std::time::Instant>) -> io::Result<()> {
+        self.packet_conn.set_read_deadline(deadline.map(|value| {
+            value.saturating_duration_since(std::time::Instant::now())
+        }))
+    }
+
+    fn set_write_deadline(&self, deadline: Option<std::time::Instant>) -> io::Result<()> {
+        self.packet_conn.set_write_deadline(deadline.map(|value| {
+            value.saturating_duration_since(std::time::Instant::now())
+        }))
+    }
+
+    fn close_connection(&self) {
+        self.packet_conn.close();
+    }
+}
+
+struct ActiveDeviceGuard {
+    device_id: String,
+}
+
+impl ActiveDeviceGuard {
+    fn new(device_id: &str) -> Self {
+        crate::server_runtime::track_active_device(device_id);
+        Self { device_id: device_id.to_owned() }
+    }
+}
+
+impl Drop for ActiveDeviceGuard {
+    fn drop(&mut self) {
+        crate::server_runtime::untrack_active_device(&self.device_id);
+    }
+}
+
+pub fn relay_wireguard(
+    connection: std::sync::Arc<dyn BidirectionalConnection>,
+    first_packet: &[u8],
+    device_id: &str,
+    wg_endpoint: SocketAddr,
+) -> io::Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use std::thread;
+
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0")?;
+    socket.connect(wg_endpoint)?;
+    socket.set_read_timeout(Some(Duration::from_secs(30 * 60)))?;
+    if let Err(error) = socket.send(first_packet) {
+        connection.close_connection();
+        return Err(error);
+    }
+    crate::server_runtime::TOTAL_BYTES_FROM_CLIENT.fetch_add(
+        first_packet.len() as i64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+
+    let _active_device = if device_id.is_empty() {
+        None
+    } else {
+        Some(ActiveDeviceGuard::new(device_id))
+    };
+
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+
+    let uplink_connection = std::sync::Arc::clone(&connection);
+    let uplink_socket = socket.try_clone()?;
+    let uplink_stop = std::sync::Arc::clone(&stop);
+    let uplink_done = done_tx.clone();
+    let uplink = thread::Builder::new().name("wg-client-uplink".into()).spawn(move || {
+        let mut buffer = vec![0u8; 65535];
+        loop {
+            if uplink_stop.load(Ordering::Acquire) {
+                break;
+            }
+            if uplink_connection.set_read_deadline(Some(std::time::Instant::now() + Duration::from_secs(30 * 60))).is_err() {
+                break;
+            }
+            let count = match uplink_connection.read_packet_stream(&mut buffer) {
+                Ok(count) => count,
+                Err(error) => {
+                    let _ = error;
+                    break;
+                }
+            };
+            if count > 0 && buffer[0] == 0xff {
+                if count >= 2 {
+                    let _ = uplink_connection.write_packet_stream(&[0xff]);
+                }
+                continue;
+            }
+            crate::server_runtime::TOTAL_BYTES_FROM_CLIENT.fetch_add(count as i64, Ordering::Relaxed);
+            if uplink_socket.send(&buffer[..count]).is_err() {
+                break;
+            }
+        }
+        let _ = uplink_done.send(());
+    })?;
+
+    let downlink_connection = std::sync::Arc::clone(&connection);
+    let downlink_socket = socket.try_clone()?;
+    let downlink_stop = std::sync::Arc::clone(&stop);
+    let downlink_done = done_tx;
+    let downlink = thread::Builder::new().name("wg-client-downlink".into()).spawn(move || {
+        let mut buffer = vec![0u8; 65535];
+        loop {
+            if downlink_stop.load(Ordering::Acquire) {
+                break;
+            }
+            match downlink_socket.recv(&mut buffer) {
+                Ok(count) => {
+                    crate::server_runtime::TOTAL_BYTES_TO_CLIENT.fetch_add(count as i64, Ordering::Relaxed);
+                    if downlink_connection.write_packet_stream(&buffer[..count]).is_err() {
+                        break;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock
+                    || error.kind() == io::ErrorKind::TimedOut
+                    || error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        let _ = downlink_done.send(());
+    })?;
+
+    let _ = done_rx.recv();
+    stop.store(true, Ordering::Release);
+    connection.close_connection();
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(100)));
+    let _ = uplink.join();
+    let _ = downlink.join();
+    Ok(())
 }
 
 pub fn parse_initial_request(packet: &[u8]) -> InitialRequest {
