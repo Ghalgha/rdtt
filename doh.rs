@@ -22,14 +22,38 @@ pub fn go_doh_endpoints_for_preset(preset: &str) -> Vec<String> {
     }
 }
 
+fn decode_doh_path(path: &str) -> Option<String> {
+    let bytes = path.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return None;
+            }
+            let high = (bytes[index + 1] as char).to_digit(16)?;
+            let low = (bytes[index + 2] as char).to_digit(16)?;
+            decoded.push(((high << 4) | low) as u8);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
 pub fn normalize_doh_endpoint(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty() || !raw.to_ascii_lowercase().starts_with("https://") { return None; }
     let mut url = Url::parse(raw).ok()?;
     if url.scheme() != "https" || url.host_str().is_none() { return None; }
-    let path = url.path();
+    let decoded_path = decode_doh_path(url.path());
+    let path = decoded_path.as_deref().unwrap_or_else(|| url.path()).trim();
     if path.is_empty() || path == "/" {
         url.set_path("/dns-query");
+    } else {
+        url.set_path(path);
     }
     url.set_query(None);
     url.set_fragment(None);
