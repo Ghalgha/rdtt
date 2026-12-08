@@ -328,6 +328,13 @@ async fn handle_socks5_connection(
         return Ok(());
     }
 
+    while !engine.is_up() {
+        tokio::select! {
+            _ = cancellation.cancelled() => return Ok(()),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
+        }
+    }
+
     let host = match request[3] {
         1 => {
             let mut address = [0u8; 4];
