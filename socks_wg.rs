@@ -245,14 +245,18 @@ pub async fn run_socks5_server(
                         let username = username.to_owned();
                         let password = password.to_owned();
                         tokio::spawn(async move {
-                            let _ = handle_socks5_connection(
-                                stream,
-                                engine,
-                                auth_enabled,
-                                &username,
-                                &password,
-                                cancellation,
-                            ).await;
+                            let session_cancel = cancellation.clone();
+                            tokio::select! {
+                                _ = session_cancel.cancelled() => {}
+                                _ = handle_socks5_connection(
+                                    stream,
+                                    engine,
+                                    auth_enabled,
+                                    &username,
+                                    &password,
+                                    cancellation,
+                                ) => {}
+                            }
                         });
                     }
                     Err(error) => {
@@ -388,7 +392,7 @@ async fn handle_socks5_connection(
     stream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
     let (mut client_read, mut client_write) = stream.into_split();
 
-    let upload = tokio::spawn(async move {
+    let mut upload = tokio::spawn(async move {
         let mut buffer = vec![0u8; 16384];
         loop {
             let count = match client_read.read(&mut buffer).await {
@@ -400,7 +404,7 @@ async fn handle_socks5_connection(
             }
         }
     });
-    let download = tokio::spawn(async move {
+    let mut download = tokio::spawn(async move {
         while let Some(buffer) = from_tunnel.recv().await {
             if client_write.write_all(&buffer).await.is_err() {
                 break;
@@ -411,8 +415,10 @@ async fn handle_socks5_connection(
 
     tokio::select! {
         _ = cancellation.cancelled() => {}
-        _ = upload => {}
-        _ = download => {}
+        _ = &mut upload => {}
+        _ = &mut download => {}
     }
+    upload.abort();
+    download.abort();
     Ok(())
 }
