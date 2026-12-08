@@ -147,7 +147,7 @@ pub fn handle_get_config_with_wg(
     };
 
     if let GetConfigResult::Config { device, .. } = &result {
-        let _ = crate::wireguard::upsert_peer(running, device).await;
+        let _ = crate::wireguard::upsert_peer(running, device);
     }
 
     result
