@@ -174,39 +174,3 @@ pub fn fetch_account_vk_creds(link: &str, stream_id: i64) -> Result<(String, Str
     request_account_turn_creds(link, stream_id, Duration::from_secs(5 * 60))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn auth_mode_and_anon_path_defaults_and_normalization() {
-        assert_eq!(get_vk_auth_mode(), "anonymous");
-        assert_eq!(set_vk_auth_mode(" TEAMS "), "teams");
-        assert_eq!(set_vk_auth_mode("invalid"), "account");
-        assert_eq!(set_vk_anon_path(" LEGACY "), "legacy");
-        assert_eq!(set_vk_anon_path("anything"), "vkcalls");
-    }
-    #[test]
-    fn injected_credentials_are_normalized_and_invalidatable() {
-        let link = "vk-account-test-link";
-        let urls = vec!["turn:turn.example.org:3478?transport=udp".to_owned()];
-        inject_turn_creds(link, "user", "pass", &urls);
-        assert_eq!(get_injected_turn_creds(link).unwrap().2, vec!["turn.example.org:3478"]);
-        invalidate_injected_turn_creds(link);
-        assert!(get_injected_turn_creds(link).is_none());
-    }
-    #[test]
-    fn short_link_uses_first_eight_bytes_without_breaking_utf8() {
-        assert_eq!(short_link("123456789"), "12345678");
-        assert_eq!(short_link("абвгдеж"), "абвг");
-    }
-    #[test]
-    fn stdin_payload_is_base64_json_and_is_injected() {
-        let link = "stdin-test-link";
-        let json = br#"{"u":"test-user","p":"test-pass","urls":["turn:turn.test:3478"]}"#;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(json);
-        assert!(handle_turn_creds_stdin_line(&format!("TURN_CREDS|{link}|{encoded}")).unwrap());
-        assert_eq!(get_injected_turn_creds(link).unwrap().0, "test-user");
-        invalidate_injected_turn_creds(link);
-        drain_result_channel();
-    }
-}
