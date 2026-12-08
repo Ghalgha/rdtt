@@ -1,0 +1,479 @@
+use std::collections::HashMap;
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use axum::Router;
+use tokio_util::sync::CancellationToken;
+
+struct ServerFlags {
+    listen: String,
+    listen_direct: String,
+    listen_raw: String,
+    admin_listen: String,
+    admin_token_file: String,
+    admin_cert: String,
+    admin_key: String,
+    wg_port: u16,
+    config_dir: String,
+    password: String,
+    password_file: String,
+    admin: String,
+    bot_token: String,
+    bot_token_file: String,
+    dns: String,
+}
+
+impl Default for ServerFlags {
+    fn default() -> Self {
+        Self {
+            listen: "0.0.0.0:56000".into(),
+            listen_direct: String::new(),
+            listen_raw: String::new(),
+            admin_listen: String::new(),
+            admin_token_file: String::new(),
+            admin_cert: String::new(),
+            admin_key: String::new(),
+            wg_port: rdtt::server_core::DEFAULT_INTERNAL_WG_PORT,
+            config_dir: "/etc/wdtt".into(),
+            password: String::new(),
+            password_file: String::new(),
+            admin: String::new(),
+            bot_token: String::new(),
+            bot_token_file: String::new(),
+            dns: rdtt::server_core::DEFAULT_DNS.into(),
+        }
+    }
+}
+
+impl ServerFlags {
+    fn parse() -> Result<Self, String> {
+        let mut flags = Self::default();
+        let mut values = HashMap::new();
+        let mut args = std::env::args().skip(1);
+        while let Some(argument) = args.next() {
+            let argument = argument.trim_start_matches('-');
+            let (name, value) = if let Some((name, value)) = argument.split_once('=') {
+                (name.to_owned(), value.to_owned())
+            } else {
+                let value = args.next().ok_or_else(|| format!("flag needs an argument: -{argument}"))?;
+                (argument.to_owned(), value)
+            };
+            values.insert(name, value);
+        }
+
+        for (name, value) in values {
+            match name.as_str() {
+                "listen" => flags.listen = value,
+                "listen-direct" => flags.listen_direct = value,
+                "listen-raw" => flags.listen_raw = value,
+                "admin-listen" => flags.admin_listen = value,
+                "admin-token-file" => flags.admin_token_file = value,
+                "admin-cert" => flags.admin_cert = value,
+                "admin-key" => flags.admin_key = value,
+                "wg-port" => {
+                    flags.wg_port = value.parse::<u16>()
+                        .map_err(|error| format!("invalid -wg-port: {error}"))?;
+                }
+                "config-dir" => flags.config_dir = value,
+                "password" => flags.password = value,
+                "password-file" => flags.password_file = value,
+                "admin" => flags.admin = value,
+                "bot-token" => flags.bot_token = value,
+                "bot-token-file" => flags.bot_token_file = value,
+                "dns" => flags.dns = value,
+                _ => return Err(format!("flag provided but not defined: -{name}")),
+            }
+        }
+        Ok(flags)
+    }
+}
+
+fn resolve_socket_addr(value: &str) -> Result<SocketAddr, String> {
+    value.to_socket_addrs()
+        .map_err(|error| format!("{value}: {error}"))?
+        .next()
+        .ok_or_else(|| format!("{value}: address resolved to no endpoints"))
+}
+
+type ConnectionThreads = Arc<Mutex<Vec<JoinHandle<()>>>>;
+
+fn retain_connection_thread(threads: &ConnectionThreads, handle: JoinHandle<()>) {
+    let mut threads = threads.lock().unwrap();
+    let mut index = 0;
+    while index < threads.len() {
+        if threads[index].is_finished() {
+            let finished = threads.swap_remove(index);
+            let _ = finished.join();
+        } else {
+            index += 1;
+        }
+    }
+    threads.push(handle);
+}
+
+fn spawn_dtls_accept_loop(
+    listener: Arc<rdtt::server_listener::WrappedUdpListener>,
+    running: Arc<rdtt::wireguard::RunningWireGuard>,
+    config: Arc<rtci_dtls::config::HandshakeConfig>,
+    dns: String,
+    wg_endpoint: SocketAddr,
+    cancelled: Arc<AtomicBool>,
+    threads: ConnectionThreads,
+) -> JoinHandle<()> {
+    thread::Builder::new().name("server-dtls-accept".into()).spawn(move || {
+        while !cancelled.load(Ordering::Acquire) {
+            let (packet_connection, _) = match listener.accept() {
+                Ok(value) => value,
+                Err(error) => {
+                    if cancelled.load(Ordering::Acquire) { break; }
+                    eprintln!("[DTLS] accept: {error}");
+                    continue;
+                }
+            };
+            let running = Arc::clone(&running);
+            let config = Arc::clone(&config);
+            let dns = dns.clone();
+            let threads_for_connection = Arc::clone(&threads);
+            let handle = thread::spawn(move || {
+                match rdtt::server_dtls::ServerDtlsConnection::accept(packet_connection, config) {
+                    Ok(connection) => {
+                        let connection: Arc<dyn rdtt::server_connections::BidirectionalConnection> = connection;
+                        if let Err(error) = rdtt::server_connections::handle_direct_connection(
+                            connection, &running, &dns, wg_endpoint,
+                        ) {
+                            eprintln!("[DTLS] connection: {error}");
+                        }
+                    }
+                    Err(error) => eprintln!("[DTLS] handshake: {error}"),
+                }
+            });
+            retain_connection_thread(&threads_for_connection, handle);
+        }
+    }).expect("DTLS accept thread")
+}
+
+fn spawn_direct_accept_loop(
+    listener: Arc<rdtt::server_listener::WrappedUdpListener>,
+    running: Arc<rdtt::wireguard::RunningWireGuard>,
+    dns: String,
+    wg_endpoint: SocketAddr,
+    cancelled: Arc<AtomicBool>,
+    threads: ConnectionThreads,
+) -> JoinHandle<()> {
+    thread::Builder::new().name("server-direct-accept".into()).spawn(move || {
+        while !cancelled.load(Ordering::Acquire) {
+            let (packet_connection, remote) = match listener.accept() {
+                Ok(value) => value,
+                Err(error) => {
+                    if cancelled.load(Ordering::Acquire) { break; }
+                    eprintln!("[DIRECT] accept: {error}");
+                    continue;
+                }
+            };
+            let running = Arc::clone(&running);
+            let dns = dns.clone();
+            let handle = thread::spawn(move || {
+                let direct = Arc::new(rdtt::server_connections::DirectConnection::new(
+                    packet_connection, remote,
+                ));
+                let connection: Arc<dyn rdtt::server_connections::BidirectionalConnection> = direct;
+                if let Err(error) = rdtt::server_connections::handle_direct_connection(
+                    connection, &running, &dns, wg_endpoint,
+                ) {
+                    eprintln!("[DIRECT] connection: {error}");
+                }
+            });
+            retain_connection_thread(&threads, handle);
+        }
+    }).expect("direct accept thread")
+}
+
+fn spawn_raw_accept_loop(
+    listener: Arc<rdtt::server_listener::WrappedUdpListener>,
+    router: Arc<rdtt::raw_downlink::RawRouter>,
+    dns: String,
+    cancelled: Arc<AtomicBool>,
+    threads: ConnectionThreads,
+) -> JoinHandle<()> {
+    thread::Builder::new().name("server-raw-accept".into()).spawn(move || {
+        while !cancelled.load(Ordering::Acquire) {
+            let (packet_connection, remote) = match listener.accept() {
+                Ok(value) => value,
+                Err(error) => {
+                    if cancelled.load(Ordering::Acquire) { break; }
+                    eprintln!("[RAW] accept: {error}");
+                    continue;
+                }
+            };
+            let router = Arc::clone(&router);
+            let dns = dns.clone();
+            let cancelled_for_connection = Arc::clone(&cancelled);
+            let handle = thread::spawn(move || {
+                let direct = Arc::new(rdtt::server_connections::DirectConnection::new(
+                    packet_connection, remote,
+                ));
+                let connection: Arc<dyn rdtt::server_connections::BidirectionalConnection> = direct;
+                rdtt::raw_connection::handle_conn_raw(
+                    connection, router, &dns, &cancelled_for_connection,
+                );
+            });
+            retain_connection_thread(&threads, handle);
+        }
+    }).expect("raw accept thread")
+}
+
+fn join_connections(threads: &ConnectionThreads) {
+    for thread in threads.lock().unwrap().drain(..) {
+        let _ = thread.join();
+    }
+}
+
+async fn serve_profile_api(
+    address: SocketAddr,
+    cancellation: CancellationToken,
+) -> Result<(), String> {
+    let listener = tokio::net::TcpListener::bind(address).await
+        .map_err(|error| format!("HTTP API listen {address}: {error}"))?;
+    let app: Router = rdtt::profile_http::register_profile_api_routes();
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(cancellation.cancelled_owned())
+    .await
+    .map_err(|error| error.to_string())
+}
+
+async fn serve_admin_api(
+    address: SocketAddr,
+    certificate: &str,
+    key: &str,
+    cancellation: CancellationToken,
+) -> Result<(), String> {
+    let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(certificate, key)
+        .await
+        .map_err(|error| format!("admin TLS certificate: {error}"))?;
+    let app: Router = rdtt::admin_api::register_admin_api_routes();
+    tokio::select! {
+        _ = cancellation.cancelled() => Ok(()),
+        result = axum_server::bind_rustls(address, config)
+            .serve(app.into_make_service_with_connect_info::<SocketAddr>()) => {
+                result.map_err(|error| error.to_string())
+            }
+    }
+}
+
+pub async fn run() -> Result<(), String> {
+    let flags = ServerFlags::parse()?;
+    let main_password = rdtt::utilities::load_optional_secret(
+        &flags.password, &flags.password_file,
+    ).map_err(|error| format!("[CONFIG] Пароль владельца: {error}"))?;
+    let bot_token = rdtt::utilities::load_optional_secret(
+        &flags.bot_token, &flags.bot_token_file,
+    ).map_err(|error| format!("[CONFIG] Telegram Bot Token: {error}"))?;
+
+    eprintln!("══════════════════════════════════════════");
+    eprintln!("   WDTT Server v2 (Multi-User)");
+    eprintln!("══════════════════════════════════════════");
+
+    let cancellation = CancellationToken::new();
+    rdtt::server_runtime::init_db(
+        &flags.config_dir,
+        &main_password,
+        &flags.admin,
+        &bot_token,
+    )?;
+
+    match rdtt::server_netdiag::load_or_create_diag_secret(&flags.config_dir) {
+        Ok(secret) => {
+            if let Err(error) = rdtt::server_netdiag::server_diag().configure(&secret) {
+                eprintln!("[DIAG] Ключ диагностики: {error}");
+            }
+        }
+        Err(error) => eprintln!("[DIAG] Ключ диагностики недоступен: {error}"),
+    }
+    rdtt::server_netdiag::server_diag().set_port("dtls", &flags.listen);
+    if !flags.listen_direct.is_empty() {
+        rdtt::server_netdiag::server_diag().set_port("direct", &flags.listen_direct);
+    }
+    if !flags.listen_raw.is_empty() {
+        rdtt::server_netdiag::server_diag().set_port("raw", &flags.listen_raw);
+    }
+
+    rdtt::optimization::enable_bbr();
+    let running = Arc::new(
+        rdtt::wireguard::start_from_server_runtime(&flags.config_dir, flags.wg_port).await?,
+    );
+    if rdtt::server_runtime::server_wrap_keys().count() == 0 {
+        return Err("[WRAP] нет активных паролей для WRAP".into());
+    }
+
+    let wg_endpoint = resolve_socket_addr(&format!("127.0.0.1:{}", flags.wg_port))?;
+    let dtls_address = resolve_socket_addr(&flags.listen)?;
+    let dtls_config = rdtt::server_dtls::new_server_dtls_config()?;
+
+    let mut listeners = Vec::new();
+    let mut accept_threads = Vec::new();
+    let connection_threads: ConnectionThreads = Arc::new(Mutex::new(Vec::new()));
+    let cancelled = Arc::new(AtomicBool::new(false));
+
+    let dtls_listener = Arc::new(
+        rdtt::server_listener::WrappedUdpListener::bind(
+            "dtls", dtls_address, rdtt::server_runtime::server_wrap_keys(),
+        ).map_err(|error| format!("[WRAP] {error}"))?,
+    );
+    listeners.push(Arc::clone(&dtls_listener));
+    accept_threads.push(spawn_dtls_accept_loop(
+        dtls_listener, Arc::clone(&running), dtls_config, flags.dns.clone(),
+        wg_endpoint, Arc::clone(&cancelled), Arc::clone(&connection_threads),
+    ));
+
+    if !flags.listen_direct.is_empty() {
+        let address = resolve_socket_addr(&flags.listen_direct)
+            .map_err(|error| format!("[DIRECT] address: {error}"))?;
+        let listener = Arc::new(
+            rdtt::server_listener::WrappedUdpListener::bind(
+                "direct", address, rdtt::server_runtime::server_wrap_keys(),
+            ).map_err(|error| format!("[DIRECT] {error}"))?,
+        );
+        eprintln!("   DIRECT (no-DTLS): {}", flags.listen_direct);
+        listeners.push(Arc::clone(&listener));
+        accept_threads.push(spawn_direct_accept_loop(
+            listener, Arc::clone(&running), flags.dns.clone(), wg_endpoint,
+            Arc::clone(&cancelled), Arc::clone(&connection_threads),
+        ));
+    }
+
+    if !flags.listen_raw.is_empty() {
+        let router = rdtt::raw_downlink::new_raw_router()
+            .map_err(|error| format!("[RAW] {error}"))?;
+        let address = resolve_socket_addr(&flags.listen_raw)
+            .map_err(|error| format!("[RAW] address: {error}"))?;
+        let listener = Arc::new(
+            rdtt::server_listener::WrappedUdpListener::bind(
+                "raw", address, rdtt::server_runtime::server_wrap_keys(),
+            ).map_err(|error| format!("[RAW] {error}"))?,
+        );
+        eprintln!("   RAW (без WireGuard, без DTLS): {}", flags.listen_raw);
+        listeners.push(Arc::clone(&listener));
+        accept_threads.push(spawn_raw_accept_loop(
+            listener, router, flags.dns.clone(), Arc::clone(&cancelled),
+            Arc::clone(&connection_threads),
+        ));
+    }
+
+    let profile_address = resolve_socket_addr(&flags.listen)?;
+    let profile_cancel = cancellation.clone();
+    tokio::spawn(async move {
+        if let Err(error) = serve_profile_api(profile_address, profile_cancel).await {
+            eprintln!("[API] [ERR] Ошибка запуска HTTP API: {error}");
+        }
+    });
+
+    if !flags.admin_listen.is_empty() {
+        let token_bytes = std::fs::read(&flags.admin_token_file)
+            .map_err(|error| format!("[ADMIN API] токен: {error}"))?;
+        let token = String::from_utf8_lossy(&token_bytes).trim().to_owned();
+        if token.is_empty() {
+            return Err("[ADMIN API] токен пуст".into());
+        }
+        if flags.admin_cert.is_empty() || flags.admin_key.is_empty() {
+            return Err("[ADMIN API] нужны -admin-cert и -admin-key".into());
+        }
+        rdtt::admin_api::set_admin_api_token(&token);
+        let address = resolve_socket_addr(&flags.admin_listen)?;
+        let admin_cancel = cancellation.clone();
+        let certificate = flags.admin_cert.clone();
+        let key = flags.admin_key.clone();
+        tokio::spawn(async move {
+            if let Err(error) = serve_admin_api(address, &certificate, &key, admin_cancel).await {
+                eprintln!("[ADMIN API] [ERR] {error}");
+            }
+        });
+    }
+
+    let stats_task = tokio::spawn(rdtt::server_stats::stats_loop(
+        cancellation.clone(),
+        std::path::PathBuf::from(&flags.config_dir),
+        Arc::clone(&running),
+    ));
+    let janitor_running = Arc::clone(&running);
+    let janitor_task = tokio::spawn(async move {
+        rdtt::wireguard_auth::expired_password_janitor(&janitor_running).await;
+    });
+    let bot_task = if !bot_token.is_empty() && !flags.admin.is_empty() {
+        let bot_running = Arc::clone(&running);
+        let token = bot_token.clone();
+        let admin = flags.admin.clone();
+        Some(tokio::spawn(async move {
+            rdtt::server_bot::bot_loop(token, admin, bot_running).await;
+        }))
+    } else {
+        None
+    };
+
+    eprintln!(
+        "   DTLS: {} | WG: 127.0.0.1:{} | NAT: {}",
+        flags.listen, flags.wg_port, rdtt::nat::nat_type()
+    );
+    eprintln!(
+        "   WRAP: password HKDF + RTP AEAD | keys: {}",
+        rdtt::server_runtime::server_wrap_keys().count()
+    );
+    eprintln!("[SERVER] Готов");
+
+    #[cfg(unix)]
+    let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+        .map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(|error| error.to_string())?;
+
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => break,
+            #[cfg(unix)]
+            _ = terminate.recv() => break,
+            #[cfg(unix)]
+            _ = hangup.recv() => {
+                eprintln!("[SYS] Получен сигнал SIGHUP. Перезагрузка базы паролей...");
+                match rdtt::server_runtime::reload_db_with_wg(&running) {
+                    Ok(()) => eprintln!(
+                        "[SYS] База паролей успешно перезагружена! Активных ключей в памяти: {}",
+                        rdtt::server_runtime::server_wrap_keys().count()
+                    ),
+                    Err(error) => eprintln!("[ERR] Ошибка перезагрузки базы паролей: {error}"),
+                }
+            }
+        }
+    }
+
+    cancellation.cancel();
+    cancelled.store(true, Ordering::Release);
+    for listener in &listeners {
+        listener.shutdown();
+    }
+    for thread in accept_threads {
+        let _ = thread.join();
+    }
+    join_connections(&connection_threads);
+
+    stats_task.abort();
+    janitor_task.abort();
+    if let Some(task) = bot_task {
+        task.abort();
+    }
+
+    {
+        let mut db = rdtt::server_runtime::runtime().db.lock().unwrap();
+        rdtt::server_runtime::flush_raw_device_traffic_locked(&mut db);
+        let _ = rdtt::server_runtime::save_db_locked(&db);
+    }
+    running.device.stop().await;
+    let _ = rdtt::utilities::run_cmd_silent("ip", &["link", "del", rdtt::server_core::WG_IFACE_NAME]);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    Ok(())
+}
