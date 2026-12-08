@@ -19,6 +19,25 @@ pub fn server_peer_address<D: ServerDiagnostics>(server_ip: &str, diagnostics: &
     }
 }
 
+fn go_query_escape(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                escaped.push(byte as char);
+            }
+            b' ' => escaped.push('+'),
+            _ => {
+                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                escaped.push('%');
+                escaped.push(HEX[(byte >> 4) as usize] as char);
+                escaped.push(HEX[(byte & 0x0f) as usize] as char);
+            }
+        }
+    }
+    escaped
+}
+
 pub fn build_qwdtt_link<D: ServerDiagnostics>(
     name: &str,
     server_ip: &str,
@@ -47,14 +66,19 @@ pub fn build_qwdtt_link<D: ServerDiagnostics>(
         fields.push(("direct", direct.to_string()));
     }
 
-    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    let mut query = String::new();
     for (key, value) in fields {
         if value.is_empty() && key != "hashes" {
             continue;
         }
-        serializer.append_pair(key, &value);
+        if !query.is_empty() {
+            query.push('&');
+        }
+        query.push_str(key);
+        query.push('=');
+        query.push_str(&go_query_escape(&value));
     }
-    format!("qwdtt://config?{}", serializer.finish())
+    format!("qwdtt://config?{query}")
 }
 
 #[derive(Serialize)]
@@ -154,6 +178,15 @@ mod source_link_compatibility_tests {
         fn token(&self) -> String {
             "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8".to_owned()
         }
+    }
+
+    #[test]
+    fn query_escape_matches_go_query_escape() {
+        assert_eq!(
+            go_query_escape("a~b*c !'()+/&"),
+            "a~b%2Ac+%21%27%28%29%2B%2F%26"
+        );
+        assert_eq!(go_query_escape("Привет"), "%D0%9F%D1%80%D0%B8%D0%B2%D0%B5%D1%82");
     }
 
     #[test]
