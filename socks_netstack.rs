@@ -223,6 +223,7 @@ struct TcpConnection {
     from_stack: Option<ByteTx>,
     download_staging: VecDeque<Vec<u8>>,
     remote_eof: bool,
+    connected: bool,
     ack: Option<oneshot::Sender<Result<SocketAddr, String>>>,
     local_addr: SocketAddr,
     staging: VecDeque<u8>,
@@ -537,6 +538,7 @@ fn run(
             if connection.ack.is_some() {
                 match socket.state() {
                     tcp::State::Established => {
+                        connection.connected = true;
                         if let Some(ack) = connection.ack.take() {
                             let _ = ack.send(Ok(connection.local_addr));
                         }
@@ -634,7 +636,7 @@ fn run(
 
             // Go's net.Conn exposes remote FIN as EOF independently of the
             // still-open client-to-target direction.
-            if !connection.remote_eof && !socket.may_recv() {
+            if connection.connected && !connection.remote_eof && !socket.may_recv() {
                 connection.from_stack.take();
                 connection.remote_eof = true;
             }
