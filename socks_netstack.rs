@@ -226,6 +226,7 @@ struct TcpConnection {
     staging: VecDeque<u8>,
     client_gone: bool,
     fin_sent: bool,
+    connect_error: Option<String>,
 }
 
 struct PendingDns {
@@ -273,6 +274,61 @@ pub fn spawn(
         stopped,
         join,
     )
+}
+
+
+fn tcp_connect_error(packet: &[u8]) -> Option<(u16, &'static str)> {
+    if packet.len() < 20 || packet[0] >> 4 != 4 {
+        return None;
+    }
+    let ip_header_len = usize::from(packet[0] & 0x0f) * 4;
+    if ip_header_len < 20 || packet.len() < ip_header_len {
+        return None;
+    }
+
+    match packet[9] {
+        6 => {
+            if packet.len() < ip_header_len + 20 || packet[ip_header_len + 13] & 0x04 == 0 {
+                return None;
+            }
+            let local_port = u16::from_be_bytes([
+                packet[ip_header_len + 2],
+                packet[ip_header_len + 3],
+            ]);
+            Some((local_port, "connection refused"))
+        }
+        1 => {
+            if packet.len() < ip_header_len + 8 + 20 {
+                return None;
+            }
+            let icmp_offset = ip_header_len;
+            if packet[icmp_offset] != 3 {
+                return None;
+            }
+            let reason = match packet[icmp_offset + 1] {
+                0 => "network is unreachable",
+                1 => "host unreachable",
+                _ => return None,
+            };
+            let original_ip = icmp_offset + 8;
+            if packet.len() < original_ip + 20 || packet[original_ip] >> 4 != 4 {
+                return None;
+            }
+            let original_header_len = usize::from(packet[original_ip] & 0x0f) * 4;
+            if original_header_len < 20 || packet.len() < original_ip + original_header_len + 4
+                || packet[original_ip + 9] != 6
+            {
+                return None;
+            }
+            let tcp_offset = original_ip + original_header_len;
+            let local_port = u16::from_be_bytes([
+                packet[tcp_offset],
+                packet[tcp_offset + 1],
+            ]);
+            Some((local_port, reason))
+        }
+        _ => None,
+    }
 }
 
 fn smol_ip(address: IpAddr) -> IpAddress {
@@ -349,11 +405,25 @@ fn run(
                         tcp::SocketBuffer::new(vec![0; 65536]),
                     );
                     socket.set_nagle_enabled(false);
-                    let local_port = next_port;
-                    next_port = if next_port == u16::MAX {
-                        49152
-                    } else {
-                        next_port + 1
+                    let mut attempts = 0usize;
+                    let local_port = loop {
+                        if attempts >= 16384 {
+                            let _ = ack.send(Err("no ephemeral TCP ports available".to_owned()));
+                            break None;
+                        }
+                        let candidate = next_port;
+                        next_port = if next_port == u16::MAX {
+                            49152
+                        } else {
+                            next_port + 1
+                        };
+                        attempts += 1;
+                        if !connections.iter().any(|connection| connection.local_addr.port() == candidate) {
+                            break Some(candidate);
+                        }
+                    };
+                    let Some(local_port) = local_port else {
+                        continue;
                     };
                     let remote = (smol_ip(target.ip()), target.port());
                     let local_addr = SocketAddr::new(local_v4, local_port);
@@ -369,6 +439,7 @@ fn run(
                                 staging: VecDeque::new(),
                                 client_gone: false,
                                 fin_sent: false,
+                                connect_error: None,
                             });
                         }
                         Err(error) => {
@@ -397,6 +468,13 @@ fn run(
         }
 
         while let Ok(packet) = wg_to_stack_rx.try_recv() {
+            if let Some((local_port, error)) = tcp_connect_error(&packet) {
+                for connection in connections.iter_mut() {
+                    if connection.local_addr.port() == local_port && connection.ack.is_some() {
+                        connection.connect_error = Some(error.to_owned());
+                    }
+                }
+            }
             device.push_rx(packet);
         }
 
@@ -438,6 +516,21 @@ fn run(
         let mut remove = Vec::new();
         for connection in connections.iter_mut() {
             let socket = sockets.get_mut::<tcp::Socket>(connection.handle);
+
+            if connection.ack.as_ref().is_some_and(oneshot::Sender::is_closed) {
+                socket.abort();
+                remove.push(connection.handle);
+                continue;
+            }
+
+            if let Some(error) = connection.connect_error.take() {
+                if let Some(ack) = connection.ack.take() {
+                    let _ = ack.send(Err(error));
+                }
+                socket.abort();
+                remove.push(connection.handle);
+                continue;
+            }
 
             if connection.ack.is_some() {
                 match socket.state() {
