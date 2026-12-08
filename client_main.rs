@@ -693,7 +693,7 @@ where
 pub fn client_wrap_key_id(password: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
-    hash.update(b"WDTT-WRAP-ID-v1\\0");
+    hash.update(b"WDTT-WRAP-ID-v1\0");
     hash.update(password.as_bytes());
     hex::encode(&hash.finalize()[..8])
 }
@@ -719,9 +719,9 @@ pub fn build_client_stun_binding() -> (Vec<u8>, [u8; 12]) {
 
 
 #[derive(Clone)]
-struct ClientDiagKey {
-    name: String,
-    key: Vec<u8>,
+pub struct ClientDiagKey {
+    pub name: String,
+    pub key: Vec<u8>,
 }
 
 struct ClientDiagProbeResult {
