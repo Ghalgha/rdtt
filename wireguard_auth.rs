@@ -171,7 +171,6 @@ pub fn cleanup_expired_passwords_with_wg(
 ) -> Result<usize, String> {
     use crate::server_db;
     use crate::server_runtime;
-    use std::time::Duration;
 
     let mut db = server_runtime::runtime().db.lock().unwrap();
     let expired: Vec<String> = db.passwords.iter()
@@ -205,12 +204,12 @@ pub fn cleanup_expired_passwords_with_wg(
     if removed > 0 {
         server_runtime::save_db_locked(&db)?;
     }
-    let _ = Duration::from_secs(3600);
     Ok(removed)
 }
 
 pub async fn expired_password_janitor(running: &crate::wireguard::RunningWireGuard) {
-    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3600));
+    let period = std::time::Duration::from_secs(3600);
+    let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
     loop {
         ticker.tick().await;
         match cleanup_expired_passwords_with_wg(running) {
