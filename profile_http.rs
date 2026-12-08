@@ -7,7 +7,8 @@ use axum::routing::any;
 use axum::{Json, Router};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use tower_http::timeout::TimeoutLayer;
 
 use crate::{credential_connections, profile_api, server_db, server_runtime, wireguard};
 
@@ -141,4 +142,8 @@ pub fn register_profile_api_routes() -> Router {
         .route("/api/profile/challenge", any(handle_challenge))
         .route("/api/profile/status", any(handle_status))
         .route("/api/profile/unbind", any(handle_unbind))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            Duration::from_secs(10),
+        ))
 }
