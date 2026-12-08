@@ -382,8 +382,8 @@ async fn refresh_group_credentials<F, Fut>(
     refresh_lock: &AsyncMutex<()>,
     last_refresh: &AtomicI64,
 ) where
-    F: Fn(String, i64) -> Fut,
-    Fut: std::future::Future<Output = Result<TurnCredentials, String>>,
+    F: Fn(String, i64) -> Fut + Sync,
+    Fut: std::future::Future<Output = Result<TurnCredentials, String>> + Send,
 {
     let _guard = refresh_lock.lock().await;
     let now = unix_seconds();
