@@ -210,7 +210,19 @@ pub fn handle_direct_connection(
         ),
         dns,
     );
-    let mut credential_registration = None;
+    let _credential_registration = match &action {
+        ConnectionAction::ReplyAndAwaitPacket { device_id, password, .. }
+        | ConnectionAction::AwaitPacket { device_id, password, .. } => {
+            let credential_connection: std::sync::Arc<dyn crate::credential_connections::CredentialConnection> =
+                connection.clone();
+            Some(crate::credential_connections::track_credential_connection(
+                password,
+                device_id,
+                credential_connection,
+            ))
+        }
+        _ => None,
+    };
 
     loop {
         match action {
@@ -225,9 +237,6 @@ pub fn handle_direct_connection(
                 ))?;
                 let count = connection.read_packet_stream(&mut buffer)?;
                 action = handle_post_config_packet(&device_id, &password, &buffer[..count]);
-                if credential_registration.is_none() {
-                    credential_registration = track_connection_after_auth(&connection, &action);
-                }
             }
             ConnectionAction::AwaitPacket { device_id, password, timeout_secs } => {
                 connection.set_read_deadline(Some(
@@ -245,24 +254,6 @@ pub fn handle_direct_connection(
             ConnectionAction::Close => return Ok(()),
         }
     }
-}
-
-fn track_connection_after_auth(
-    connection: &std::sync::Arc<dyn BidirectionalConnection>,
-    action: &ConnectionAction,
-) -> Option<crate::credential_connections::CredentialConnectionRegistration> {
-    let (device_id, password) = match action {
-        ConnectionAction::ReplyAndAwaitPacket { device_id, password, .. }
-        | ConnectionAction::Tunnel { device_id, password, .. } => (device_id, password),
-        _ => return None,
-    };
-    let credential_connection: std::sync::Arc<dyn crate::credential_connections::CredentialConnection> =
-        connection.clone();
-    Some(crate::credential_connections::track_credential_connection(
-        password,
-        device_id,
-        credential_connection,
-    ))
 }
 
 fn extract_password(packet: &[u8]) -> String {
