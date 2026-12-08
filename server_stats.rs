@@ -133,3 +133,70 @@ pub fn format_uptime(d: Duration) -> String {
     else { format!("{mins}м") }
 }
 
+
+
+pub async fn stats_loop(
+    cancellation: tokio_util::sync::CancellationToken,
+    config_dir: std::path::PathBuf,
+    running: std::sync::Arc<crate::wireguard::RunningWireGuard>,
+) {
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+
+    let server_start_time = Instant::now();
+    let stats_file = config_dir.join("server.log");
+    let mut ticker = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(10),
+        Duration::from_secs(10),
+    );
+    let mut save_ticks = 0usize;
+
+    loop {
+        tokio::select! {
+            _ = cancellation.cancelled() => return,
+            _ = ticker.tick() => {}
+        }
+
+        let _ = update_traffic_from_wg(&running);
+        let from_client = crate::server_runtime::TOTAL_BYTES_FROM_CLIENT.load(Ordering::Relaxed);
+        let to_client = crate::server_runtime::TOTAL_BYTES_TO_CLIENT.load(Ordering::Relaxed);
+        let active = crate::server_runtime::ACTIVE_CONNS.load(Ordering::Relaxed);
+        let total = crate::server_runtime::TOTAL_CONNS.load(Ordering::Relaxed);
+        let uptime = server_start_time.elapsed();
+
+        eprintln!(
+            "[СТАТ] Активных: {active} | Всего: {total} | NAT: {} | ↑{:.2} МБ | ↓{:.2} МБ",
+            crate::nat::nat_type(),
+            from_client as f64 / 1024.0 / 1024.0,
+            to_client as f64 / 1024.0 / 1024.0,
+        );
+
+        let (passwords, devices) = {
+            let mut db = crate::server_runtime::runtime().db.lock().unwrap();
+            crate::server_runtime::flush_raw_device_traffic_locked(&mut db);
+            save_ticks += 1;
+            if save_ticks >= 6 {
+                save_ticks = 0;
+                let _ = crate::server_runtime::save_db_locked(&db);
+            }
+            (db.passwords.len(), db.devices.len())
+        };
+
+        let down_gb = to_client as f64 / (1024.0 * 1024.0 * 1024.0);
+        let up_gb = from_client as f64 / (1024.0 * 1024.0 * 1024.0);
+        let stats = serde_json::json!({
+            "active": active,
+            "total": total,
+            "nat": crate::nat::nat_type(),
+            "uptime": format_uptime(uptime),
+            "down_gb": format!("{down_gb:.2}"),
+            "up_gb": format!("{up_gb:.2}"),
+            "passwords": passwords,
+            "devices": devices,
+            "timestamp": crate::server_db::unix_now()
+        });
+        if let Ok(data) = serde_json::to_vec(&stats) {
+            let _ = std::fs::write(&stats_file, data);
+        }
+    }
+}
