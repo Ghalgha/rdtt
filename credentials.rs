@@ -1,7 +1,7 @@
 use crate::creds_teams_store::TurnCredentials;
 use chrono::Utc;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex as AsyncMutex;
@@ -14,7 +14,7 @@ pub const CREDENTIAL_LIFETIME: Duration = Duration::from_secs(10 * 60);
 pub const CACHE_SAFETY_MARGIN: Duration = Duration::from_secs(60);
 
 struct CacheEntry {
-    credentials: Option<TurnCredentials>,
+    credentials: Mutex<Option<TurnCredentials>>,
     refresh: AsyncMutex<()>,
     error_count: AtomicI32,
     last_error_time: Mutex<Option<Instant>>,
@@ -23,7 +23,7 @@ struct CacheEntry {
 impl Default for CacheEntry {
     fn default() -> Self {
         Self {
-            credentials: None,
+            credentials: Mutex::new(None),
             refresh: AsyncMutex::new(()),
             error_count: AtomicI32::new(0),
             last_error_time: Mutex::new(None),
