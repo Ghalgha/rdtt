@@ -435,15 +435,6 @@ async fn handle_unbind_device(request: Request<Body>) -> Response<Body> {
         return admin_error(StatusCode::METHOD_NOT_ALLOWED, "POST", "method not allowed");
     }
     let form = parse_form(body, query, content_type).await.unwrap_or_default();
-    if method == Method::OPTIONS {
-        return json_response(StatusCode::OK, "POST", json!({}));
-    }
-    if !admin_authorized(&headers, &remote) {
-        return admin_error(StatusCode::UNAUTHORIZED, "POST", "unauthorized");
-    }
-    if method != Method::POST {
-        return admin_error(StatusCode::METHOD_NOT_ALLOWED, "POST", "method not allowed");
-    }
     let password = form.get("password").cloned().unwrap_or_default();
     if password.is_empty() {
         return admin_error(StatusCode::BAD_REQUEST, "POST", "password is required");
