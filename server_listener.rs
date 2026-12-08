@@ -14,6 +14,7 @@ pub struct WrappedPacketConnection {
     socket: Arc<UdpSocket>,
     session: Mutex<WrapPacketSession>,
     incoming: Mutex<mpsc::Receiver<Vec<u8>>>,
+    incoming_tx: mpsc::SyncSender<Vec<u8>>,
     remote: SocketAddr,
     local: SocketAddr,
     read_deadline: Mutex<Option<Instant>>,
@@ -26,6 +27,7 @@ impl WrappedPacketConnection {
         socket: Arc<UdpSocket>,
         session: WrapPacketSession,
         incoming: mpsc::Receiver<Vec<u8>>,
+        incoming_tx: mpsc::SyncSender<Vec<u8>>,
         remote: SocketAddr,
         local: SocketAddr,
     ) -> Self {
@@ -33,6 +35,7 @@ impl WrappedPacketConnection {
             socket,
             session: Mutex::new(session),
             incoming: Mutex::new(incoming),
+            incoming_tx,
             remote,
             local,
             read_deadline: Mutex::new(None),
@@ -167,7 +170,7 @@ impl WrappedUdpListener {
                         );
                         match decoded {
                             Ok(size) => {
-                                if peer.incoming.lock().unwrap().try_send(plain[..size].to_vec()).is_err() {
+                                if peer.incoming_tx.try_send(plain[..size].to_vec()).is_err() {
                                     eprintln!("[WRAP] packet queue full for {remote}");
                                 }
                             }
@@ -192,7 +195,7 @@ impl WrappedUdpListener {
 
                     let (packet_tx, packet_rx) = mpsc::sync_channel(256);
                     let connection = Arc::new(WrappedPacketConnection::new(
-                        Arc::clone(&thread_socket), session, packet_rx, remote, local,
+                        Arc::clone(&thread_socket), session, packet_rx, packet_tx.clone(), remote, local,
                     ));
                     if packet_tx.send(plain[..size].to_vec()).is_err() {
                         continue;
