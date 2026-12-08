@@ -533,3 +533,51 @@ mod tests {
         assert!(!reordered_window.accept(&key, &foreign));
     }
 }
+
+
+#[cfg(test)]
+mod audio_timing_tests {
+    use super::*;
+    use crate::obfs::new_obfs_config;
+
+    #[test]
+    fn audio_timestamps_follow_opus_frame_boundaries() {
+        let config = new_obfs_config("audio").unwrap();
+        let mut state = ObfsState::new().unwrap();
+        state.enable_extension();
+        let first = state.next(&config, 1).unwrap();
+        let start = first.ts;
+        let deadline = Instant::now() + Duration::from_millis(150);
+        let mut frames = std::collections::HashSet::new();
+
+        while Instant::now() < deadline {
+            let timestamp = state.next(&config, 1).unwrap().ts;
+            assert_eq!(
+                timestamp.wrapping_sub(start) % OBFS_OPUS_FRAME_TICKS as u32,
+                0
+            );
+            frames.insert(timestamp);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!((4..=10).contains(&frames.len()), "{} distinct frames over 150ms", frames.len());
+    }
+
+    #[test]
+    fn audio_frame_run_is_capped_before_advancing() {
+        let config = new_obfs_config("audio").unwrap();
+        let mut state = ObfsState::new().unwrap();
+        state.enable_extension();
+        state.ext_last = 1_000 * OBFS_OPUS_FRAME_TICKS as i64;
+        state.frame_run = OBFS_MAX_FRAME_RUN - 2;
+
+        let first = state.next(&config, 1).unwrap().ts;
+        let second = state.next(&config, 1).unwrap().ts;
+        assert_eq!(second, first);
+
+        let third = state.next(&config, 1).unwrap().ts;
+        assert_eq!(third.wrapping_sub(first), OBFS_OPUS_FRAME_TICKS as u32);
+
+        let fourth = state.next(&config, 1).unwrap().ts;
+        assert_eq!(fourth, third);
+    }
+}
