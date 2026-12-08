@@ -353,7 +353,7 @@ impl<S> HttpWriteTimeoutStream<S> {
                 self.header_tail.copy_within(1..4, 0);
                 self.header_tail[3] = *byte;
             }
-            if self.header_tail_len == 4 && self.header_tail == *b"\\r\\n\\r\\n" {
+            if self.header_tail_len == 4 && self.header_tail == *b"\r\n\r\n" {
                 self.write_deadline.as_mut().reset(Instant::now() + Duration::from_secs(10));
                 self.write_deadline_active = true;
             }
