@@ -96,12 +96,19 @@ impl TurnClient {
         if self.listening.swap(true, Ordering::AcqRel) {
             return Err(TurnError::Protocol("TURN client is already listening".into()));
         }
+        self.conn.set_read_timeout(Some(Duration::from_millis(100)))?;
         let client = Arc::clone(self);
         thread::spawn(move || {
             let mut buffer = vec![0u8; u16::MAX as usize];
             loop {
+                if !client.listening.load(Ordering::Acquire) {
+                    break;
+                }
                 let (size, from) = match client.conn.recv_from(&mut buffer) {
                     Ok(value) => value,
+                    Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                        continue;
+                    }
                     Err(_) => {
                         client.listening.store(false, Ordering::Release);
                         break;
@@ -117,9 +124,9 @@ impl TurnClient {
     }
 
     pub fn close(&self) {
+        self.listening.store(false, Ordering::Release);
         let _transaction_guard = self.transaction_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.transactions.close_and_delete_all();
-        self.listening.store(false, Ordering::Release);
     }
 
     pub fn send_binding_request(self: &Arc<Self>) -> Result<SocketAddr, TurnError> {
