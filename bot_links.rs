@@ -110,7 +110,12 @@ pub fn build_qwdtt_conf<D: ServerDiagnostics>(
         raw_port: diagnostics.port("raw"),
         direct_port: diagnostics.port("direct"),
     };
-    serde_json::to_vec_pretty(&conf).unwrap_or_default()
+    serde_json::to_string_pretty(&conf)
+        .unwrap_or_default()
+        .replace('&', r"\\u0026")
+        .replace('<', r"\\u003c")
+        .replace('>', r"\\u003e")
+        .into_bytes()
 }
 
 #[cfg(test)]
@@ -177,6 +182,11 @@ mod source_link_compatibility_tests {
         let value: serde_json::Value = serde_json::from_slice(&conf).unwrap();
         assert_eq!(value["peer"], "203.0.113.5:56010");
         assert_eq!(value["diagKey"], TestDiagnostics.token());
+
+        let escaped = build_qwdtt_conf("<&>", "203.0.113.5", "h<&>", "p<&>", &TestDiagnostics);
+        let escaped_text = String::from_utf8(escaped).unwrap();
+        assert!(escaped_text.contains(r"\\u003c\\u0026\\u003e"));
+        assert!(!escaped_text.contains("<&>"));
         assert_eq!(value["name"], "My \"srv\"");
     }
 }
