@@ -105,7 +105,7 @@ async fn handle_status(request: Request<Body>) -> Response<Body> {
         return error_response(StatusCode::UNAUTHORIZED, "Unauthorized");
     };
     let db = server_runtime::runtime().db.lock().unwrap();
-    let Some(entry) = db.passwords.get(&password) else {
+    let Some(Some(entry)) = db.passwords.get(&password) else {
         return json_response(StatusCode::UNAUTHORIZED, json!({"error":"Unauthorized"}));
     };
     if server_db::is_password_expired(Some(entry), server_db::unix_now()) || entry.is_deactivated {
