@@ -2,7 +2,7 @@ use crate::server_db::{self, ClientDevice, Database};
 use crate::server_runtime;
 use crate::wireguard_config::build_client_config;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum GetConfigResult {
     Config {
         text: String,
