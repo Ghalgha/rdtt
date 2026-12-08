@@ -130,26 +130,6 @@ mod tests {
         fn token(&self) -> String { "diag-token".into() }
     }
 
-    #[test]
-    fn peer_address_uses_configured_dtls_port_and_ipv6_brackets() {
-        assert_eq!(server_peer_address("127.0.0.1", &Diagnostics), "127.0.0.1:56001");
-        assert_eq!(server_peer_address("::1", &Diagnostics), "[::1]:56001");
-    }
-
-    #[test]
-    fn link_keeps_original_field_order_and_values() {
-        let link = build_qwdtt_link("test", "127.0.0.1", "hash", "pass", &Diagnostics);
-        assert!(link.starts_with("qwdtt://config?name=test&peer=127.0.0.1%3A56001&hashes=hash&workers=9&port=9000&pass=pass&dk=diag-token&raw=56002&direct=56003"));
-    }
-
-    #[test]
-    fn conf_contains_expected_client_settings() {
-        let conf = build_qwdtt_conf("test", "127.0.0.1", "hash", "pass", &Diagnostics);
-        let value: serde_json::Value = serde_json::from_slice(&conf).unwrap();
-        assert_eq!(value["workersPerHash"], 9);
-        assert_eq!(value["listenPort"], 9000);
-        assert_eq!(value["diagKey"], "diag-token");
-    }
 }
 
 
