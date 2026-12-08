@@ -208,26 +208,79 @@ pub fn allocate_turn_relay(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn transport_defaults_to_udp() {
-        assert_eq!(normalize_turn_transport(" UDP "), "udp");
-        assert_eq!(normalize_turn_transport("TCP"), "tcp");
-        assert_eq!(normalize_turn_transport("tls"), "udp");
-    }
-    #[test]
-    fn turn_target_precedence_matches_source() {
-        let tp = TurnParams {
-            port: "9999".into(),
-            hosts: vec!["[2001:db8::1]:443".into()],
+
+    fn params(transport: &str, port: &str, hosts: &[&str]) -> TurnParams {
+        TurnParams {
+            port: port.to_owned(),
+            hosts: hosts.iter().map(|value| (*value).to_owned()).collect(),
             hashes: Vec::new(),
             wrap_key: Vec::new(),
-            obfs_mode: "audio".into(),
+            obfs_mode: "audio".to_owned(),
             no_dtls: false,
             raw_mode: false,
-            transport: "tcp".into(),
-        };
-        let entries = vec!["turn:turn.example.org:3478?transport=udp".into()];
-        assert_eq!(select_turn_target(&tp, &entries, 0).unwrap(),
-            TurnTarget { addr: "[2001:db8::1]:443".into(), transport: "tcp" });
+            transport: transport.to_owned(),
+        }
+    }
+
+    #[test]
+    fn turn_urls_to_addresses_matches_source() {
+        let got = turn_urls_to_addresses(&[
+            "turn:1.2.3.4:3478?transport=udp".into(),
+            "turns:turn.example.com:443?transport=tcp".into(),
+            "  ".into(),
+            "5.6.7.8:3478".into(),
+        ]);
+        assert_eq!(got, vec!["1.2.3.4:3478", "turn.example.com:443", "5.6.7.8:3478"]);
+    }
+
+    #[test]
+    fn parses_turn_hosts_and_empty_input() {
+        assert_eq!(
+            parse_turn_hosts(" 1.2.3.4, 5.6.7.8:3478;[2001:db8::1]:443\n9.9.9.9 "),
+            vec!["1.2.3.4", "5.6.7.8:3478", "[2001:db8::1]:443", "9.9.9.9"]
+        );
+        assert!(parse_turn_hosts("").is_empty());
+    }
+
+    #[test]
+    fn transport_normalization_matches_source_cases() {
+        for (input, expected) in [
+            ("", "udp"),
+            ("udp", "udp"),
+            ("TCP", "tcp"),
+            (" tcp ", "tcp"),
+            ("tls", "udp"),
+            ("junk", "udp"),
+        ] {
+            assert_eq!(normalize_turn_transport(input), expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn selects_turn_targets_with_source_precedence_and_rotation() {
+        let vk = vec!["1.1.1.1:3478".to_owned(), "2.2.2.2:3478".to_owned()];
+        let cases = [
+            (params("udp", "", &[]), 1, "2.2.2.2:3478", "udp"),
+            (params("tcp", "", &[]), 2, "1.1.1.1:3478", "tcp"),
+            (params("", "", &["9.9.9.9", "8.8.8.8"]), 1, "8.8.8.8:3478", "udp"),
+            (params("", "1000", &["9.9.9.9:19302"]), 0, "9.9.9.9:19302", "udp"),
+            (params("", "1000", &[]), 0, "1.1.1.1:1000", "udp"),
+            (params("tcp", "", &["[2001:db8::1]:443"]), 0, "[2001:db8::1]:443", "tcp"),
+            (params("", "", &[]), 0, "1.1.1.1:3478", "udp"),
+        ];
+
+        for (tp, index, address, transport) in cases {
+            assert_eq!(
+                select_turn_target(&tp, &vk, index).unwrap(),
+                TurnTarget { addr: address.to_owned(), transport },
+                "index {index}"
+            );
+        }
+
+        assert_eq!(
+            select_turn_target(&params("", "", &[]), &["1.1.1.1".into()], 0).unwrap().addr,
+            "1.1.1.1:3478"
+        );
+        assert!(select_turn_target(&params("", "", &[]), &[], 0).is_err());
     }
 }
