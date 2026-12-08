@@ -244,3 +244,22 @@ pub async fn fetch_turn_credentials(
 pub fn parse_hashes(raw: &str) -> Vec<String> {
     crate::group::parse_hashes(raw)
 }
+
+
+/// Returns cached TURN credentials or fetches and stores a fresh set.
+pub async fn get_turn_credentials(
+    cancellation: &CancellationToken,
+    link: &str,
+    stream_id: i64,
+) -> Result<TurnCredentials, String> {
+    let owned_link = link.to_owned();
+    crate::credentials::get_or_refresh_credentials(
+        cancellation,
+        stream_id,
+        link,
+        move |requested_link, requested_stream| async move {
+            fetch_turn_credentials(cancellation, requested_link, requested_stream).await
+        },
+    )
+    .await
+}
