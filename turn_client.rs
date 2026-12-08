@@ -164,8 +164,6 @@ impl TurnClient {
         });
         self.transactions.insert(key.clone(), Arc::clone(&transaction));
         if let Err(error) = self.conn.send_to(&raw, self.config.server_addr) {
-            self.transactions.delete(&key);
-            transaction.close();
             return Err(TurnError::Io(error));
         }
         transaction.start_retransmission_timer(self.retransmission_callback());
@@ -361,7 +359,10 @@ impl BindingManager {
     }
 
     fn by_peer(&mut self, peer: SocketAddr) -> Arc<Binding> {
-        self.by_peer.get(&peer).cloned().unwrap_or_else(|| self.create(peer))
+        match self.by_peer.get(&peer).cloned() {
+            Some(binding) => binding,
+            None => self.create(peer),
+        }
     }
 }
 
@@ -504,7 +505,7 @@ impl TurnRelayInner {
                             *state = BindingState::Ready;
                             return;
                         }
-                        if matches!(error, TurnError::Transaction(_)) {
+                        if matches!(&error, TurnError::Transaction(_)) {
                             *state = BindingState::ReadyUnknown;
                             return;
                         }
