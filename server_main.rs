@@ -5,7 +5,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use axum::extract::ConnectInfo;
+use axum::middleware::from_fn;
 use axum::Router;
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto::Builder as HttpConnectionBuilder;
+use hyper_util::service::TowerToHyperService;
 use tokio_util::sync::CancellationToken;
 
 struct ServerFlags {
@@ -239,13 +244,36 @@ async fn serve_profile_api(
     let listener = tokio::net::TcpListener::bind(address).await
         .map_err(|error| format!("HTTP API listen {address}: {error}"))?;
     let app: Router = rdtt::profile_http::register_profile_api_routes();
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(cancellation.cancelled_owned())
-    .await
-    .map_err(|error| error.to_string())
+
+    loop {
+        let (stream, remote) = tokio::select! {
+            _ = cancellation.cancelled() => return Ok(()),
+            accepted = listener.accept() => accepted
+                .map_err(|error| format!("HTTP API accept: {error}"))?,
+        };
+        let app = app.clone();
+        let cancellation = cancellation.clone();
+        tokio::spawn(async move {
+            let service = app.layer(axum::Extension(ConnectInfo(remote)));
+            let mut builder = HttpConnectionBuilder::new(TokioExecutor::new());
+            builder.http1()
+                .timer(TokioTimer::new())
+                .header_read_timeout(Duration::from_secs(5))
+                .max_buf_size(16 * 1024)
+                .keep_alive_expiry(Duration::from_secs(30));
+            tokio::select! {
+                _ = cancellation.cancelled() => {},
+                result = builder.serve_connection_with_upgrades(
+                    TokioIo::new(stream),
+                    TowerToHyperService::new(service),
+                ) => {
+                    if let Err(error) = result {
+                        eprintln!("[API] [ERR] connection: {error}");
+                    }
+                }
+            }
+        });
+    }
 }
 
 async fn serve_admin_api(
