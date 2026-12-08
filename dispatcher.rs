@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, UdpSocket};
 #[cfg(unix)]
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -13,6 +13,28 @@ use crate::flow_pin::{FlowPinner, WorkerSlot};
 use crate::stats::Stats;
 
 const RETURN_CH_BUF: usize = 512;
+
+pub trait PacketConn: Send + Sync {
+    fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)>;
+    fn send_to(&self, buffer: &[u8], address: SocketAddr) -> io::Result<usize>;
+    #[cfg(unix)]
+    fn as_raw_fd(&self) -> RawFd;
+}
+
+impl PacketConn for UdpSocket {
+    fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        UdpSocket::recv_from(self, buffer)
+    }
+
+    fn send_to(&self, buffer: &[u8], address: SocketAddr) -> io::Result<usize> {
+        UdpSocket::send_to(self, buffer, address)
+    }
+
+    #[cfg(unix)]
+    fn as_raw_fd(&self) -> RawFd {
+        AsRawFd::as_raw_fd(self)
+    }
+}
 const MAX_DWELL_MS: i64 = 15;
 const PRIO_THRESHOLD: usize = 128;
 const READ_BUF_SIZE: usize = 1600;
@@ -67,7 +89,7 @@ struct DispatcherState {
 }
 
 pub struct Dispatcher {
-    local_conn: Option<Arc<UdpSocket>>,
+    local_conn: Option<Arc<dyn PacketConn>>,
     tun_file: Mutex<Option<Arc<File>>>,
     ready: (Mutex<bool>, Condvar),
     client_addr: Mutex<Option<SocketAddr>>,
@@ -87,7 +109,7 @@ pub struct Dispatcher {
 }
 
 impl Dispatcher {
-    pub fn new(local_conn: Arc<UdpSocket>, stats: Arc<Stats>) -> Arc<Self> {
+    pub fn new(local_conn: Arc<dyn PacketConn>, stats: Arc<Stats>) -> Arc<Self> {
         Self::start(Some(local_conn), true, stats)
     }
 
@@ -95,7 +117,7 @@ impl Dispatcher {
         Self::start(None, false, stats)
     }
 
-    fn start(local_conn: Option<Arc<UdpSocket>>, ready: bool, stats: Arc<Stats>) -> Arc<Self> {
+    fn start(local_conn: Option<Arc<dyn PacketConn>>, ready: bool, stats: Arc<Stats>) -> Arc<Self> {
         let (return_ch, return_rx) = bounded(RETURN_CH_BUF);
         let dispatcher = Arc::new(Self {
             local_conn,
@@ -225,7 +247,7 @@ impl Dispatcher {
                     }
                 }
             } else if let Some(socket) = self.local_conn.as_ref() {
-                match socket.recv_from(&mut buffer) {
+                match PacketConn::recv_from(&**socket, &mut buffer) {
                     Ok((count, address)) => (count, Some(address)),
                     Err(error) => {
                         if self.cancelled.load(Ordering::SeqCst) {
@@ -424,7 +446,7 @@ impl Dispatcher {
                 eprintln!("[ДИСП] Первый пакет в WireGuard ({} байт, {address})", packet.len());
             }
             if let Some(socket) = self.local_conn.as_ref() {
-                if socket.send_to(&packet, address).is_err() && self.cancelled.load(Ordering::SeqCst) {
+                if PacketConn::send_to(&**socket, &packet, address).is_err() && self.cancelled.load(Ordering::SeqCst) {
                     put_pkt_buf(packet);
                     return;
                 }
