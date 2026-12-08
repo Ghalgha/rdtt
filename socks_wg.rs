@@ -366,11 +366,7 @@ async fn handle_socks5_connection(
     // The configured RuleSet is ipv4OnlyRule. BIND and UDP ASSOCIATE pass
     // this IPv4 rule and are then rejected by armon/go-socks5 as unsupported.
     if command != 1 {
-        if command == 2 || command == 3 {
-            stream.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-        } else {
-            stream.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-        }
+        stream.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
         return Ok(());
     }
 
