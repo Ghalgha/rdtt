@@ -175,7 +175,6 @@ struct ActiveConnectionGuard;
 
 impl ActiveConnectionGuard {
     fn new() -> Self {
-        crate::server_runtime::TOTAL_CONNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         crate::server_runtime::ACTIVE_CONNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Self
     }
@@ -188,6 +187,16 @@ impl Drop for ActiveConnectionGuard {
 }
 
 pub fn handle_direct_connection(
+    connection: std::sync::Arc<dyn BidirectionalConnection>,
+    running: &RunningWireGuard,
+    dns: &str,
+    wg_endpoint: SocketAddr,
+) -> io::Result<()> {
+    crate::server_runtime::TOTAL_CONNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    handle_direct_connection_counted(connection, running, dns, wg_endpoint)
+}
+
+pub fn handle_direct_connection_counted(
     connection: std::sync::Arc<dyn BidirectionalConnection>,
     running: &RunningWireGuard,
     dns: &str,
