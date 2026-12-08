@@ -85,6 +85,30 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
 
         let mut session = self.session.lock().unwrap();
         let was_selected = session.is_selected();
+        if !was_selected {
+            if let Ok((mut key, key_id, size)) = self.keys.unwrap(&packet, buffer) {
+                if let Some(request) =
+                    crate::server_netdiag::parse_diag_request(&buffer[..size])
+                {
+                    if let Some(reply) = crate::server_netdiag::server_diag().answer_diag_probe(
+                        &self.listener,
+                        &packet,
+                        &request,
+                        &key,
+                        &key_id,
+                        &self.remote.to_string(),
+                    ) {
+                        let _ = self.socket.send_to(&reply, self.remote);
+                    }
+                    crate::wrap_key_store::zero_bytes(&mut key);
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "diagnostic probe",
+                    ));
+                }
+                crate::wrap_key_store::zero_bytes(&mut key);
+            }
+        }
         let size = match session.read_packet(
             self.keys,
             &packet,
@@ -95,17 +119,21 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
             Ok(size) => size,
             Err(error) => {
                 if !was_selected {
-                    if let crate::server_netdiag::DiagProbeResult::Reply(reply) =
-                        crate::server_netdiag::server_diag().try_diag_key(
-                            &self.listener,
-                            &packet,
-                            &self.remote.to_string(),
-                        )
-                    {
-                        let _ = self.socket.send_to(&reply, self.remote);
-                    } else if crate::server_obfs::is_wrapped_rtp_packet(&packet) {
-                        crate::server_netdiag::server_diag()
-                            .note_auth_failure(&self.listener, &self.remote.to_string());
+                    match crate::server_netdiag::server_diag().try_diag_key(
+                        &self.listener,
+                        &packet,
+                        &self.remote.to_string(),
+                    ) {
+                        crate::server_netdiag::DiagProbeResult::Reply(reply) => {
+                            let _ = self.socket.send_to(&reply, self.remote);
+                        }
+                        crate::server_netdiag::DiagProbeResult::Consumed => {}
+                        crate::server_netdiag::DiagProbeResult::NotProbe => {
+                            if crate::server_obfs::is_wrapped_rtp_packet(&packet) {
+                                crate::server_netdiag::server_diag()
+                                    .note_auth_failure(&self.listener, &self.remote.to_string());
+                            }
+                        }
                     }
                 }
                 return Err(io::Error::new(io::ErrorKind::InvalidData, error));
