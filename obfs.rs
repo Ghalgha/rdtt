@@ -56,6 +56,16 @@ fn aead_cache() -> &'static Mutex<AeadCache> {
     AEAD_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+pub(crate) fn evict_aead(key: &[u8]) {
+    if key.len() != WRAP_KEY_LEN {
+        return;
+    }
+    let key_bytes: [u8; WRAP_KEY_LEN] = key.try_into().unwrap();
+    if let Ok(mut cache) = aead_cache().lock() {
+        cache.remove(&key_bytes);
+    }
+}
+
 fn get_aead(key: &[u8]) -> Result<Arc<ChaCha20Poly1305>, String> {
     if key.len() != WRAP_KEY_LEN {
         return Err(format!("obfs: key must be {WRAP_KEY_LEN} bytes"));
