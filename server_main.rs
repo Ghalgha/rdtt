@@ -382,7 +382,11 @@ async fn serve_admin_api(
     let private_key = rustls_pemfile::private_key(&mut key_reader)
         .map_err(|error| format!("admin TLS key: {error}"))?
         .ok_or_else(|| "admin TLS key: no private key found".to_string())?;
-    let mut tls_config = rustls::ServerConfig::builder()
+    let mut tls_config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+        .with_safe_default_protocol_versions()
+        .map_err(|error| format!("admin TLS configuration: {error}"))?
         .with_no_client_auth()
         .with_single_cert(certificates, private_key)
         .map_err(|error| format!("admin TLS certificate: {error}"))?;
