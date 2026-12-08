@@ -40,6 +40,7 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 wreq = { version = "5", features = ["json"] }
 wreq-util = "2"
+wgproxyrs = "0.3.0"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 
 [[bin]]
