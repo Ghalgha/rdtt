@@ -157,6 +157,9 @@ fn dial_turn_conn_resolved(
     let bind_addr = if address.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
     let socket = UdpSocket::bind(bind_addr)?;
     socket.connect(address)?;
+    let socket_ref = socket2::SockRef::from(&socket);
+    let _ = socket_ref.set_recv_buffer_size(crate::listen::SOCKET_BUF_SIZE);
+    let _ = socket_ref.set_send_buffer_size(crate::listen::SOCKET_BUF_SIZE);
     socket.set_read_timeout(Some(Duration::from_millis(100)))?;
     Ok(Arc::new(ConnectedUdpPacketConn::new(socket)))
 }
