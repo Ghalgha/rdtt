@@ -75,7 +75,7 @@ pub fn parse_wg_quick(config: &str) -> Result<WgQuickConfig, String> {
                     }
                 },
                 "mtu" => {
-                    let mtu = value.parse::<i32>().map_err(|_| format!("MTU {value:?}: invalid"))?;
+                    let mtu = value.parse::<isize>().map_err(|_| format!("MTU {value:?}: invalid"))?;
                     if mtu < 576 { return Err(format!("MTU {value:?}: invalid")); }
                     cfg.mtu = mtu as usize;
                 },
