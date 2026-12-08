@@ -9,7 +9,7 @@ use crate::creds_teams_store::TurnCredentials;
 use crate::obfs::{self, ObfsConfig, ReplayWindow};
 use crate::rtp_streams::{ObfsState, obfs_has_extension, obfs_peer_accepts_dual};
 use crate::turn_client::{TurnClient, TurnError, TurnRelay};
-use crate::turn_endpoint::{allocate_turn_relay, TurnParams};
+use crate::turn_endpoint::{connect_turn_client_for_peer, TurnParams};
 
 #[derive(Debug)]
 pub enum TurnSessionError {
@@ -174,16 +174,29 @@ impl TurnSession {
             }
         }
 
-        let allocation = tokio::task::spawn_blocking(move || {
-            allocate_turn_relay(&params, &credentials, session_index, peer)
+        let client = tokio::task::spawn_blocking(move || {
+            connect_turn_client_for_peer(&params, &credentials, session_index, peer)
         })
         .await
         .map_err(|error| TurnSessionError::Task(error.to_string()))?
         .map_err(TurnSessionError::Turn)?;
 
+        if cancellation.is_cancelled() {
+            client.close();
+            return Err(TurnSessionError::Credentials(
+                "credential request cancelled".to_owned(),
+            ));
+        }
+
+        let allocation_client = Arc::clone(&client);
+        let relay = tokio::task::spawn_blocking(move || allocation_client.allocate_udp())
+            .await
+            .map_err(|error| TurnSessionError::Task(error.to_string()))?
+            .map_err(TurnSessionError::Turn)?;
+
         Ok(Self {
-            client: allocation.0,
-            relay: Arc::new(allocation.1),
+            client,
+            relay: Arc::new(relay),
         })
     }
 
@@ -229,7 +242,7 @@ impl TurnSession {
                 tokio::select! {
                     _ = cancellation.cancelled() => return,
                     _ = ticker.tick() => {
-                        let _ = client.send_binding_request();
+                        let _ = tokio::task::spawn_blocking(move || client.send_binding_request()).await;
                     }
                 }
             }
