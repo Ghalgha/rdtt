@@ -202,14 +202,40 @@ pub fn handle_direct_connection(
     let remote = connection.remote_addr_string();
 
     let password = extract_password(&first_packet);
-    let action = handle_initial_packet(
-        running,
-        &first_packet,
-        crate::server_obfs::connection_credential_matches(
-            Some(&local), Some(&remote), &password,
-        ),
-        dns,
+    let credential_matches = crate::server_obfs::connection_credential_matches(
+        Some(&local), Some(&remote), &password,
     );
+    let action = match parse_initial_request(&first_packet) {
+        InitialRequest::GetConfig { client_port, device_id, password } => {
+            if !credential_matches {
+                let _ = connection.write_packet_stream(b"DENIED:wrong_password");
+                return Ok(());
+            }
+            match wireguard_auth::handle_get_config_with_wg_and_reply(
+                running,
+                &device_id,
+                &password,
+                &client_port,
+                dns,
+                |reply| {
+                    let _ = connection.write_packet_stream(reply);
+                },
+            ) {
+                GetConfigResult::Config { .. } => ConnectionAction::AwaitPacket {
+                    device_id,
+                    password,
+                    timeout_secs: 300,
+                },
+                GetConfigResult::Denied(_) | GetConfigResult::NoConfig => return Ok(()),
+            }
+        }
+        _ => handle_initial_packet(
+            running,
+            &first_packet,
+            credential_matches,
+            dns,
+        ),
+    };
 
     let (device_id, authenticated_password) = match action {
         ConnectionAction::Reply(reply) => {
