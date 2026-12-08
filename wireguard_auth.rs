@@ -127,6 +127,39 @@ pub fn handle_auth(
     AuthResult::Authorized
 }
 
+pub fn handle_get_config_with_wg_and_reply<F>(
+    running: &crate::wireguard::RunningWireGuard,
+    device_id: &str,
+    password: &str,
+    client_port: &str,
+    dns: &str,
+    send_reply: F,
+) -> GetConfigResult
+where
+    F: FnOnce(&[u8]),
+{
+    let mut db = server_runtime::runtime().db.lock().unwrap();
+    let result = handle_get_config(
+        &mut db,
+        device_id,
+        password,
+        client_port,
+        dns,
+        &running.keys.server_public,
+    );
+
+    if let GetConfigResult::Config { text, device } = &result {
+        let _ = crate::wireguard::upsert_peer(running, device);
+        send_reply(text.as_bytes());
+    } else if let GetConfigResult::Denied(reason) = &result {
+        send_reply(reason.as_bytes());
+    } else {
+        send_reply(b"NOCONF");
+    }
+
+    result
+}
+
 pub fn handle_get_config_with_wg(
     running: &crate::wireguard::RunningWireGuard,
     device_id: &str,
