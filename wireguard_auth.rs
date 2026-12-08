@@ -127,7 +127,7 @@ pub fn handle_auth(
     AuthResult::Authorized
 }
 
-pub async fn handle_get_config_with_wg(
+pub fn handle_get_config_with_wg(
     running: &crate::wireguard::RunningWireGuard,
     device_id: &str,
     password: &str,
