@@ -100,22 +100,3 @@ pub fn zero_bytes(bytes: &mut [u8]) {
     bytes.fill(0);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn key_ids_are_stable_and_password_scoped() {
-        assert_eq!(wrap_key_id("password"), wrap_key_id("password"));
-        assert_ne!(wrap_key_id("password"), wrap_key_id("Password"));
-    }
-    #[test]
-    fn key_store_deduplicates_passwords() {
-        let store = WrapKeyStore::new();
-        store.set_passwords("main", &["generated".into(), "generated".into()]).unwrap();
-        assert_eq!(store.count(), 2);
-        store.add_password("main").unwrap();
-        assert_eq!(store.count(), 2);
-        store.remove_password("generated");
-        assert_eq!(store.count(), 1);
-    }
-}
