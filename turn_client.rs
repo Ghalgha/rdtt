@@ -569,8 +569,7 @@ impl TurnRelayInner {
     }
 
     fn start_refresh_timers(self: &Arc<Self>) {
-        let allocation_interval = (*self.lifetime.lock().unwrap_or_else(|e| e.into_inner()) / 2)
-            .max(Duration::from_secs(1));
+        let allocation_interval = *self.lifetime.lock().unwrap_or_else(|e| e.into_inner()) / 2;
         let weak = Arc::downgrade(self);
         thread::spawn(move || loop {
             thread::sleep(allocation_interval);
