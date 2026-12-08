@@ -40,6 +40,7 @@ smoltcp = { version = "0.14.0", default-features = false, features = ["std", "al
 subtle = "2"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
+tower-http = { version = "0.6", features = ["timeout"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 wreq = { version = "5", features = ["json"] }
