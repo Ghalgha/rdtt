@@ -306,6 +306,13 @@ async fn run() -> Result<(), String> {
     eprintln!("[КЛИЕНТ] Воркеров: {worker_count} (групп: {group_count}, по {group_size})");
     eprintln!("[КЛИЕНТ] Хешей: {}", hashes.len());
     eprintln!("[КЛИЕНТ] Слушаю {listen_addr}, сервер {peer_text}");
+    eprintln!("[КЛИЕНТ] Режим: {active_mode}");
+    if socks_mode {
+        eprintln!("[КЛИЕНТ] SOCKS5: {socks_addr}");
+        if socks_auth {
+            eprintln!("[КЛИЕНТ] SOCKS5: авторизация по логину и паролю включена");
+        }
+    }
     eprintln!("[КЛИЕНТ] TURN-транспорт: {}", params.transport.to_uppercase());
     eprintln!("[КЛИЕНТ] Device ID: {device_id}");
     eprintln!("[WRAP] RTP AEAD, ключ из пароля профиля");
