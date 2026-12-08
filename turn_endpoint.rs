@@ -1,3 +1,11 @@
+use std::io;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::dispatcher::PacketConn;
+use crate::turn_tcp_conn::StunConn;
+
 pub const TURN_TRANSPORT_UDP: &str = "udp";
 pub const TURN_TRANSPORT_TCP: &str = "tcp";
 pub const DEFAULT_TURN_PORT: &str = "3478";
@@ -89,6 +97,53 @@ pub fn select_turn_target(tp: &TurnParams, entries: &[String], idx: isize) -> Re
         if !p.is_empty() { port = p; }
     }
     Ok(TurnTarget { addr: join_host_port(&host, &port), transport: normalize_turn_transport(&tp.transport) })
+}
+
+
+pub const TURN_DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub struct ConnectedUdpPacketConn {
+    socket: UdpSocket,
+}
+
+impl ConnectedUdpPacketConn {
+    pub fn new(socket: UdpSocket) -> Self { Self { socket } }
+}
+
+impl PacketConn for ConnectedUdpPacketConn {
+    fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        self.socket.recv_from(buffer)
+    }
+
+    fn send_to(&self, buffer: &[u8], _address: SocketAddr) -> io::Result<usize> {
+        self.socket.send(buffer)
+    }
+
+    #[cfg(unix)]
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        use std::os::fd::AsRawFd;
+        self.socket.as_raw_fd()
+    }
+}
+
+/// Opens the control transport used by the TURN client. TCP carries STUN and
+/// ChannelData frames through the Pion-compatible STUNConn adapter.
+pub fn dial_turn_conn(target: &TurnTarget, timeout: Duration) -> io::Result<Arc<dyn PacketConn>> {
+    let address = target.addr.to_socket_addrs()?.next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "TURN address did not resolve"))?;
+    if target.transport == TURN_TRANSPORT_TCP {
+        let stream = TcpStream::connect_timeout(&address, timeout)?;
+        stream.set_nodelay(true)?;
+        return Ok(Arc::new(StunConn::new(stream)));
+    }
+    let bind_addr = if address.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+    let socket = UdpSocket::bind(bind_addr)?;
+    socket.connect(address)?;
+    Ok(Arc::new(ConnectedUdpPacketConn::new(socket)))
+}
+
+pub fn dial_turn_conn_default(target: &TurnTarget) -> io::Result<Arc<dyn PacketConn>> {
+    dial_turn_conn(target, TURN_DIAL_TIMEOUT)
 }
 
 #[cfg(test)]
