@@ -280,3 +280,17 @@ pub async fn sync_persisted_peers(
     }
     Ok(())
 }
+
+pub async fn remove_peer_by_public_key(
+    _running: &RunningWireGuard,
+    public_key_base64: &str,
+) -> Result<(), String> {
+    if public_key_base64.is_empty() {
+        return Ok(());
+    }
+    let public_key = crate::server_keys::base64_to_hex(public_key_base64)?;
+    send_uapi_set(
+        crate::server_core::WG_IFACE_NAME,
+        &format!("public_key={public_key}\nremove=true\n\n"),
+    )
+}
