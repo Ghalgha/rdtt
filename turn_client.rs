@@ -75,6 +75,7 @@ pub struct TurnClient {
     config: TurnClientConfig,
     transactions: TransactionMap,
     listening: AtomicBool,
+    allocation_lock: Mutex<()>,
     relay: RwLock<Option<Weak<TurnRelayInner>>>,
 }
 
@@ -85,6 +86,7 @@ impl TurnClient {
             config,
             transactions: TransactionMap::new(),
             listening: AtomicBool::new(false),
+            allocation_lock: Mutex::new(()),
             relay: RwLock::new(None),
         })
     }
@@ -105,7 +107,8 @@ impl TurnClient {
                     }
                 };
                 if client.handle_inbound(&buffer[..size], from).is_err() {
-                    continue;
+                    client.listening.store(false, Ordering::Release);
+                    break;
                 }
             }
         });
@@ -255,6 +258,7 @@ impl TurnClient {
     }
 
     pub fn allocate_udp(self: &Arc<Self>) -> Result<TurnRelay, TurnError> {
+        let _allocation_guard = self.allocation_lock.lock().unwrap_or_else(|e| e.into_inner());
         if self.relay.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(Weak::upgrade).is_some() {
             return Err(TurnError::AlreadyAllocated);
         }
@@ -305,6 +309,8 @@ impl TurnClient {
 
 struct Permission {
     addr: SocketAddr,
+    permitted: AtomicBool,
+    lock: Mutex<()>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -358,7 +364,7 @@ struct TurnRelayInner {
     realm: String,
     nonce: Mutex<String>,
     lifetime: Mutex<Duration>,
-    permissions: Mutex<HashMap<IpAddr, Permission>>,
+    permissions: Mutex<HashMap<IpAddr, Arc<Permission>>>,
     bindings: Mutex<BindingManager>,
     read_tx: mpsc::SyncSender<(Vec<u8>, SocketAddr)>,
     read_rx: Mutex<mpsc::Receiver<(Vec<u8>, SocketAddr)>>,
@@ -426,8 +432,6 @@ impl TurnRelayInner {
                 }
                 return Err(TurnError::Protocol(format!("CreatePermission error {code}: {reason}")));
             }
-            let mut permissions = self.permissions.lock().unwrap_or_else(|e| e.into_inner());
-            for peer in peers { permissions.insert(peer.ip(), Permission { addr: *peer }); }
             return Ok(());
         }
         Err(last_error.unwrap_or_else(|| TurnError::Protocol("CreatePermission retries exhausted".into())))
@@ -578,19 +582,33 @@ impl TurnRelayInner {
 
     fn close(&self) -> Result<(), TurnError> {
         if self.closed.swap(true, Ordering::AcqRel) { return Err(TurnError::Closed); }
-        let result = self.refresh_with_retries(Duration::ZERO, true);
         if let Some(client) = self.client.upgrade() {
             *client.relay.write().unwrap_or_else(|e| e.into_inner()) = None;
         }
+        let result = self.refresh_with_retries(Duration::ZERO, true);
         let _ = self.read_tx.try_send((Vec::new(), self.relayed_addr));
         result
     }
 
     fn write_to(self: &Arc<Self>, payload: &[u8], peer: SocketAddr) -> Result<usize, TurnError> {
         if self.closed.load(Ordering::Acquire) { return Err(TurnError::Closed); }
-        let permitted = self.permissions.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&peer.ip());
-        if !permitted {
-            self.create_permissions(&[peer])?;
+        let permission = {
+            let mut permissions = self.permissions.lock().unwrap_or_else(|e| e.into_inner());
+            permissions.entry(peer.ip()).or_insert_with(|| Arc::new(Permission {
+                addr: peer,
+                permitted: AtomicBool::new(false),
+                lock: Mutex::new(()),
+            })).clone()
+        };
+        {
+            let _permission_guard = permission.lock.lock().unwrap_or_else(|e| e.into_inner());
+            if !permission.permitted.load(Ordering::Acquire) {
+                if let Err(error) = self.create_permissions(&[peer]) {
+                    self.permissions.lock().unwrap_or_else(|e| e.into_inner()).remove(&peer.ip());
+                    return Err(error);
+                }
+                permission.permitted.store(true, Ordering::Release);
+            }
         }
         let binding = self.bindings.lock().unwrap_or_else(|e| e.into_inner()).by_peer(peer);
         let state = *binding.state.lock().unwrap_or_else(|e| e.into_inner());
