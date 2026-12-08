@@ -4,6 +4,42 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+/// Processes one line from the Go client's stdin control channel.
+/// Returns true when the caller must stop reading stdin.
+pub fn handle_stdin_line(
+    raw_line: &str,
+    pause_flag: &AtomicI32,
+    cancellation: &CancellationToken,
+) -> bool {
+    let line = raw_line.trim();
+    if !line.contains("error:tunnel stopped") {
+        eprintln!("[STDIN] {line}");
+    }
+    match line {
+        "PAUSE" => pause_flag.store(1, Ordering::SeqCst),
+        "RESUME" => pause_flag.store(0, Ordering::SeqCst),
+        "SCREEN_OFF" => crate::liveness::LOW_POWER_MODE.store(true, Ordering::SeqCst),
+        "SCREEN_ON" => crate::liveness::LOW_POWER_MODE.store(false, Ordering::SeqCst),
+        "STOP" => {
+            cancellation.cancel();
+            return true;
+        }
+        _ if line.starts_with("CAPTCHA_RESULT|") => {
+            let result = &line["CAPTCHA_RESULT|".len()..];
+            crate::captcha_mode::drain_captcha_result();
+            crate::captcha_mode::send_captcha_result(result.to_owned());
+            eprintln!("[КАПЧА] Ответ из приложения получен");
+        }
+        _ if line.starts_with("TURN_CREDS|") => {
+            if let Err(error) = crate::vk_account::handle_turn_creds_stdin_line(line) {
+                eprintln!("{error}");
+            }
+        }
+        _ => {}
+    }
+    false
+}
+
 /// Classifies hash-check failures using the same precedence as go_client/main.go.
 pub fn classify_hash_check_error(error: Option<&str>) -> (&'static str, String) {
     let Some(error) = error else {
