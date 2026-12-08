@@ -278,8 +278,11 @@ impl TurnClient {
         }
         let mut anonymous = self.new_message(METHOD_ALLOCATE, CLASS_REQUEST)?;
         anonymous.add(ATTR_REQUESTED_TRANSPORT, turn_stun::requested_transport(17));
-        if self.config.requested_address_family == Some(2) {
-            anonymous.add(ATTR_REQUESTED_ADDRESS_FAMILY, turn_stun::requested_address_family(true));
+        if let Some(family) = self.config.requested_address_family {
+            if family != 1 && family != 2 {
+                return Err(TurnError::Protocol(format!("invalid RequestedAddressFamily {family}")));
+            }
+            anonymous.add(ATTR_REQUESTED_ADDRESS_FAMILY, turn_stun::requested_address_family(family == 2));
         }
         anonymous.add_fingerprint()?;
         let first = self.perform_transaction(anonymous, false)?;
@@ -293,8 +296,8 @@ impl TurnClient {
         authenticated.add_text(ATTR_REALM, &realm)?;
         authenticated.add_text(ATTR_NONCE, &nonce)?;
         authenticated.add_long_term_integrity(&self.config.username, &realm, &self.config.password)?;
-        if self.config.requested_address_family == Some(2) {
-            authenticated.add(ATTR_REQUESTED_ADDRESS_FAMILY, turn_stun::requested_address_family(true));
+        if let Some(family) = self.config.requested_address_family {
+            authenticated.add(ATTR_REQUESTED_ADDRESS_FAMILY, turn_stun::requested_address_family(family == 2));
         }
         authenticated.add_fingerprint()?;
         let result = self.perform_transaction(authenticated, false)?;
@@ -736,6 +739,39 @@ impl TurnRelay {
     pub fn close(&self) -> Result<(), TurnError> { self.inner.close() }
 }
 
+
+
+impl PacketConn for TurnRelay {
+    fn recv_from(&self, buffer: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
+        self.read_from(buffer, None).map_err(|error| {
+            let kind = match &error {
+                TurnError::ReadTimeout => std::io::ErrorKind::TimedOut,
+                TurnError::Closed => std::io::ErrorKind::BrokenPipe,
+                TurnError::Io(io_error) => io_error.kind(),
+                _ => std::io::ErrorKind::InvalidData,
+            };
+            std::io::Error::new(kind, error.to_string())
+        })
+    }
+
+    fn send_to(&self, buffer: &[u8], address: SocketAddr) -> std::io::Result<usize> {
+        self.write_to(buffer, address).map_err(|error| {
+            let kind = match &error {
+                TurnError::Closed => std::io::ErrorKind::BrokenPipe,
+                TurnError::Io(io_error) => io_error.kind(),
+                _ => std::io::ErrorKind::Other,
+            };
+            std::io::Error::new(kind, error.to_string())
+        })
+    }
+
+    #[cfg(unix)]
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.inner.client.upgrade()
+            .map(|client| client.conn.as_raw_fd())
+            .unwrap_or(-1)
+    }
+}
 
 #[cfg(test)]
 mod tests {
