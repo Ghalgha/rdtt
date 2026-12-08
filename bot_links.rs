@@ -151,3 +151,52 @@ mod tests {
         assert_eq!(value["diagKey"], "diag-token");
     }
 }
+
+
+#[cfg(test)]
+mod source_link_compatibility_tests {
+    use super::*;
+
+    struct TestDiagnostics;
+    impl ServerDiagnostics for TestDiagnostics {
+        fn port(&self, listener: &str) -> i32 {
+            match listener {
+                "dtls" => 56010,
+                "raw" => 56003,
+                _ => 0,
+            }
+        }
+        fn token(&self) -> String {
+            "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8".to_owned()
+        }
+    }
+
+    #[test]
+    fn diagnostic_link_carries_server_port_key_and_escaped_values() {
+        let link = build_qwdtt_link(
+            "Имя & co",
+            "203.0.113.5",
+            "hash1,hash2",
+            "p@ss word",
+            &TestDiagnostics,
+        );
+        let url = url::Url::parse(&link).unwrap();
+        assert_eq!(url.scheme(), "qwdtt");
+        assert_eq!(url.host_str(), Some("config"));
+        let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(query.get("peer").map(String::as_str), Some("203.0.113.5:56010"));
+        assert_eq!(
+            query.get("dk").map(String::as_str),
+            Some("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        );
+        assert_eq!(query.get("pass").map(String::as_str), Some("p@ss word"));
+        assert_eq!(query.get("name").map(String::as_str), Some("Имя & co"));
+        assert_eq!(query.get("raw").map(String::as_str), Some("56003"));
+
+        let conf = build_qwdtt_conf("My \"srv\"", "203.0.113.5", "h", "p", &TestDiagnostics);
+        let value: serde_json::Value = serde_json::from_slice(&conf).unwrap();
+        assert_eq!(value["peer"], "203.0.113.5:56010");
+        assert_eq!(value["diagKey"], TestDiagnostics.token());
+        assert_eq!(value["name"], "My \"srv\"");
+    }
+}
