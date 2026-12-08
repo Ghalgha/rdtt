@@ -276,7 +276,7 @@ pub async fn run_ping(
     link: &str,
     stream_id: i64,
 ) -> Result<i64, String> {
-    use crate::dtls_transport::{DatagramIo, DtlsIo};
+    use crate::dtls_transport::{DatagramIo, DtlsIo, RawTurnDatagram};
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -312,7 +312,7 @@ pub async fn run_ping(
                     .map_err(|error| error.to_string())?,
             ) as Arc<dyn DatagramIo>
         } else {
-            Arc::new(DtlsRawRelay::new(session.relay_arc())) as Arc<dyn DatagramIo>
+            Arc::new(RawTurnDatagram::new(session.relay_arc())) as Arc<dyn DatagramIo>
         };
         let dtls = DtlsIo::connect(
             transport,
