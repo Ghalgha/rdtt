@@ -203,15 +203,15 @@ fn remove_device_peer(device: &server_db::ClientDevice) {
 fn cleanup_expired_passwords_locked(db: &mut Database) -> usize {
     let now = server_db::unix_now();
     let expired: Vec<String> = db.passwords.iter()
-        .filter(|(_, entry)| server_db::is_password_expired(Some(entry), now))
+        .filter(|(_, entry)| entry.as_ref().is_none_or(|entry| server_db::is_password_expired(Some(entry), now)))
         .map(|(password, _)| password.clone())
         .collect();
     let mut removed = 0;
     for password in expired {
         credential_connections::disconnect_credential_connections(&password);
-        let mut ids = db.passwords.get(&password).and_then(|entry| entry.device_ids.clone()).unwrap_or_default();
+        let mut ids = db.passwords.get(&password).and_then(|entry| entry.as_ref()).and_then(|entry| entry.device_ids.clone()).unwrap_or_default();
         if ids.is_empty() {
-            if let Some(entry) = db.passwords.get(&password) {
+            if let Some(Some(entry)) = db.passwords.get(&password) {
                 if !entry.device_id.is_empty() && entry.device_id != "multi" {
                     ids.push(entry.device_id.clone());
                 }
@@ -259,7 +259,7 @@ async fn handle_passwords(request: Request<Body>) -> Response<Body> {
             cleanup_expired_passwords_locked(&mut db);
             let _ = server_runtime::save_db_locked(&db);
             let views: Vec<AdminPasswordView> = db.passwords.iter()
-                .map(|(password, entry)| to_admin_password_view(password, entry)).collect();
+                .filter_map(|(password, entry)| entry.as_ref().map(|entry| to_admin_password_view(password, entry))).collect();
             json_response(StatusCode::OK, "GET, POST", json!({"passwords": views}))
         }
         Method::POST => {
@@ -316,9 +316,9 @@ async fn handle_passwords(request: Request<Body>) -> Response<Body> {
                 ports,
                 ..PasswordEntry::default()
             };
-            db.passwords.insert(new_password.clone(), entry);
+            db.passwords.insert(new_password.clone(), Some(entry));
             let _ = server_runtime::save_db_locked(&db);
-            let view = to_admin_password_view(&new_password, db.passwords.get(&new_password).unwrap());
+            let view = to_admin_password_view(&new_password, db.passwords.get(&new_password).and_then(Option::as_ref).unwrap());
             json_response(StatusCode::OK, "GET, POST", serde_json::to_value(view).unwrap_or(Value::Null))
         }
         _ => admin_error(StatusCode::METHOD_NOT_ALLOWED, "GET, POST", "method not allowed"),
@@ -343,30 +343,30 @@ async fn handle_password_action(request: Request<Body>, action: &'static str) ->
     }
 
     let mut db = server_runtime::runtime().db.lock().unwrap();
-    let Some(entry) = db.passwords.get(&password).cloned() else {
+    let Some(Some(entry)) = db.passwords.get(&password).cloned() else {
         return admin_error(StatusCode::NOT_FOUND, "POST", "password not found");
     };
     match action {
         "deactivate" => {
-            if let Some(entry_mut) = db.passwords.get_mut(&password) {
+            if let Some(Some(entry_mut)) = db.passwords.get_mut(&password) {
                 entry_mut.is_deactivated = true;
             }
             credential_connections::disconnect_credential_connections(&password);
             remove_password_devices_from_wg(&db, &entry);
             server_runtime::server_wrap_keys().remove_password(&password);
             let _ = server_runtime::save_db_locked(&db);
-            let view = to_admin_password_view(&password, db.passwords.get(&password).unwrap());
+            let view = to_admin_password_view(&password, db.passwords.get(&password).and_then(Option::as_ref).unwrap());
             json_response(StatusCode::OK, "POST", serde_json::to_value(view).unwrap_or(Value::Null))
         }
         "activate" => {
             if server_runtime::server_wrap_keys().add_password(&password).is_err() {
                 return admin_error(StatusCode::INTERNAL_SERVER_ERROR, "POST", "failed to activate password");
             }
-            if let Some(entry_mut) = db.passwords.get_mut(&password) {
+            if let Some(Some(entry_mut)) = db.passwords.get_mut(&password) {
                 entry_mut.is_deactivated = false;
             }
             let _ = server_runtime::save_db_locked(&db);
-            let view = to_admin_password_view(&password, db.passwords.get(&password).unwrap());
+            let view = to_admin_password_view(&password, db.passwords.get(&password).and_then(Option::as_ref).unwrap());
             json_response(StatusCode::OK, "POST", serde_json::to_value(view).unwrap_or(Value::Null))
         }
         "delete" => {
@@ -409,7 +409,7 @@ async fn handle_update_password(request: Request<Body>) -> Response<Body> {
         return admin_error(StatusCode::BAD_REQUEST, "POST", "password is required");
     }
     let mut db = server_runtime::runtime().db.lock().unwrap();
-    let Some(entry) = db.passwords.get_mut(&password) else {
+    let Some(Some(entry)) = db.passwords.get_mut(&password) else {
         return admin_error(StatusCode::NOT_FOUND, "POST", "password not found");
     };
     if let Some(label) = form.get("label") { entry.label = label.clone(); }
@@ -429,7 +429,7 @@ async fn handle_update_password(request: Request<Body>) -> Response<Body> {
         entry.expires_at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64 + parsed * 24 * 60 * 60;
     }
     let _ = server_runtime::save_db_locked(&db);
-    let view = to_admin_password_view(&password, db.passwords.get(&password).unwrap());
+    let view = to_admin_password_view(&password, db.passwords.get(&password).and_then(Option::as_ref).unwrap());
     json_response(StatusCode::OK, "POST", serde_json::to_value(view).unwrap_or(Value::Null))
 }
 
@@ -454,7 +454,7 @@ async fn handle_unbind_device(request: Request<Body>) -> Response<Body> {
         return admin_error(StatusCode::BAD_REQUEST, "POST", "device_id is required");
     }
     let mut db = server_runtime::runtime().db.lock().unwrap();
-    let Some(_entry) = db.passwords.get(&password) else {
+    let Some(Some(_entry)) = db.passwords.get(&password) else {
         return admin_error(StatusCode::NOT_FOUND, "POST", "password not found");
     };
     credential_connections::disconnect_credential_device_connections(&password, &device_id);
@@ -465,7 +465,7 @@ async fn handle_unbind_device(request: Request<Body>) -> Response<Body> {
         }
     }
     let _ = server_runtime::save_db_locked(&db);
-    let view = to_admin_password_view(&password, db.passwords.get(&password).unwrap());
+    let view = to_admin_password_view(&password, db.passwords.get(&password).and_then(Option::as_ref).unwrap());
     json_response(StatusCode::OK, "POST", serde_json::to_value(view).unwrap_or(Value::Null))
 }
 
