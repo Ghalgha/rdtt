@@ -430,22 +430,42 @@ async fn handle_socks5_connection(
 
     // armon/go-socks5 returns on the first non-nil copy error; a clean EOF
     // half-closes that direction and waits for the other direction to finish.
-    tokio::select! {
+    let relay_result = tokio::select! {
         result = &mut upload => {
             match result {
-                Ok(Ok(())) => { let _ = (&mut download).await; }
-                Ok(Err(_)) | Err(_) => download.abort(),
+                Ok(Ok(())) => match (&mut download).await {
+                    Ok(result) => result,
+                    Err(error) => Err(io::Error::new(io::ErrorKind::Other, error)),
+                },
+                Ok(Err(error)) => {
+                    download.abort();
+                    Err(error)
+                }
+                Err(error) => {
+                    download.abort();
+                    Err(io::Error::new(io::ErrorKind::Other, error))
+                }
             }
         }
         result = &mut download => {
             match result {
-                Ok(Ok(())) => { let _ = (&mut upload).await; }
-                Ok(Err(_)) | Err(_) => upload.abort(),
+                Ok(Ok(())) => match (&mut upload).await {
+                    Ok(result) => result,
+                    Err(error) => Err(io::Error::new(io::ErrorKind::Other, error)),
+                },
+                Ok(Err(error)) => {
+                    upload.abort();
+                    Err(error)
+                }
+                Err(error) => {
+                    upload.abort();
+                    Err(io::Error::new(io::ErrorKind::Other, error))
+                }
             }
         }
-    }
+    };
 
-    Ok(())
+    relay_result
 }
 
 
