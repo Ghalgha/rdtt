@@ -44,13 +44,13 @@ fn generated_owner<'a>(db: &'a mut Database, id: &str, device: &mut ClientDevice
     let owner = if !device.owner_id.is_empty() {
         device.owner_id.clone()
     } else {
-        let mut matches = db.passwords.iter().filter(|(_, e)| password_entry_has_device(Some(e), id)).map(|(p, _)| wrap_key_id(p));
+        let mut matches = db.passwords.iter().filter(|(_, e)| e.as_ref().is_some_and(|entry| password_entry_has_device(Some(entry), id))).map(|(p, _)| wrap_key_id(p));
         let first = matches.next()?;
         if matches.next().is_some() { return None; }
         device.owner_id = first.clone();
         first
     };
-    db.passwords.iter_mut().find(|(p, e)| wrap_key_id(p) == owner && password_entry_has_device(Some(e), id)).map(|(_, e)| e)
+    db.passwords.iter_mut().find(|(p, e)| wrap_key_id(p) == owner && e.as_ref().is_some_and(|entry| password_entry_has_device(Some(entry), id))).and_then(|(_, e)| e.as_mut())
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
