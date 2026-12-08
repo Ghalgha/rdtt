@@ -29,19 +29,10 @@ impl<T: PacketConnection> PacketConnection for std::sync::Arc<T> {
 }
 
 fn is_network_error(error: &io::Error) -> bool {
-    error.raw_os_error().is_some()
-        || matches!(
-            error.kind(),
-            io::ErrorKind::AddrInUse
-                | io::ErrorKind::AddrNotAvailable
-                | io::ErrorKind::ConnectionAborted
-                | io::ErrorKind::ConnectionRefused
-                | io::ErrorKind::ConnectionReset
-                | io::ErrorKind::Interrupted
-                | io::ErrorKind::NotConnected
-                | io::ErrorKind::TimedOut
-                | io::ErrorKind::WouldBlock
-        )
+    matches!(
+        error.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::UnexpectedEof
+    )
 }
 
 pub trait PacketConnection: Send + Sync {
