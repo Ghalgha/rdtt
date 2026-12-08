@@ -426,10 +426,15 @@ async fn handle_socks5_connection(
 
     // proxy(conn, target): target -> client. EOF half-closes the client write side.
     let mut download = tokio::spawn(async move {
-        while let Some(buffer) = from_tunnel.recv().await {
-            client_write.write_all(&buffer).await?;
-        }
-        client_write.shutdown().await
+        let copy_result = async {
+            while let Some(buffer) = from_tunnel.recv().await {
+                client_write.write_all(&buffer).await?;
+            }
+            Ok::<(), io::Error>(())
+        }.await;
+        // armon/go-socks5 ignores the CloseWrite error after io.Copy.
+        let _ = client_write.shutdown().await;
+        copy_result
     });
 
     // armon/go-socks5 returns on the first non-nil copy error; a clean EOF
