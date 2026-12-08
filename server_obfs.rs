@@ -106,7 +106,6 @@ impl WrapPacketSession {
         let mut state = new_obfs_state()
             .map_err(|error| format!("wrap: random state: {error}"))?;
         state.announce_dual();
-        zero_bytes(&mut self.key);
         self.key = key;
         self.key_id = key_id.clone();
         self.binding_id = wrap_connection_binding_id(Some(local), Some(remote));
