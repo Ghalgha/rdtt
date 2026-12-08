@@ -205,9 +205,6 @@ async fn run() -> Result<(), String> {
     if hashes.is_empty() {
         return Err("[КЛИЕНТ] Нужен -vk".to_owned());
     }
-    if active_mode == "socks" {
-        return Err(format!("SOCKS5 userspace WireGuard/netstack on {socks_addr} is not yet ported"));
-    }
     let peer = resolve_peer(&peer_text)?;
     let password = args.get("password", "");
     if password.is_empty() {
@@ -270,6 +267,10 @@ async fn run() -> Result<(), String> {
         }
         println!("PING_ERROR|All hashes failed. Last error: {last_error}");
         std::process::exit(1);
+    }
+
+    if active_mode == "socks" {
+        return Err(format!("SOCKS5 userspace WireGuard/netstack on {socks_addr} is not yet ported"));
     }
 
     let listen_addr = args.get("listen", "127.0.0.1:9000");
