@@ -1,5 +1,81 @@
 use crate::wireguard::RunningWireGuard;
+use std::io::{self, Read, Write};
+use std::net::SocketAddr;
+use std::time::Duration;
 use crate::wireguard_auth::{self, AuthResult, GetConfigResult};
+
+pub trait PacketConnection: Send + Sync {
+    fn read_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)>;
+    fn write_to(&self, buffer: &[u8], address: SocketAddr) -> io::Result<usize>;
+    fn local_addr(&self) -> io::Result<SocketAddr>;
+    fn set_deadline(&self, deadline: Option<Duration>) -> io::Result<()>;
+    fn set_read_deadline(&self, deadline: Option<Duration>) -> io::Result<()>;
+    fn set_write_deadline(&self, deadline: Option<Duration>) -> io::Result<()>;
+    fn close(&self);
+}
+
+pub struct DirectConnection<P: PacketConnection> {
+    packet_conn: P,
+    remote_addr: SocketAddr,
+}
+
+impl<P: PacketConnection> DirectConnection<P> {
+    pub fn new(packet_conn: P, remote_addr: SocketAddr) -> Self {
+        Self { packet_conn, remote_addr }
+    }
+
+    pub fn remote_addr(&self) -> SocketAddr {
+        self.remote_addr
+    }
+}
+
+impl<P: PacketConnection> Read for DirectConnection<P> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.packet_conn.read_from(buffer) {
+                Ok((count, _)) => return Ok(count),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock
+                    || error.kind() == io::ErrorKind::TimedOut
+                    || error.kind() == io::ErrorKind::Interrupted => return Err(error),
+                Err(_) => continue,
+            }
+        }
+    }
+}
+
+impl<P: PacketConnection> Write for DirectConnection<P> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.packet_conn.write_to(buffer, self.remote_addr)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<P: PacketConnection> crate::credential_connections::CredentialConnection for DirectConnection<P> {
+    fn close(&self) {
+        self.packet_conn.close();
+    }
+}
+
+impl<P: PacketConnection> DirectConnection<P> {
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.packet_conn.local_addr()
+    }
+
+    pub fn set_deadline(&self, deadline: Option<Duration>) -> io::Result<()> {
+        self.packet_conn.set_deadline(deadline)
+    }
+
+    pub fn set_read_deadline(&self, deadline: Option<Duration>) -> io::Result<()> {
+        self.packet_conn.set_read_deadline(deadline)
+    }
+
+    pub fn set_write_deadline(&self, deadline: Option<Duration>) -> io::Result<()> {
+        self.packet_conn.set_write_deadline(deadline)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InitialRequest {
