@@ -501,3 +501,157 @@ mod probe_tests {
         assert!(!state.admit(&stale, now));
     }
 }
+
+
+#[cfg(test)]
+mod server_probe_compatibility_tests {
+    use super::*;
+    use crate::obfs::{unwrap_packet, wrap_packet};
+    use crate::wrap::derive_wrap_key;
+    use crate::wrap_key_store::wrap_key_id;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    static DATABASE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn install_test_database() -> Database {
+        let now = server_db::unix_now();
+        let mut passwords = HashMap::new();
+        passwords.insert(
+            "good".to_owned(),
+            PasswordEntry {
+                max_devices: 1,
+                device_ids: Some(vec!["dev-1".to_owned()]),
+                ..Default::default()
+            },
+        );
+        passwords.insert(
+            "old".to_owned(),
+            PasswordEntry {
+                max_devices: 1,
+                expires_at: now - 3600,
+                ..Default::default()
+            },
+        );
+        passwords.insert(
+            "off".to_owned(),
+            PasswordEntry {
+                max_devices: 1,
+                is_deactivated: true,
+                ..Default::default()
+            },
+        );
+        passwords.insert(
+            "full".to_owned(),
+            PasswordEntry {
+                max_devices: 1,
+                device_ids: Some(vec!["someone-else".to_owned()]),
+                ..Default::default()
+            },
+        );
+        passwords.insert(
+            "roomy".to_owned(),
+            PasswordEntry {
+                max_devices: 3,
+                device_ids: Some(vec!["x".to_owned()]),
+                ..Default::default()
+            },
+        );
+        let database = Database {
+            main_password: "main-pass".to_owned(),
+            passwords,
+            ..Default::default()
+        };
+        let mut current = crate::server_runtime::runtime().db.lock().unwrap();
+        std::mem::replace(&mut *current, database)
+    }
+
+    fn request(index: u8, pass_id: &str, device: &str) -> DiagRequest {
+        DiagRequest {
+            nonce: format!("{:032x}", index),
+            time: server_db::unix_now(),
+            pass_id: pass_id.to_owned(),
+            device: device.to_owned(),
+            ..DiagRequest::default()
+        }
+    }
+
+    fn unwrap_reply(key: &[u8], wire: &[u8]) -> DiagReply {
+        let mut plain = vec![0u8; 2048];
+        let size = unwrap_packet(key, wire, &mut plain).unwrap();
+        assert!(plain[..size].starts_with(DIAG_REPLY_MAGIC.as_bytes()));
+        serde_json::from_slice(&plain[DIAG_REPLY_MAGIC.len()..size]).unwrap()
+    }
+
+    #[test]
+    fn password_key_probe_returns_diagnostic_status_and_listener_ports() {
+        let _guard = DATABASE_TEST_LOCK.lock().unwrap();
+        let previous = install_test_database();
+        let state = DiagState::default();
+        state.configure(&(0u8..32).collect::<Vec<_>>()).unwrap();
+        state.set_port("dtls", "0.0.0.0:56000");
+        state.set_port("raw", "0.0.0.0:56003");
+
+        let password_key = derive_wrap_key("good").unwrap();
+        let key_id = format!("pass:{}", wrap_key_id("good"));
+        let reply = state
+            .answer_diag_probe(
+                "dtls",
+                &[0x80, 111],
+                &request(1, "", "dev-1"),
+                &password_key,
+                &key_id,
+                "127.0.0.1:40000",
+            )
+            .unwrap();
+        let decoded = unwrap_reply(&password_key, &reply);
+        assert_eq!(decoded.status, DIAG_STATUS_OK);
+        assert_eq!(decoded.listener, "dtls");
+        assert_eq!(decoded.ports.unwrap().get("raw"), Some(&56003));
+
+        *crate::server_runtime::runtime().db.lock().unwrap() = previous;
+    }
+
+    #[test]
+    fn server_key_probe_matches_all_password_statuses_without_binding_devices() {
+        let _guard = DATABASE_TEST_LOCK.lock().unwrap();
+        let previous = install_test_database();
+        let secret: Vec<u8> = (0u8..32).collect();
+        let key = derive_diag_key(&secret).unwrap();
+        let state = DiagState::default();
+        state.configure(&secret).unwrap();
+
+        let cases = [
+            ("good", "dev-1", DIAG_STATUS_OK),
+            ("main-pass", "anything", DIAG_STATUS_OK),
+            ("typo", "dev-1", DIAG_STATUS_UNKNOWN),
+            ("old", "dev-1", DIAG_STATUS_EXPIRED),
+            ("off", "dev-1", DIAG_STATUS_DEACTIVATED),
+            ("full", "dev-1", DIAG_STATUS_DEVICE_LIMIT),
+            ("roomy", "new-device", DIAG_STATUS_OK),
+        ];
+        for (index, (password, device, expected)) in cases.into_iter().enumerate() {
+            let probe = request(index as u8 + 10, &wrap_key_id(password), device);
+            let reply = state
+                .answer_diag_probe(
+                    "dtls",
+                    &[0x80, 111],
+                    &probe,
+                    &key,
+                    "",
+                    "127.0.0.1:40000",
+                )
+                .unwrap();
+            assert_eq!(unwrap_reply(&key, &reply).status, expected, "{password}");
+        }
+
+        let database = crate::server_runtime::runtime().db.lock().unwrap();
+        assert_eq!(
+            database.passwords["roomy"].device_ids.as_ref().unwrap().len(),
+            1,
+            "diagnostic checks must not bind a new device"
+        );
+        drop(database);
+        *crate::server_runtime::runtime().db.lock().unwrap() = previous;
+    }
+}
