@@ -182,7 +182,7 @@ pub async fn start_userspace_wg(
         .await
         .map_err(|e| format!("WireGuard device: {e}"))?;
 
-    if let Err(error) = send_uapi_set(WG_IFACE_NAME, &format!("listen_port={listen_port}\\n\\n")) {
+    if let Err(error) = send_uapi_set(WG_IFACE_NAME, &format!("listen_port={listen_port}\n\n")) {
         device.stop().await;
         return Err(error);
     }
@@ -241,7 +241,7 @@ pub async fn upsert_peer(
     let public_key = crate::server_keys::base64_to_hex(&client.pub_key)?;
     send_uapi_set(
         crate::server_core::WG_IFACE_NAME,
-        &format!("public_key={public_key}\\nallowed_ip={}/32\\n\\n", client.ip),
+        &format!("public_key={public_key}\nallowed_ip={}/32\n\n", client.ip),
     )
 }
 
@@ -255,7 +255,7 @@ pub async fn remove_peer(
     let public_key = crate::server_keys::base64_to_hex(&client.pub_key)?;
     send_uapi_set(
         crate::server_core::WG_IFACE_NAME,
-        &format!("public_key={public_key}\\nremove=true\\n\\n"),
+        &format!("public_key={public_key}\nremove=true\n\n"),
     )
 }
 
