@@ -1418,7 +1418,7 @@ pub async fn run_client_diagnostics(
                 alt_keys.into_iter().map(|key| (key.name, key.key)).collect())
         }).await.ok().and_then(Result::ok);
         if let Some(alt) = alt {
-            let alt_addr = alt.relay.local_addr().to_string();
+            let alt_addr = alt.turn_addr.clone();
             let probe_relay = Arc::new(alt);
             let p = Arc::clone(&probe_relay);
             let pass = pass_id.clone();
