@@ -322,8 +322,8 @@ pub fn relay_wireguard(
     let socket = std::net::UdpSocket::bind("0.0.0.0:0")?;
     {
         let socket_ref = socket2::SockRef::from(&socket);
-        socket_ref.set_recv_buffer_size(2 * 1024 * 1024)?;
-        socket_ref.set_send_buffer_size(2 * 1024 * 1024)?;
+        let _ = socket_ref.set_recv_buffer_size(2 * 1024 * 1024);
+        let _ = socket_ref.set_send_buffer_size(2 * 1024 * 1024);
     }
     socket.connect(wg_endpoint)?;
     socket.set_read_timeout(Some(Duration::from_secs(30 * 60)))?;
