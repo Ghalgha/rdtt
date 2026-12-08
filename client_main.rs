@@ -1289,12 +1289,13 @@ pub async fn run_client_diagnostics(
     let mut other_tasks = Vec::new();
     for (name, port) in &other_listeners {
         let relay = Arc::clone(&relay);
-        let target = SocketAddr::new(peer.ip(), *port);
+        let port = *port;
+        let target = SocketAddr::new(peer.ip(), port);
         let pass = pass_id.clone();
         let device = device_id.to_owned();
         let name = name.clone();
         other_tasks.push(tokio::task::spawn_blocking(move || {
-            (name, *port, relay.probe_any_key(target, &pass, &device, 0, 0))
+            (name, port, relay.probe_any_key(target, &pass, &device, 0, 0))
         }));
     }
 
