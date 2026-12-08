@@ -98,3 +98,319 @@ mod tests {
         assert_eq!(normalize_vk_join_hash("<xyz/>"), "xyz");
     }
 }
+
+
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
+use std::sync::Arc;
+use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, Semaphore};
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+use crate::credentials;
+use crate::creds_teams_store::TurnCredentials;
+use crate::dispatcher::Dispatcher;
+use crate::session::run_session;
+use crate::stats::Stats;
+use crate::turn_endpoint::TurnParams;
+
+pub struct WorkerGroupArgs {
+    pub cancellation: CancellationToken,
+    pub group_id: i64,
+    pub hash_index: usize,
+    pub params: TurnParams,
+    pub peer: SocketAddr,
+    pub dispatcher: Arc<Dispatcher>,
+    pub local_port: String,
+    pub get_config: bool,
+    pub config_channel: Option<mpsc::Sender<String>>,
+    pub worker_ids: Vec<usize>,
+    pub pause_flag: Arc<AtomicI32>,
+    pub device_id: String,
+    pub password: String,
+    pub stats: Arc<Stats>,
+    pub wait_ready: Option<oneshot::Receiver<()>>,
+    pub signal_ready: Option<oneshot::Sender<()>>,
+}
+
+pub async fn run_worker_group<F, Fut>(
+    args: WorkerGroupArgs,
+    fetch_credentials: F,
+) -> Result<(), String>
+where
+    F: Fn(String, i64) -> Fut + Clone + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<TurnCredentials, String>> + Send + 'static,
+{
+    if let Some(wait_ready) = args.wait_ready {
+        tokio::select! {
+            _ = args.cancellation.cancelled() => return Ok(()),
+            result = wait_ready => {
+                if result.is_err() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    while args.pause_flag.load(Ordering::SeqCst) != 0 {
+        tokio::select! {
+            _ = args.cancellation.cancelled() => return Ok(()),
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+    }
+
+    if args.params.hashes.is_empty() {
+        return Err("TURN params contain no VK hashes".to_owned());
+    }
+    let link = args.params.hashes[args.hash_index % args.params.hashes.len()].clone();
+    let stream_id = args.group_id * 100;
+    credentials::get_or_refresh_credentials(
+        &args.cancellation,
+        stream_id,
+        &link,
+        fetch_credentials.clone(),
+    )
+    .await?;
+
+    if let Some(signal_ready) = args.signal_ready {
+        tokio::spawn(async move {
+            let delay = 500 + rand::thread_rng().gen_range(0..250);
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            let _ = signal_ready.send(());
+        });
+    }
+
+    let (allocate_tx, allocate_rx) = mpsc::channel(1);
+    let allocate_gate = Arc::new(AsyncMutex::new(allocate_rx));
+    let ticker_cancel = args.cancellation.clone();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(ALLOCATE_GATE_INTERVAL);
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                _ = ticker_cancel.cancelled() => return,
+                _ = ticker.tick() => {
+                    if allocate_tx.send(Instant::now()).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+
+    let config_sent = Arc::new(AtomicBool::new(!args.get_config));
+    let config_request_in_flight = Arc::new(AtomicBool::new(false));
+    let refresh_lock = Arc::new(AsyncMutex::new(()));
+    let last_refresh = Arc::new(AtomicI64::new(0));
+    let mut workers = JoinSet::new();
+
+    for (index, worker_id) in args.worker_ids.iter().copied().enumerate() {
+        let delay = Duration::from_millis(index as u64 * 75);
+        let cancellation = args.cancellation.clone();
+        let params = args.params.clone();
+        let peer = args.peer;
+        let dispatcher = Arc::clone(&args.dispatcher);
+        let local_port = args.local_port.clone();
+        let config_channel = args.config_channel.clone();
+        let device_id = args.device_id.clone();
+        let password = args.password.clone();
+        let stats = Arc::clone(&args.stats);
+        let gate = Arc::clone(&allocate_gate);
+        let config_sent = Arc::clone(&config_sent);
+        let config_request_in_flight = Arc::clone(&config_request_in_flight);
+        let refresh_lock = Arc::clone(&refresh_lock);
+        let last_refresh = Arc::clone(&last_refresh);
+        let link = link.clone();
+        let fetch = fetch_credentials.clone();
+
+        workers.spawn(async move {
+            tokio::select! {
+                _ = cancellation.cancelled() => return,
+                _ = tokio::time::sleep(delay) => {}
+            }
+
+            let mut should_get_config = args.get_config;
+            let mut attempt = 0u32;
+            let mut quota_streak = 0u32;
+
+            loop {
+                if cancellation.is_cancelled() {
+                    return;
+                }
+
+                let get_config_now = should_get_config
+                    && !config_sent.load(Ordering::SeqCst)
+                    && config_request_in_flight
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok();
+                let channel = if get_config_now { config_channel.clone() } else { None };
+                let started = Instant::now();
+
+                let result = run_session(
+                    &cancellation,
+                    params.clone(),
+                    stream_id,
+                    &link,
+                    worker_id,
+                    peer,
+                    Arc::clone(&dispatcher),
+                    &local_port,
+                    get_config_now,
+                    channel,
+                    &device_id,
+                    &password,
+                    Arc::clone(&stats),
+                    Some(Arc::clone(&gate)),
+                    fetch.clone(),
+                )
+                .await;
+
+                let mut config_delivered = false;
+                let session_error = match result {
+                    Ok(delivered) => {
+                        config_delivered = delivered;
+                        None
+                    }
+                    Err(error) => Some(error),
+                };
+
+                if get_config_now {
+                    if config_delivered {
+                        config_sent.store(true, Ordering::SeqCst);
+                        should_get_config = false;
+                    } else {
+                        config_request_in_flight.store(false, Ordering::SeqCst);
+                    }
+                }
+
+                let mut quota_retry = false;
+                let mut fast_retry = false;
+                if let Some(error) = session_error {
+                    if cancellation.is_cancelled() {
+                        return;
+                    }
+                    let lower = error.to_ascii_lowercase();
+                    fast_retry = lower.contains("broken pipe")
+                        || lower.contains("connection reset by peer")
+                        || lower.contains("unexpected eof");
+
+                    let allocate_attribute_missing = lower.contains("turn allocate")
+                        && lower.contains("attribute not found");
+                    let is_quota = lower.contains("quota") || error.contains("486");
+                    quota_retry = is_quota;
+                    let refresh_needed = !is_quota
+                        && (allocate_attribute_missing
+                            || lower.contains("turn allocate auth")
+                            || lower.contains("invalid credential")
+                            || lower.contains("stale nonce")
+                            || lower.contains("allocation mismatch")
+                            || lower.contains("error 508"));
+
+                    if error.contains("хеш мёртв") || error.contains("FATAL_AUTH") {
+                        return;
+                    }
+
+                    attempt = attempt.saturating_add(1);
+                    if is_quota {
+                        quota_streak = quota_streak.saturating_add(1);
+                        if quota_streak >= 2
+                            && crate::vk_account::get_vk_auth_mode() != "account"
+                        {
+                            refresh_group_credentials(
+                                &cancellation,
+                                stream_id,
+                                &link,
+                                &fetch,
+                                &refresh_lock,
+                                &last_refresh,
+                            )
+                            .await;
+                        }
+                    } else if allocate_attribute_missing || refresh_needed {
+                        refresh_group_credentials(
+                            &cancellation,
+                            stream_id,
+                            &link,
+                            &fetch,
+                            &refresh_lock,
+                            &last_refresh,
+                        )
+                        .await;
+                    }
+
+                    if lower.contains("error 29") || lower.contains("cannot create socket") {
+                        return;
+                    }
+                    eprintln!("[ВОРКЕР #{worker_id}] Ошибка (попытка {attempt}): {error}");
+                }
+
+                if cancellation.is_cancelled() {
+                    return;
+                }
+                if started.elapsed() > Duration::from_secs(60) {
+                    attempt = 1;
+                }
+                if !quota_retry {
+                    quota_streak = 0;
+                }
+
+                let retry_delay = if quota_retry {
+                    quota_retry_delay(quota_streak)
+                } else if fast_retry {
+                    Duration::from_secs(1 + rand::thread_rng().gen_range(0..3))
+                } else {
+                    worker_retry_delay(attempt)
+                };
+                tokio::select! {
+                    _ = cancellation.cancelled() => return,
+                    _ = tokio::time::sleep(retry_delay) => {}
+                }
+            }
+        });
+    }
+
+    while workers.join_next().await.is_some() {}
+    Ok(())
+}
+
+async fn refresh_group_credentials<F, Fut>(
+    cancellation: &CancellationToken,
+    stream_id: i64,
+    link: &str,
+    fetch_credentials: &F,
+    refresh_lock: &AsyncMutex<()>,
+    last_refresh: &AtomicI64,
+) where
+    F: Fn(String, i64) -> Fut,
+    Fut: std::future::Future<Output = Result<TurnCredentials, String>>,
+{
+    let _guard = refresh_lock.lock().await;
+    let now = unix_seconds();
+    let previous = last_refresh.load(Ordering::SeqCst);
+    if previous > 0 && now.saturating_sub(previous) < 15 {
+        return;
+    }
+
+    credentials::invalidate(stream_id);
+    if crate::vk_account::get_vk_auth_mode() == "account" {
+        crate::vk_account::invalidate_injected_turn_creds(link);
+    }
+    if credentials::get_or_refresh_credentials(
+        cancellation,
+        stream_id,
+        link,
+        fetch_credentials(link.to_owned(), stream_id),
+    )
+    .await
+    .is_ok()
+    {
+        last_refresh.store(unix_seconds(), Ordering::SeqCst);
+    }
+}
+
+fn unix_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
