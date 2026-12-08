@@ -119,10 +119,6 @@ impl PacketConn for ConnectedUdpPacketConn {
         self.socket.send(buffer)
     }
 
-    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        self.socket.set_read_timeout(timeout)
-    }
-
     #[cfg(unix)]
     fn as_raw_fd(&self) -> std::os::fd::RawFd {
         use std::os::fd::AsRawFd;
@@ -140,11 +136,13 @@ fn dial_turn_conn_resolved(
     if target.transport == TURN_TRANSPORT_TCP {
         let stream = TcpStream::connect_timeout(&address, timeout)?;
         stream.set_nodelay(true)?;
+        stream.set_read_timeout(Some(Duration::from_millis(100)))?;
         return Ok(Arc::new(StunConn::new(stream)));
     }
     let bind_addr = if address.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
     let socket = UdpSocket::bind(bind_addr)?;
     socket.connect(address)?;
+    socket.set_read_timeout(Some(Duration::from_millis(100)))?;
     Ok(Arc::new(ConnectedUdpPacketConn::new(socket)))
 }
 
