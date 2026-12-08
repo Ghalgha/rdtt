@@ -718,6 +718,7 @@ impl TurnRelay {
     }
 
     pub fn create_permission(&self, peer: SocketAddr) -> Result<(), TurnError> {
+        if self.inner.closed.load(Ordering::Acquire) { return Err(TurnError::Closed); }
         self.inner.create_permissions(&[peer])
     }
 
