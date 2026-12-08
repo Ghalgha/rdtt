@@ -54,3 +54,4 @@ pub mod vk_calls;
 pub mod captcha_v2_slider;
 pub mod captcha_v2;
 pub mod wireguard;
+pub mod wireguard_auth;
