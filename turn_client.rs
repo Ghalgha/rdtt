@@ -731,36 +731,6 @@ impl TurnRelay {
 }
 
 
-impl PacketConn for TurnRelay {
-    fn recv_from(&self, buffer: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
-        self.read_from(buffer, None).map_err(|error| {
-            let kind = match &error {
-                TurnError::ReadTimeout => std::io::ErrorKind::TimedOut,
-                TurnError::Closed => std::io::ErrorKind::BrokenPipe,
-                TurnError::Io(io_error) => io_error.kind(),
-                _ => std::io::ErrorKind::InvalidData,
-            };
-            std::io::Error::new(kind, error.to_string())
-        })
-    }
-
-    fn send_to(&self, buffer: &[u8], address: SocketAddr) -> std::io::Result<usize> {
-        self.write_to(buffer, address).map_err(|error| {
-            let kind = match &error {
-                TurnError::Closed => std::io::ErrorKind::BrokenPipe,
-                TurnError::Io(io_error) => io_error.kind(),
-                _ => std::io::ErrorKind::Other,
-            };
-            std::io::Error::new(kind, error.to_string())
-        })
-    }
-
-    #[cfg(unix)]
-    fn as_raw_fd(&self) -> std::os::fd::RawFd {
-        self.inner.client.upgrade().map(|client| client.conn.as_raw_fd()).unwrap_or(-1)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
