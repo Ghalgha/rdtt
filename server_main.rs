@@ -12,11 +12,13 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use axum::extract::ConnectInfo;
+use axum::http::StatusCode;
 use axum::Router;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::{Instant, Sleep};
 use tokio_rustls::TlsAcceptor;
+use tower_http::timeout::TimeoutLayer;
 use hyper_util::service::TowerToHyperService;
 use tokio_util::sync::CancellationToken;
 
@@ -387,7 +389,11 @@ async fn serve_admin_api(
     let acceptor = TlsAcceptor::from(Arc::new(tls_config));
     let listener = tokio::net::TcpListener::bind(address).await
         .map_err(|error| format!("admin HTTPS listen {address}: {error}"))?;
-    let app: Router = rdtt::admin_api::register_admin_api_routes();
+    let app: Router = rdtt::admin_api::register_admin_api_routes()
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            Duration::from_secs(10),
+        ));
 
     loop {
         let (stream, remote) = tokio::select! {
