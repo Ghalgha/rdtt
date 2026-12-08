@@ -360,7 +360,9 @@ pub fn obfs_shape(cfg: &ObfsConfig, f: &mut RtpFields, payload_len: usize) -> io
         return Ok(0);
     }
     let mut rnd = [0u8; 2];
-    rand::rngs::OsRng.fill_bytes(&mut rnd);
+    rand::rngs::OsRng
+        .try_fill_bytes(&mut rnd)
+        .map_err(io::Error::other)?;
     if !f.dual {
         return Ok(usize::from(rnd[0]) % (cfg.padding_max as usize + 1));
     }
