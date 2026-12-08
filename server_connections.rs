@@ -91,7 +91,7 @@ pub enum ConnectionAction {
     Close,
 }
 
-pub trait BidirectionalConnection: Send + Sync {
+pub trait BidirectionalConnection: crate::credential_connections::CredentialConnection + Send + Sync {
     fn read_packet_stream(&self, buffer: &mut [u8]) -> io::Result<usize>;
     fn write_packet_stream(&self, buffer: &[u8]) -> io::Result<usize>;
     fn set_read_deadline(&self, deadline: Option<std::time::Instant>) -> io::Result<()>;
@@ -152,11 +152,19 @@ pub fn relay_wireguard(
     connection: std::sync::Arc<dyn BidirectionalConnection>,
     first_packet: &[u8],
     device_id: &str,
+    password: &str,
     wg_endpoint: SocketAddr,
 ) -> io::Result<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     use std::thread;
+
+    let credential_connection: std::sync::Arc<dyn crate::credential_connections::CredentialConnection> = connection.clone();
+    let _credential_registration = crate::credential_connections::track_credential_connection(
+        password,
+        device_id,
+        credential_connection,
+    );
 
     let socket = std::net::UdpSocket::bind("0.0.0.0:0")?;
     socket.connect(wg_endpoint)?;
