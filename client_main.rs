@@ -918,16 +918,31 @@ impl ClientDiagRelay {
         reply_size: usize,
     ) -> Option<ClientDiagProbeResult> {
         let (sender, receiver) = std::sync::mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
         for (index, key) in self.keys.iter().cloned().enumerate() {
             let relay = Arc::clone(self);
             let sender = sender.clone();
+            let cancelled = Arc::clone(&cancelled);
             let pass_id = pass_id.to_owned();
             let device = device.to_owned();
             std::thread::spawn(move || {
-                if index > 0 {
-                    std::thread::sleep(Duration::from_millis(index as u64 * 220));
+                let delay = Duration::from_millis(index as u64 * 220);
+                let delay_started = std::time::Instant::now();
+                while delay_started.elapsed() < delay {
+                    if cancelled.load(Ordering::Acquire) {
+                        let _ = sender.send(None);
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10).min(delay.saturating_sub(delay_started.elapsed())));
+                }
+                if cancelled.load(Ordering::Acquire) {
+                    let _ = sender.send(None);
+                    return;
                 }
                 let result = relay.probe(peer, &key, &pass_id, &device, request_size, reply_size);
+                if result.is_some() {
+                    cancelled.store(true, Ordering::Release);
+                }
                 let _ = sender.send(result);
             });
         }
