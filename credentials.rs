@@ -19,7 +19,7 @@ struct CacheEntry {
     credentials: Mutex<Option<TurnCredentials>>,
     refresh: AsyncMutex<()>,
     error_count: AtomicI32,
-    last_error_time: Mutex<Option<Instant>>,
+    last_error_time: Mutex<i64>,
 }
 
 impl Default for CacheEntry {
@@ -28,7 +28,7 @@ impl Default for CacheEntry {
             credentials: Mutex::new(None),
             refresh: AsyncMutex::new(()),
             error_count: AtomicI32::new(0),
-            last_error_time: Mutex::new(None),
+            last_error_time: Mutex::new(0),
         }
     }
 }
@@ -52,7 +52,7 @@ pub fn get_stream_cache(stream_id: i64) -> Arc<CacheEntry> {
 pub fn reset_error_count(stream_id: i64) {
     let cache = get_stream_cache(stream_id);
     cache.error_count.store(0, Ordering::SeqCst);
-    *cache.last_error_time.lock().unwrap() = None;
+    *cache.last_error_time.lock().unwrap() = 0;
 }
 
 pub fn invalidate(stream_id: i64) {
@@ -153,13 +153,16 @@ pub fn is_auth_error(error: &str) -> bool {
 
 pub fn handle_auth_error(stream_id: i64) -> bool {
     let cache = get_stream_cache(stream_id);
-    let now = Instant::now();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
     {
         let mut last = cache.last_error_time.lock().unwrap();
-        if last.map_or(true, |value| now.duration_since(value) > ERROR_WINDOW) {
+        if now - *last > ERROR_WINDOW.as_secs() as i64 {
             cache.error_count.store(0, Ordering::SeqCst);
         }
-        *last = Some(now);
+        *last = now;
     }
     let count = cache.error_count.fetch_add(1, Ordering::SeqCst) + 1;
     eprintln!(
