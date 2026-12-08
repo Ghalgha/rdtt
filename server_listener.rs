@@ -1,0 +1,258 @@
+use std::collections::HashMap;
+use std::io;
+use std::net::{SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crate::credential_connections::CredentialConnection;
+use crate::server_obfs::{WrapPacketSession, is_wrapped_rtp_packet};
+use crate::wrap_key_store::WrapKeyStore;
+
+pub struct WrappedPacketConnection {
+    socket: Arc<UdpSocket>,
+    session: Mutex<WrapPacketSession>,
+    incoming: Mutex<mpsc::Receiver<Vec<u8>>>,
+    remote: SocketAddr,
+    local: SocketAddr,
+    read_deadline: Mutex<Option<Instant>>,
+    write_deadline: Mutex<Option<Instant>>,
+    closed: AtomicBool,
+}
+
+impl WrappedPacketConnection {
+    fn new(
+        socket: Arc<UdpSocket>,
+        session: WrapPacketSession,
+        incoming: mpsc::Receiver<Vec<u8>>,
+        remote: SocketAddr,
+        local: SocketAddr,
+    ) -> Self {
+        Self {
+            socket,
+            session: Mutex::new(session),
+            incoming: Mutex::new(incoming),
+            remote,
+            local,
+            read_deadline: Mutex::new(None),
+            write_deadline: Mutex::new(None),
+            closed: AtomicBool::new(false),
+        }
+    }
+
+    pub fn remote_addr(&self) -> SocketAddr {
+        self.remote
+    }
+}
+
+impl crate::server_connections::PacketConnection for WrappedPacketConnection {
+    fn read_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(io::Error::new(io::ErrorKind::NotConnected, "packet connection closed"));
+        }
+        let deadline = *self.read_deadline.lock().unwrap();
+        let timeout = deadline
+            .map(|value| value.saturating_duration_since(Instant::now()))
+            .unwrap_or(Duration::from_secs(30 * 60));
+        match self.incoming.lock().unwrap().recv_timeout(timeout) {
+            Ok(packet) => {
+                if packet.len() > buffer.len() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "packet buffer too small"));
+                }
+                buffer[..packet.len()].copy_from_slice(&packet);
+                Ok((packet.len(), self.remote))
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                Err(io::Error::new(io::ErrorKind::TimedOut, "packet read deadline"))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err(io::Error::new(io::ErrorKind::UnexpectedEof, "packet connection closed"))
+            }
+        }
+    }
+
+    fn write_to(&self, buffer: &[u8], address: SocketAddr) -> io::Result<usize> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(io::Error::new(io::ErrorKind::NotConnected, "packet connection closed"));
+        }
+        if self.write_deadline.lock().unwrap().is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "packet write deadline"));
+        }
+        let wrapped = self.session.lock().unwrap().write_packet(buffer)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        self.socket.send_to(&wrapped, address)
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        Ok(self.local)
+    }
+
+    fn set_deadline(&self, deadline: Option<Duration>) -> io::Result<()> {
+        let deadline = deadline.map(|value| Instant::now() + value);
+        *self.read_deadline.lock().unwrap() = deadline;
+        *self.write_deadline.lock().unwrap() = deadline;
+        Ok(())
+    }
+
+    fn set_read_deadline(&self, deadline: Option<Duration>) -> io::Result<()> {
+        *self.read_deadline.lock().unwrap() = deadline.map(|value| Instant::now() + value);
+        Ok(())
+    }
+
+    fn set_write_deadline(&self, deadline: Option<Duration>) -> io::Result<()> {
+        *self.write_deadline.lock().unwrap() = deadline.map(|value| Instant::now() + value);
+        Ok(())
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+}
+
+impl CredentialConnection for WrappedPacketConnection {
+    fn close(&self) {
+        <Self as crate::server_connections::PacketConnection>::close(self);
+    }
+}
+
+pub struct WrappedUdpListener {
+    accept_rx: Mutex<mpsc::Receiver<(Arc<WrappedPacketConnection>, SocketAddr)>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    socket: Arc<UdpSocket>,
+}
+
+impl WrappedUdpListener {
+    pub fn bind(
+        name: impl Into<String>,
+        address: SocketAddr,
+        keys: &'static WrapKeyStore,
+    ) -> io::Result<Self> {
+        if keys.count() == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "wrap: no active keys"));
+        }
+        let socket = Arc::new(UdpSocket::bind(address)?);
+        socket.set_read_timeout(Some(Duration::from_millis(100)))?;
+        let local = socket.local_addr()?;
+        let (accept_tx, accept_rx) = mpsc::sync_channel(256);
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let thread_socket = Arc::clone(&socket);
+        let name = name.into();
+
+        let thread = thread::Builder::new()
+            .name(format!("wrapped-udp-{name}"))
+            .spawn(move || {
+                let mut peers: HashMap<SocketAddr, Arc<WrappedPacketConnection>> = HashMap::new();
+                let mut wire = vec![0u8; 2048];
+                let mut plain = vec![0u8; 1600];
+
+                while !thread_stop.load(Ordering::Acquire) {
+                    let (count, remote) = match thread_socket.recv_from(&mut wire) {
+                        Ok(value) => value,
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock
+                            || error.kind() == io::ErrorKind::TimedOut
+                            || error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(error) => {
+                            eprintln!("[WRAP] UDP receive error on {name}: {error}");
+                            break;
+                        }
+                    };
+                    let raw = &wire[..count];
+
+                    if let Some(peer) = peers.get(&remote) {
+                        let decoded = peer.session.lock().unwrap().read_packet(
+                            keys, raw, &mut plain, &local.to_string(), &remote.to_string(),
+                        );
+                        match decoded {
+                            Ok(size) => {
+                                if peer.incoming.lock().unwrap().try_send(plain[..size].to_vec()).is_err() {
+                                    eprintln!("[WRAP] packet queue full for {remote}");
+                                }
+                            }
+                            Err(_) => {
+                                handle_diagnostic_or_auth_failure(&thread_socket, &name, raw, remote);
+                            }
+                        }
+                        continue;
+                    }
+
+                    let mut session = WrapPacketSession::default();
+                    let decoded = session.read_packet(
+                        keys, raw, &mut plain, &local.to_string(), &remote.to_string(),
+                    );
+                    let size = match decoded {
+                        Ok(size) => size,
+                        Err(_) => {
+                            handle_diagnostic_or_auth_failure(&thread_socket, &name, raw, remote);
+                            continue;
+                        }
+                    };
+
+                    let (packet_tx, packet_rx) = mpsc::sync_channel(256);
+                    let connection = Arc::new(WrappedPacketConnection::new(
+                        Arc::clone(&thread_socket), session, packet_rx, remote, local,
+                    ));
+                    if packet_tx.send(plain[..size].to_vec()).is_err() {
+                        continue;
+                    }
+                    if accept_tx.send((Arc::clone(&connection), remote)).is_err() {
+                        break;
+                    }
+                    peers.insert(remote, connection);
+                    // The packet sender is retained by the peer entry below.
+                    let _ = packet_tx;
+                }
+            })?;
+
+        Ok(Self {
+            accept_rx: Mutex::new(accept_rx),
+            stop,
+            thread: Some(thread),
+            socket,
+        })
+    }
+
+    pub fn accept(&self) -> io::Result<(Arc<WrappedPacketConnection>, SocketAddr)> {
+        self.accept_rx.lock().unwrap().recv()
+            .map_err(|_| io::Error::new(io::ErrorKind::UnexpectedEof, "wrapped UDP listener closed"))
+    }
+
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.socket.local_addr()
+    }
+
+    pub fn close(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = self.socket.set_read_timeout(Some(Duration::from_millis(10)));
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for WrappedUdpListener {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn handle_diagnostic_or_auth_failure(
+    socket: &UdpSocket,
+    listener: &str,
+    raw: &[u8],
+    remote: SocketAddr,
+) {
+    match crate::server_netdiag::server_diag().try_diag_key(listener, raw, &remote.to_string()) {
+        crate::server_netdiag::DiagProbeResult::Reply(reply) => {
+            let _ = socket.send_to(&reply, remote);
+        }
+        crate::server_netdiag::DiagProbeResult::Consumed => {}
+        crate::server_netdiag::DiagProbeResult::NotProbe => {
+            if is_wrapped_rtp_packet(raw) {
+                crate::server_netdiag::server_diag().note_auth_failure(listener, &remote.to_string());
+            }
+        }
+    }
+}
