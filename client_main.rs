@@ -449,3 +449,241 @@ pub fn client_stun_response_txid(packet: &[u8]) -> Option<[u8; 12]> {
     }
     packet[8..20].try_into().ok()
 }
+
+
+use std::sync::atomic::{AtomicBool, AtomicI64};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static DIAG_CREDS_READY_AT: AtomicI64 = AtomicI64::new(0);
+static DIAG_CREDS_FAILED_AT: AtomicI64 = AtomicI64::new(0);
+static DIAG_LAST_DOWNLINK: AtomicI64 = AtomicI64::new(0);
+static DIAG_RUN_SEQUENCE: AtomicI64 = AtomicI64::new(0);
+static DIAG_OUTPUT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+const DIAG_AUTO_AFTER_CREDS: Duration = Duration::from_secs(15);
+const DIAG_AUTO_AFTER_CREDS_FAIL: Duration = Duration::from_secs(3);
+const DIAG_AUTO_AFTER_DROP: Duration = Duration::from_secs(25);
+const DIAG_AUTO_COOLDOWN: Duration = Duration::from_secs(3 * 60);
+const DIAG_DOWNLINK_FRESH: Duration = Duration::from_secs(20);
+
+fn diag_unix_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+pub fn mark_diag_credentials_ready() {
+    let _ = DIAG_CREDS_READY_AT.compare_exchange(
+        0, diag_unix_millis(), Ordering::SeqCst, Ordering::SeqCst,
+    );
+}
+
+pub fn mark_diag_credentials_failed() {
+    let _ = DIAG_CREDS_FAILED_AT.compare_exchange(
+        0, diag_unix_millis(), Ordering::SeqCst, Ordering::SeqCst,
+    );
+}
+
+pub fn tunnel_receiving_recently() -> bool {
+    let last = DIAG_LAST_DOWNLINK.load(Ordering::SeqCst);
+    last > 0
+        && diag_unix_millis().saturating_sub(last)
+            < DIAG_DOWNLINK_FRESH.as_millis() as i64
+}
+
+fn auto_diag_at_startup(now_ms: i64, ready_ms: i64, failed_ms: i64) -> bool {
+    if ready_ms > 0 {
+        now_ms.saturating_sub(ready_ms) >= DIAG_AUTO_AFTER_CREDS.as_millis() as i64
+    } else {
+        failed_ms > 0
+            && now_ms.saturating_sub(failed_ms)
+                >= DIAG_AUTO_AFTER_CREDS_FAIL.as_millis() as i64
+    }
+}
+
+#[derive(serde::Serialize)]
+pub struct ClientDiagEvent<'a> {
+    pub ev: &'a str,
+    pub run: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub severity: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actions: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub facts: Option<&'a std::collections::BTreeMap<String, String>>,
+}
+
+pub fn emit_client_diag(event: &ClientDiagEvent<'_>) {
+    if let Ok(payload) = serde_json::to_string(event) {
+        let _guard = DIAG_OUTPUT_LOCK.lock().unwrap();
+        println!("DIAG|{payload}");
+    }
+}
+
+pub struct ClientDiagReporter {
+    pub run: i64,
+}
+
+impl ClientDiagReporter {
+    pub fn new(mode: &str, trigger: &str) -> Self {
+        let run = diag_unix_millis() * 10
+            + DIAG_RUN_SEQUENCE.fetch_add(1, Ordering::SeqCst).rem_euclid(10);
+        emit_client_diag(&ClientDiagEvent {
+            ev: "start", run, trigger: Some(trigger), mode: Some(mode),
+            step: None, title: None, state: None, text: None,
+            code: None, severity: None, actions: None, facts: None,
+        });
+        Self { run }
+    }
+
+    pub fn step(&self, id: &str, title: &str, state: &str, message: &str) {
+        emit_client_diag(&ClientDiagEvent {
+            ev: "step", run: self.run, trigger: None, mode: None,
+            step: Some(id), title: Some(title), state: Some(state), text: Some(message),
+            code: None, severity: None, actions: None, facts: None,
+        });
+        if state != "run" {
+            let mark = match state {
+                "ok" => "✓",
+                "fail" => "✗",
+                "warn" => "!",
+                "skip" => "–",
+                _ => "",
+            };
+            eprintln!("[ДИАГ] {mark} {title}: {message}");
+        }
+    }
+
+    pub fn finish(
+        &self,
+        code: &str,
+        severity: &str,
+        title: &str,
+        message: &str,
+        actions: &[String],
+        facts: &std::collections::BTreeMap<String, String>,
+    ) {
+        emit_client_diag(&ClientDiagEvent {
+            ev: "verdict", run: self.run, trigger: None, mode: None,
+            step: None, title: Some(title), state: None, text: Some(message),
+            code: Some(code), severity: Some(severity), actions: Some(actions), facts: Some(facts),
+        });
+        eprintln!("[ДИАГ] Итог: {title}. {message}");
+        emit_client_diag(&ClientDiagEvent {
+            ev: "end", run: self.run, trigger: None, mode: None,
+            step: None, title: None, state: None, text: None,
+            code: None, severity: None, actions: None, facts: None,
+        });
+    }
+}
+
+/// Mirrors the Go diagWatchdog scheduling rules. The supplied callback runs
+/// one complete diagnostic pass for either the automatic or file trigger.
+pub fn spawn_diag_watchdog<F>(
+    cancellation: CancellationToken,
+    stats: Arc<crate::stats::Stats>,
+    pause_flag: Arc<AtomicI32>,
+    auto: bool,
+    trigger_file: String,
+    run_diagnostics: F,
+) -> JoinHandle<()>
+where
+    F: Fn(CancellationToken, String) + Send + Sync + 'static,
+{
+    let run_diagnostics = Arc::new(run_diagnostics);
+    thread::Builder::new()
+        .name("diag-watchdog".to_owned())
+        .spawn(move || {
+            let mut ever_up = false;
+            let mut down_since: Option<std::time::Instant> = None;
+            let mut last_auto: Option<std::time::Instant> = None;
+            let mut startup_done = false;
+            let running = Arc::new(AtomicBool::new(false));
+            let mut last_down = stats.total_bytes_down.load(Ordering::SeqCst);
+
+            let launch = |trigger: &str| {
+                if running.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                    return;
+                }
+                let running = Arc::clone(&running);
+                let callback = Arc::clone(&run_diagnostics);
+                let token = cancellation.clone();
+                let trigger = trigger.to_owned();
+                let _ = thread::Builder::new()
+                    .name("client-diagnostics".to_owned())
+                    .spawn(move || {
+                        callback(token, trigger);
+                        running.store(false, Ordering::SeqCst);
+                    });
+            };
+
+            while !cancellation.is_cancelled() {
+                thread::sleep(Duration::from_secs(1));
+                if cancellation.is_cancelled() {
+                    return;
+                }
+
+                let down = stats.total_bytes_down.load(Ordering::SeqCst);
+                if down != last_down {
+                    last_down = down;
+                    DIAG_LAST_DOWNLINK.store(diag_unix_millis(), Ordering::SeqCst);
+                }
+
+                if !trigger_file.is_empty() && std::path::Path::new(&trigger_file).exists() {
+                    let _ = std::fs::remove_file(&trigger_file);
+                    launch("manual");
+                    continue;
+                }
+
+                if !auto || pause_flag.load(Ordering::SeqCst) != 0 {
+                    down_since = None;
+                    continue;
+                }
+
+                let now = std::time::Instant::now();
+                if stats.active_connections.load(Ordering::SeqCst) > 0 {
+                    ever_up = true;
+                    startup_done = true;
+                    down_since = None;
+                    continue;
+                }
+
+                if !ever_up {
+                    if !startup_done && auto_diag_at_startup(
+                        diag_unix_millis(),
+                        DIAG_CREDS_READY_AT.load(Ordering::SeqCst),
+                        DIAG_CREDS_FAILED_AT.load(Ordering::SeqCst),
+                    ) {
+                        startup_done = true;
+                        last_auto = Some(now);
+                        launch("auto");
+                    }
+                    continue;
+                }
+
+                let since = down_since.get_or_insert(now);
+                if now.duration_since(*since) >= DIAG_AUTO_AFTER_DROP
+                    && last_auto.map_or(true, |last| now.duration_since(last) >= DIAG_AUTO_COOLDOWN)
+                {
+                    last_auto = Some(now);
+                    launch("auto");
+                }
+            }
+        })
+        .expect("start diagnostic watchdog")
+}
