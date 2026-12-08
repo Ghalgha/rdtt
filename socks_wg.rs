@@ -92,7 +92,7 @@ pub fn parse_wg_quick(config: &str) -> Result<WgQuickConfig, String> {
                 },
                 "endpoint" => cfg.endpoint = value.to_string(),
                 "persistentkeepalive" => {
-                    let n = value.parse::<i32>().map_err(|_| format!("PersistentKeepalive {value:?}: invalid"))?;
+                    let n = value.parse::<i64>().map_err(|_| format!("PersistentKeepalive {value:?}: invalid"))?;
                     if !(0..=65535).contains(&n) {
                         return Err(format!("PersistentKeepalive {value:?}: invalid"));
                     }
@@ -173,9 +173,9 @@ pub async fn run_socks5_server(
     let endpoint_port = endpoint_port
         .parse::<u16>()
         .map_err(|error| format!("WireGuard endpoint port: {error}"))?;
-    let endpoint = crate::dns_chain::resolve_host_port(&endpoint_host, endpoint_port)
+    let endpoint = tokio::net::lookup_host((endpoint_host.as_str(), endpoint_port))
+        .await
         .map_err(|error| format!("WireGuard endpoint resolution: {error}"))?
-        .into_iter()
         .next()
         .ok_or_else(|| format!("WireGuard endpoint did not resolve: {}", cfg.endpoint))?;
 
