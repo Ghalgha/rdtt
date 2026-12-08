@@ -214,6 +214,7 @@ pub struct WrappedUdpListener {
     accepting: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     socket: Option<Arc<UdpSocket>>,
+    peers: Arc<Mutex<HashMap<SocketAddr, Arc<WrappedPacketConnection>>>>,
     local: SocketAddr,
 }
 
@@ -332,6 +333,7 @@ impl WrappedUdpListener {
             accepting,
             thread: Some(thread),
             socket: Some(socket),
+            peers,
             local,
         })
     }
@@ -367,10 +369,14 @@ impl WrappedUdpListener {
 
     pub fn close(&mut self) {
         self.shutdown();
-        // Pion's listener close does not close already accepted packet
-        // connections. The receive loop exits after the final peer closes.
-        // Dropping the handle detaches that loop when active peers remain.
-        drop(self.thread.take());
+        // Pion waits for the receive loop only when no accepted connections remain.
+        if self.peers.lock().unwrap().is_empty() {
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        } else {
+            drop(self.thread.take());
+        }
         drop(self.socket.take());
     }
 }
