@@ -421,11 +421,14 @@ async fn handle_socks5_connection(
     });
 
     tokio::select! {
-        _ = cancellation.cancelled() => {}
-        _ = &mut upload => {}
-        _ = &mut download => {}
+        _ = cancellation.cancelled() => {
+            upload.abort();
+            download.abort();
+        }
+        _ = async {
+            let _ = (&mut upload).await;
+            let _ = (&mut download).await;
+        } => {}
     }
-    upload.abort();
-    download.abort();
     Ok(())
 }
