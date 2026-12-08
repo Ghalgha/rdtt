@@ -2,7 +2,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use crc32fast::hash as crc32;
 use hmac::{Hmac, Mac};
-use md5::{Digest as Md5Digest, Md5};
+use md5::{Digest, Md5};
 use sha1::Sha1;
 
 pub const MAGIC_COOKIE: u32 = 0x2112_A442;
