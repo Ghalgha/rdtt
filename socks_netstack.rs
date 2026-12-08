@@ -21,8 +21,8 @@ use smoltcp::wire::{
 };
 use tokio::sync::{mpsc, oneshot};
 
-type ByteTx = mpsc::Sender<Vec<u8>>;
-type ByteRx = mpsc::Receiver<Vec<u8>>;
+pub type ByteTx = mpsc::Sender<Vec<u8>>;
+pub type ByteRx = mpsc::Receiver<Vec<u8>>;
 
 enum Command {
     Connect {
@@ -98,8 +98,8 @@ impl NetstackHandle {
     }
 }
 
-struct TunPacketSend {
-    tx: mpsc::Sender<Vec<u8>>,
+pub(crate) struct TunPacketSend {
+    pub(crate) tx: mpsc::Sender<Vec<u8>>,
 }
 
 impl IpSend for TunPacketSend {
@@ -111,9 +111,9 @@ impl IpSend for TunPacketSend {
     }
 }
 
-struct TunPacketRecv {
-    rx: tokio::sync::Mutex<mpsc::Receiver<Vec<u8>>>,
-    mtu: MtuWatcher,
+pub(crate) struct TunPacketRecv {
+    pub(crate) rx: tokio::sync::Mutex<mpsc::Receiver<Vec<u8>>>,
+    pub(crate) mtu: MtuWatcher,
 }
 
 impl IpRecv for TunPacketRecv {
