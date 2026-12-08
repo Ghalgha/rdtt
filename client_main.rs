@@ -185,7 +185,7 @@ pub async fn fetch_turn_credentials(
                 let (username, password, urls) = crate::credentials::fetch_serialized(
                     &cancellation,
                     || async {
-                        crate::vk_calls::get_vk_creds_via_vk_calls_path(&link, stream_id)
+                        crate::vk_calls::get_vk_creds_via_vk_calls_path(cancellation.clone(), &link, stream_id)
                             .await
                             .map_err(|error| error.to_string())
                     },
@@ -1407,12 +1407,13 @@ pub async fn run_client_diagnostics(
     let stun_hosts = ["stun.l.google.com:19302", "stun.cloudflare.com:3478", "stun1.l.google.com:19302"];
     for host in stun_hosts {
         let host = host.to_owned();
+        let cancellation = cancellation.clone();
         let resolved = tokio::task::spawn_blocking(move || {
             let (hostname, port) = crate::turn_endpoint::split_host_port_default(&host, "3478")
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
             let port = port.parse::<u16>()
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
-            crate::dns_chain::resolve_host_port(&hostname, port)
+            crate::dns_chain::resolve_host_port(&cancellation, &hostname, port)
         }).await;
         if let Ok(Ok(addresses)) = resolved {
             if let Some(address) = addresses.into_iter().find(|address| address.is_ipv4() == family4) {
