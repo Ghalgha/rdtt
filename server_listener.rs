@@ -20,6 +20,7 @@ pub struct WrappedPacketConnection {
     read_deadline: Mutex<Option<Instant>>,
     write_deadline: Mutex<Option<Instant>>,
     closed: AtomicBool,
+    close_tx: mpsc::Sender<SocketAddr>,
 }
 
 impl WrappedPacketConnection {
@@ -28,6 +29,7 @@ impl WrappedPacketConnection {
         session: WrapPacketSession,
         incoming: mpsc::Receiver<Vec<u8>>,
         incoming_tx: mpsc::SyncSender<Vec<u8>>,
+        close_tx: mpsc::Sender<SocketAddr>,
         remote: SocketAddr,
         local: SocketAddr,
     ) -> Self {
@@ -41,6 +43,7 @@ impl WrappedPacketConnection {
             read_deadline: Mutex::new(None),
             write_deadline: Mutex::new(None),
             closed: AtomicBool::new(false),
+            close_tx,
         }
     }
 
@@ -109,7 +112,7 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
     }
 
     fn close(&self) {
-        self.closed.store(true, Ordering::Release);
+        if !self.closed.swap(true, Ordering::AcqRel) {\n            let _ = self.close_tx.send(self.remote);\n        }
     }
 }
 
@@ -138,7 +141,7 @@ impl WrappedUdpListener {
         let socket = Arc::new(UdpSocket::bind(address)?);
         socket.set_read_timeout(Some(Duration::from_millis(100)))?;
         let local = socket.local_addr()?;
-        let (accept_tx, accept_rx) = mpsc::sync_channel(256);
+        let (accept_tx, accept_rx) = mpsc::sync_channel(256);\n        let (close_tx, close_rx) = mpsc::channel::<SocketAddr>();
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let thread_socket = Arc::clone(&socket);
@@ -195,7 +198,7 @@ impl WrappedUdpListener {
 
                     let (packet_tx, packet_rx) = mpsc::sync_channel(256);
                     let connection = Arc::new(WrappedPacketConnection::new(
-                        Arc::clone(&thread_socket), session, packet_rx, packet_tx.clone(), remote, local,
+                        Arc::clone(&thread_socket), session, packet_rx, packet_tx.clone(), close_tx.clone(), remote, local,
                     ));
                     if packet_tx.send(plain[..size].to_vec()).is_err() {
                         continue;
