@@ -330,27 +330,25 @@ async fn handle_socks5_connection(
     let command = request[1];
 
     // readAddrSpec.
-    let destination = match read_socks5_address(&mut stream).await? {
-        Socks5Address::Ip(address) => Some(address),
-        Socks5Address::Name(name) => { let _ = name; None },
-        Socks5Address::Unknown => {
-            // ServeConn replies with addrTypeNotSupported when NewRequest
-            // reports an unrecognized address type.
-            stream.write_all(&[5, 8, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-            return Ok(());
-        }
-    };
+    let destination = read_socks5_address(&mut stream).await?;
+    if matches!(destination, Socks5Address::Unknown) {
+        // ServeConn replies with addrTypeNotSupported when NewRequest
+        // reports an unrecognized address type.
+        stream.write_all(&[5, 8, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+        return Ok(());
+    }
     let mut port_bytes = [0u8; 2];
     stream.read_exact(&mut port_bytes).await?;
     let port = u16::from_be_bytes(port_bytes);
-    let host = match destination.expect("address type handled above") {
-        Ok(IpAddr::V4(address)) => address.to_string(),
-        Ok(IpAddr::V6(_)) => {
+    let host = match destination {
+        Socks5Address::Ip(IpAddr::V4(address)) => address.to_string(),
+        Socks5Address::Ip(IpAddr::V6(_)) => {
             // ipv4OnlyRule rejects an IP destination that is not IPv4.
             stream.write_all(&[5, 2, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
             return Ok(());
         }
-        Err(name) => name,
+        Socks5Address::Name(name) => name,
+        Socks5Address::Unknown => unreachable!(),
     };
 
     // handleRequest resolves FQDNs before switching on the command.
