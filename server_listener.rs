@@ -307,6 +307,7 @@ pub fn start_direct_listener(
     address: SocketAddr,
     running: Arc<crate::wireguard::RunningWireGuard>,
     dns: String,
+    wg_endpoint: SocketAddr,
 ) -> io::Result<DirectListenerHandle> {
     let listener = Arc::new(WrappedUdpListener::bind(
         "direct",
@@ -316,7 +317,6 @@ pub fn start_direct_listener(
     let local = listener.local_addr()?;
     crate::server_netdiag::server_diag().set_port("direct", &local.to_string());
     let thread_listener = Arc::clone(&listener);
-    let wg_endpoint = SocketAddr::from(([127, 0, 0, 1], crate::server_core::DEFAULT_INTERNAL_WG_PORT));
     let thread = thread::Builder::new()
         .name("direct-listener".into())
         .spawn(move || serve_direct(thread_listener, running, dns, wg_endpoint))?;
