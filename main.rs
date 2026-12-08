@@ -24,7 +24,7 @@ impl Args {
     fn parse() -> Result<Self, String> {
         let boolean = [
             "ping-only", "check-hashes", "socks-auth", "notls", "turn-tcp",
-            "diag", "diag-auto", "help",
+            "diag", "diag-auto", "help", "h",
         ];
         let known = [
             "turn", "port", "listen", "vk", "peer", "n", "account-per-hash",
@@ -33,7 +33,7 @@ impl Args {
             "teams-cache", "check-hashes", "mode", "socks", "socks-auth",
             "socks-user", "socks-pass", "notls", "turn-tcp", "turn-transport",
             "tun-fd-sock", "diag", "diag-key", "diag-ports", "diag-auto",
-            "diag-trigger", "help",
+            "diag-trigger", "help", "h",
         ];
         let mut result = Self::default();
         let mut args = std::env::args().skip(1);
@@ -53,6 +53,7 @@ impl Args {
             if !known.contains(&key) {
                 return Err(format!("unknown flag -{key}"));
             }
+            let key = if key == "h" { "help" } else { key };
             result.values.insert(key.to_owned(), value);
         }
         Ok(result)
