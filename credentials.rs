@@ -49,6 +49,12 @@ pub fn get_stream_cache(stream_id: i64) -> Arc<CacheEntry> {
     entries.entry(id).or_insert_with(|| Arc::new(CacheEntry::default())).clone()
 }
 
+pub fn reset_error_count(stream_id: i64) {
+    let cache = get_stream_cache(stream_id);
+    cache.error_count.store(0, Ordering::SeqCst);
+    *cache.last_error_time.lock().unwrap() = None;
+}
+
 pub fn invalidate(stream_id: i64) {
     let cache = get_stream_cache(stream_id);
     *cache.credentials.lock().unwrap() = None;
