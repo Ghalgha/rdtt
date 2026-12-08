@@ -13,7 +13,6 @@ use crate::flow_pin::{FlowPinner, WorkerSlot};
 use crate::stats::Stats;
 
 const RETURN_CH_BUF: usize = 512;
-const PRIO_BUF: usize = 32;
 const MAX_DWELL_MS: i64 = 15;
 const PRIO_THRESHOLD: usize = 128;
 const READ_BUF_SIZE: usize = 1600;
@@ -299,6 +298,7 @@ impl Dispatcher {
                 packet
             };
 
+            let mut packet = packet;
             if packet_size <= PRIO_THRESHOLD {
                 let index = state.rr_index % worker_count;
                 let mut pending = packet;
@@ -317,7 +317,7 @@ impl Dispatcher {
                     drop(state);
                     continue;
                 }
-                let packet = pending;
+                packet = pending;
             }
 
             let chunk = chunk_size_for(packet_size);
@@ -373,7 +373,6 @@ impl Dispatcher {
                 }
             }
             drop(state);
-            put_pkt_buf(packet);
         }
     }
 
