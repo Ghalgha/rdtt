@@ -526,7 +526,7 @@ async fn handle_new_password(
             vk_hash: hash.clone(),
             ports: state.temp_ports.clone(),
             ..Default::default()
-        });
+        }));
         let _ = crate::server_runtime::save_db_locked(&db);
         (generated, label, expires_at)
     };
