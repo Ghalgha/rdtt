@@ -4,10 +4,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 
 use axum::extract::ConnectInfo;
 use axum::Router;
 use hyper_util::rt::{TokioIo, TokioTimer};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::time::{Instant, Sleep};
 use hyper_util::service::TowerToHyperService;
 use tokio_util::sync::CancellationToken;
 
@@ -235,6 +241,87 @@ fn join_connections(threads: &ConnectionThreads) {
     }
 }
 
+struct TimedTcpStream {
+    stream: tokio::net::TcpStream,
+    read_deadline: Pin<Box<Sleep>>,
+    write_deadline: Pin<Box<Sleep>>,
+}
+
+impl TimedTcpStream {
+    fn new(stream: tokio::net::TcpStream) -> Self {
+        Self {
+            stream,
+            read_deadline: Box::pin(tokio::time::sleep(Duration::from_secs(30))),
+            write_deadline: Box::pin(tokio::time::sleep(Duration::from_secs(10))),
+        }
+    }
+
+    fn reset_read_deadline(&mut self) {
+        self.read_deadline.as_mut().reset(Instant::now() + Duration::from_secs(30));
+    }
+
+    fn reset_write_deadline(&mut self) {
+        self.write_deadline.as_mut().reset(Instant::now() + Duration::from_secs(10));
+    }
+}
+
+impl AsyncRead for TimedTcpStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.read_deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "HTTP idle timeout")));
+        }
+        let before = buffer.filled().len();
+        let result = Pin::new(&mut self.stream).poll_read(cx, buffer);
+        if result.is_ready() && buffer.filled().len() > before {
+            self.reset_read_deadline();
+        }
+        result
+    }
+}
+
+impl AsyncWrite for TimedTcpStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if self.write_deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "HTTP write timeout")));
+        }
+        let result = Pin::new(&mut self.stream).poll_write(cx, buffer);
+        if matches!(result, Poll::Ready(Ok(n)) if n > 0) {
+            self.reset_write_deadline();
+        }
+        result
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.write_deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "HTTP write timeout")));
+        }
+        let result = Pin::new(&mut self.stream).poll_flush(cx);
+        if result.is_ready() {
+            self.reset_write_deadline();
+        }
+        result
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.write_deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "HTTP write timeout")));
+        }
+        let result = Pin::new(&mut self.stream).poll_shutdown(cx);
+        if result.is_ready() {
+            self.reset_write_deadline();
+        }
+        result
+    }
+}
+
 async fn serve_profile_api(
     address: SocketAddr,
     cancellation: CancellationToken,
@@ -262,7 +349,7 @@ async fn serve_profile_api(
             tokio::select! {
                 _ = cancellation.cancelled() => {},
                 result = builder.serve_connection(
-                    TokioIo::new(stream),
+                    TokioIo::new(TimedTcpStream::new(stream)),
                     TowerToHyperService::new(service),
                 ) => {
                     if let Err(error) = result {
