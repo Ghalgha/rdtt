@@ -11,12 +11,11 @@ use rand::RngCore;
 
 use crate::dispatcher::PacketConn;
 use crate::turn_stun::{
-    self, Message, ATTR_DATA, ATTR_ERROR_CODE, ATTR_FINGERPRINT, ATTR_LIFETIME,
+    self, Message, ATTR_DATA, ATTR_ERROR_CODE, ATTR_LIFETIME,
     ATTR_NONCE, ATTR_REALM, ATTR_REQUESTED_ADDRESS_FAMILY, ATTR_REQUESTED_TRANSPORT,
-    ATTR_RESERVATION_TOKEN, ATTR_USERNAME, ATTR_XOR_PEER_ADDRESS,
-    ATTR_XOR_RELAYED_ADDRESS, CLASS_ERROR, CLASS_INDICATION, CLASS_REQUEST,
-    CLASS_SUCCESS, METHOD_ALLOCATE, METHOD_BINDING, METHOD_CHANNEL_BIND,
-    METHOD_CREATE_PERMISSION, METHOD_DATA, METHOD_REFRESH, METHOD_SEND,
+    ATTR_USERNAME, ATTR_XOR_PEER_ADDRESS, ATTR_XOR_RELAYED_ADDRESS,
+    CLASS_ERROR, CLASS_INDICATION, CLASS_REQUEST, METHOD_ALLOCATE, METHOD_BINDING,
+    METHOD_CHANNEL_BIND, METHOD_CREATE_PERMISSION, METHOD_DATA, METHOD_REFRESH, METHOD_SEND,
     StunError,
 };
 use crate::turn_transaction::{Transaction, TransactionConfig, TransactionMap, TransactionResult};
@@ -122,7 +121,6 @@ impl TurnClient {
 
     pub fn send_binding_request(self: &Arc<Self>) -> Result<SocketAddr, TurnError> {
         let mut message = self.new_message(METHOD_BINDING, CLASS_REQUEST)?;
-        message.add_fingerprint()?;
         let result = self.perform_transaction(message, false)?;
         let response = Message::decode(result.message.as_deref().ok_or_else(|| TurnError::Transaction("missing STUN response".into()))?)?;
         let mapped = turn_stun::decode_xor_address(response.get(turn_stun::ATTR_XOR_MAPPED_ADDRESS)?, &response.transaction_id)?;
@@ -374,7 +372,7 @@ struct TurnRelayInner {
 impl TurnRelayInner {
     fn new(client: Weak<TurnClient>, server_addr: SocketAddr, relayed_addr: SocketAddr,
         username: String, password: String, realm: String, nonce: String, lifetime: Duration) -> Self {
-        let (read_tx, read_rx) = mpsc::sync_channel(128);
+        let (read_tx, read_rx) = mpsc::sync_channel(1024);
         Self {
             client, server_addr, relayed_addr, username, password, realm,
             nonce: Mutex::new(nonce), lifetime: Mutex::new(lifetime),
