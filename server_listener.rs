@@ -202,6 +202,14 @@ impl WrappedUdpListener {
                             continue;
                         }
                     };
+                    if crate::server_netdiag::parse_diag_request(&plain[..size]).is_some() {
+                        if let Some(reply) = session.answer_diag_request(
+                            &name, raw, &plain[..size], &remote.to_string(),
+                        ) {
+                            let _ = thread_socket.send_to(&reply, remote);
+                        }
+                        continue;
+                    }
 
                     let (packet_tx, packet_rx) = mpsc::sync_channel(256);
                     let connection = Arc::new(WrappedPacketConnection::new(
