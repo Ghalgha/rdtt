@@ -410,8 +410,20 @@ mod tests {
         message.add_string(ATTR_USERNAME, "user");
         message.add_string(ATTR_REALM, "realm");
         message.add_long_term_integrity("user", "realm", "pass").unwrap();
+        message.add_fingerprint().unwrap();
         let raw = message.encode().unwrap();
         let decoded = Message::decode(&raw).unwrap();
         decoded.check_long_term_integrity("user", "realm", "pass", &raw).unwrap();
+        decoded.check_fingerprint(&raw).unwrap();
+    }
+
+    #[test]
+    fn integrity_cannot_follow_fingerprint() {
+        let mut message = Message::new(METHOD_ALLOCATE, CLASS_REQUEST, [3; 12]);
+        message.add_fingerprint().unwrap();
+        assert_eq!(
+            message.add_long_term_integrity("user", "realm", "pass"),
+            Err(StunError::InvalidAttribute("FINGERPRINT precedes MESSAGE-INTEGRITY"))
+        );
     }
 }
