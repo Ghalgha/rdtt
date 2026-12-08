@@ -303,6 +303,18 @@ where
                         return;
                     }
                     let lower = error.to_ascii_lowercase();
+                    let mut error = error;
+                    let hint = crate::errhint::worker_error_hint(Some(&error));
+                    if !hint.is_empty() {
+                        error.push_str(" | ");
+                        error.push_str(hint);
+                    } else if lower.contains("rate limit")
+                        || lower.contains("flood control")
+                        || lower.contains("ip mismatch")
+                        || lower.contains("error 29")
+                    {
+                        error.push_str(" (ошибка со стороны ВК)");
+                    }
                     fast_retry = lower.contains("broken pipe")
                         || lower.contains("connection reset by peer")
                         || lower.contains("unexpected eof");
