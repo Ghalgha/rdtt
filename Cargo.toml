@@ -49,3 +49,7 @@ x25519-dalek = { version = "2", features = ["static_secrets"] }
 [[bin]]
 name = "rdtt"
 path = "main.rs"
+
+[[bin]]
+name = "rdtt-server"
+path = "server_bin.rs"
