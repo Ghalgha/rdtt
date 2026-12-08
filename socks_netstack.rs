@@ -67,11 +67,10 @@ impl NetstackHandle {
             .await
             .map_err(|_| "netstack stopped".to_owned())?;
 
-        let local = match tokio::time::timeout(Duration::from_secs(20), ack_rx).await {
-            Ok(Ok(Ok(local))) => local,
-            Ok(Ok(Err(error))) => return Err(error),
-            Ok(Err(_)) => return Err("netstack stopped".to_owned()),
-            Err(_) => return Err("connection timed out".to_owned()),
+        let local = match ack_rx.await {
+            Ok(Ok(local)) => local,
+            Ok(Err(error)) => return Err(error),
+            Err(_) => return Err("netstack stopped".to_owned()),
         };
         Ok((to_stack_tx, from_stack_rx, local))
     }
@@ -90,10 +89,9 @@ impl NetstackHandle {
             .await
             .map_err(|_| "netstack stopped".to_owned())?;
 
-        match tokio::time::timeout(Duration::from_secs(15), reply_rx).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err("netstack stopped".to_owned()),
-            Err(_) => Err("DNS query timed out".to_owned()),
+        match reply_rx.await {
+            Ok(result) => result,
+            Err(_) => Err("netstack stopped".to_owned()),
         }
     }
 }
