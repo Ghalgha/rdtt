@@ -89,6 +89,7 @@ pub fn authenticate_profile_request(
     if proof.len() != 32 { return None; }
     let mut matched: Option<(String, String)> = None;
     for (password, entry) in &db.passwords {
+        let Some(entry) = entry.as_ref() else { continue; };
         let candidate = profile_key_id(password);
         if candidate.as_bytes().ct_eq(key_id.as_bytes()).unwrap_u8() != 1
             || is_password_expired(Some(entry), unix_now()) || entry.is_deactivated { continue; }
@@ -112,7 +113,7 @@ pub fn authenticate_profile_request(
 pub fn unbind_devices(db: &mut Database, password: &str, target_device_id: &str) -> Vec<(String, String)> {
     let mut removed = Vec::new();
     let (passwords, devices) = (&mut db.passwords, &mut db.devices);
-    let Some(entry) = passwords.get_mut(password) else { return removed; };
+    let Some(Some(entry)) = passwords.get_mut(password) else { return removed; };
     if target_device_id.is_empty() {
         if !entry.device_id.is_empty() {
             if let Some(device) = devices.remove(&entry.device_id) {
