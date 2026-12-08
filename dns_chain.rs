@@ -8,6 +8,7 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
 
 pub const DNS_UDP_TIMEOUT: Duration = Duration::from_millis(1500);
 pub const DNS_TCP_TIMEOUT: Duration = Duration::from_millis(2500);
@@ -86,13 +87,16 @@ impl DnsChain {
         }
     }
 
-    pub fn resolve(&self, query: &[u8]) -> io::Result<Vec<u8>> {
+    pub fn resolve(&self, cancellation: &CancellationToken, query: &[u8]) -> io::Result<Vec<u8>> {
         if self.upstreams.is_empty() {
             return Err(io::Error::new(io::ErrorKind::Other, "dns: нет серверов"));
         }
         let mut last_error = None;
         for i in self.order(Instant::now()) {
-            let result = exchange(&self.upstreams[i], query).and_then(|reply| {
+            if cancellation.is_cancelled() {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled"));
+            }
+            let result = exchange(&self.upstreams[i], cancellation, query).and_then(|reply| {
                 validate_dns_reply(query, &reply)?;
                 Ok(reply)
             });
@@ -151,16 +155,17 @@ fn tcp_exchange(addr: &str, query: &[u8]) -> io::Result<Vec<u8>> {
     Ok(response)
 }
 
-fn exchange(upstream: &DnsUpstream, query: &[u8]) -> io::Result<Vec<u8>> {
-    if upstream.kind == "doh" { return doh_exchange(&upstream.addr, query); }
+fn exchange(upstream: &DnsUpstream, cancellation: &CancellationToken, query: &[u8]) -> io::Result<Vec<u8>> {
+    if upstream.kind == "doh" { return doh_exchange(&upstream.addr, cancellation, query); }
     let reply = udp_exchange(&upstream.addr, query)?;
     if reply.len() > 2 && reply[2] & 0x02 != 0 { return tcp_exchange(&upstream.addr, query); }
     Ok(reply)
 }
 
-fn doh_exchange(endpoint: &str, query: &[u8]) -> io::Result<Vec<u8>> {
+fn doh_exchange(endpoint: &str, cancellation: &CancellationToken, query: &[u8]) -> io::Result<Vec<u8>> {
     let endpoint = endpoint.to_owned();
     let query = query.to_vec();
+    let cancellation = cancellation.clone();
     std::thread::Builder::new()
         .name("dns-doh".to_owned())
         .spawn(move || {
@@ -181,11 +186,16 @@ fn doh_exchange(endpoint: &str, query: &[u8]) -> io::Result<Vec<u8>> {
                         }
                     }
                 }
-                let response = request.send().await.map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
-                if !response.status().is_success() {
-                    return Err(io::Error::new(io::ErrorKind::Other, format!("HTTP {}", response.status().as_u16())));
+                tokio::select! {
+                    _ = cancellation.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled")),
+                    result = async {
+                        let response = request.send().await.map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+                        if !response.status().is_success() {
+                            return Err(io::Error::new(io::ErrorKind::Other, format!("HTTP {}", response.status().as_u16())));
+                        }
+                        response.bytes().await.map(|b| b.to_vec()).map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))
+                    } => result,
                 }
-                response.bytes().await.map(|b| b.to_vec()).map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))
             })
         })
         .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))?
@@ -424,7 +434,7 @@ fn parse_dns_addresses(packet: &[u8], query_type: u16) -> io::Result<Vec<std::ne
     Ok(addresses)
 }
 
-pub fn resolve_host_with_chain(chain: &DnsChain, host: &str) -> io::Result<Vec<std::net::IpAddr>> {
+pub fn resolve_host_with_chain(chain: &DnsChain, cancellation: &CancellationToken, host: &str) -> io::Result<Vec<std::net::IpAddr>> {
     if let Ok(address) = host.parse::<std::net::IpAddr>() {
         return Ok(vec![address]);
     }
@@ -432,7 +442,7 @@ pub fn resolve_host_with_chain(chain: &DnsChain, host: &str) -> io::Result<Vec<s
     let mut last_error = None;
     for query_type in [1u16, 28u16] {
         let query = build_dns_query(host, query_type)?;
-        match chain.resolve(&query).and_then(|response| parse_dns_addresses(&response, query_type)) {
+        match chain.resolve(cancellation, &query).and_then(|response| parse_dns_addresses(&response, query_type)) {
             Ok(found) => {
                 for address in found {
                     if !addresses.contains(&address) {
@@ -451,9 +461,10 @@ pub fn resolve_host_with_chain(chain: &DnsChain, host: &str) -> io::Result<Vec<s
     Ok(addresses)
 }
 
-pub fn resolve_host(host: &str) -> io::Result<Vec<std::net::IpAddr>> {
+pub fn resolve_host(cancellation: &CancellationToken, host: &str) -> io::Result<Vec<std::net::IpAddr>> {
+    if cancellation.is_cancelled() { return Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled")); }
     if let Some(chain) = global_resolver() {
-        return resolve_host_with_chain(&chain, host);
+        return resolve_host_with_chain(&chain, cancellation, host);
     }
     if let Ok(address) = host.parse::<std::net::IpAddr>() {
         return Ok(vec![address]);
@@ -469,8 +480,8 @@ pub fn resolve_host(host: &str) -> io::Result<Vec<std::net::IpAddr>> {
     })
 }
 
-pub fn resolve_host_port(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
-    resolve_host(host).map(|addresses| addresses.into_iter()
+pub fn resolve_host_port(cancellation: &CancellationToken, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    resolve_host(cancellation, host).map(|addresses| addresses.into_iter()
         .map(|address| SocketAddr::new(address, port))
         .collect())
 }
@@ -478,9 +489,11 @@ pub fn resolve_host_port(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
 pub fn configure_wreq_builder(
     mut builder: wreq::ClientBuilder,
     hosts: &[&'static str],
+    cancellation: &CancellationToken,
 ) -> wreq::ClientBuilder {
     for host in hosts {
-        if let Ok(addresses) = resolve_host_port(host, 0) {
+        if cancellation.is_cancelled() { break; }
+        if let Ok(addresses) = resolve_host_port(cancellation, host, 0) {
             if let Some(address) = addresses.into_iter().next() {
                 builder = builder.resolve(*host, address);
             }
@@ -605,7 +618,8 @@ mod chain_exchange_tests {
         let primary = FakeDns::start("answer", [1, 1, 1, 1]);
         let fallback = FakeDns::start("answer", [2, 2, 2, 2]);
         let chain = test_chain(&primary, &fallback);
-        let reply = chain.resolve(&query()).unwrap();
+        let cancellation = CancellationToken::new();
+        let reply = chain.resolve(&cancellation, &query()).unwrap();
         assert_eq!(response_ip(&reply), "1.1.1.1".parse().unwrap());
         assert_eq!(fallback.count.load(Ordering::SeqCst), 0);
     }
@@ -616,11 +630,13 @@ mod chain_exchange_tests {
         let fallback = FakeDns::start("answer", [2, 2, 2, 2]);
         let chain = test_chain(&primary, &fallback);
         let started = Instant::now();
-        let reply = chain.resolve(&query()).unwrap();
+        let cancellation = CancellationToken::new();
+        let reply = chain.resolve(&cancellation, &query()).unwrap();
         assert_eq!(response_ip(&reply), "2.2.2.2".parse().unwrap());
         assert!(started.elapsed() <= DNS_UDP_TIMEOUT + Duration::from_secs(1));
 
-        let reply = chain.resolve(&query()).unwrap();
+        let cancellation = CancellationToken::new();
+        let reply = chain.resolve(&cancellation, &query()).unwrap();
         assert_eq!(response_ip(&reply), "2.2.2.2".parse().unwrap());
         assert_eq!(primary.count.load(Ordering::SeqCst), 1);
     }
@@ -630,7 +646,8 @@ mod chain_exchange_tests {
         let primary = FakeDns::start("refused", [0, 0, 0, 0]);
         let fallback = FakeDns::start("answer", [2, 2, 2, 2]);
         let chain = test_chain(&primary, &fallback);
-        let reply = chain.resolve(&query()).unwrap();
+        let cancellation = CancellationToken::new();
+        let reply = chain.resolve(&cancellation, &query()).unwrap();
         assert_eq!(response_ip(&reply), "2.2.2.2".parse().unwrap());
     }
 
@@ -639,7 +656,7 @@ mod chain_exchange_tests {
         let primary = FakeDns::start("silent", [0, 0, 0, 0]);
         let fallback = FakeDns::start("silent", [0, 0, 0, 0]);
         let chain = test_chain(&primary, &fallback);
-        assert!(chain.resolve(&query()).is_err());
+        assert!(chain.resolve(&CancellationToken::new(), &query()).is_err());
     }
 
     #[test]
@@ -647,7 +664,7 @@ mod chain_exchange_tests {
         let primary = FakeDns::start("silent", [0, 0, 0, 0]);
         let fallback = FakeDns::start("answer", [3, 3, 3, 3]);
         let chain = test_chain(&primary, &fallback);
-        let addresses = resolve_host_with_chain(&chain, "login.vk.ru").unwrap();
+        let addresses = resolve_host_with_chain(&chain, &CancellationToken::new(), "login.vk.ru").unwrap();
         assert!(addresses.contains(&"3.3.3.3".parse().unwrap()));
     }
 }
