@@ -163,6 +163,13 @@ impl TurnSession {
             ));
         }
 
+        let client = tokio::task::spawn_blocking(move || {
+            connect_turn_client_for_peer(&params, &credentials, session_index, peer)
+        })
+        .await
+        .map_err(|error| TurnSessionError::Task(error.to_string()))?
+        .map_err(TurnSessionError::Turn)?;
+
         if let Some(gate) = allocate_gate {
             tokio::select! {
                 _ = cancellation.cancelled() => {
@@ -174,13 +181,6 @@ impl TurnSession {
             }
         }
 
-        let client = tokio::task::spawn_blocking(move || {
-            connect_turn_client_for_peer(&params, &credentials, session_index, peer)
-        })
-        .await
-        .map_err(|error| TurnSessionError::Task(error.to_string()))?
-        .map_err(TurnSessionError::Turn)?;
-
         if cancellation.is_cancelled() {
             client.close();
             return Err(TurnSessionError::Credentials(
@@ -189,10 +189,18 @@ impl TurnSession {
         }
 
         let allocation_client = Arc::clone(&client);
-        let relay = tokio::task::spawn_blocking(move || allocation_client.allocate_udp())
-            .await
-            .map_err(|error| TurnSessionError::Task(error.to_string()))?
-            .map_err(TurnSessionError::Turn)?;
+        let allocation = tokio::task::spawn_blocking(move || allocation_client.allocate_udp()).await;
+        let relay = match allocation {
+            Ok(Ok(relay)) => relay,
+            Ok(Err(error)) => {
+                client.close();
+                return Err(TurnSessionError::Turn(error));
+            }
+            Err(error) => {
+                client.close();
+                return Err(TurnSessionError::Task(error.to_string()));
+            }
+        };
 
         Ok(Self {
             client,
@@ -242,7 +250,8 @@ impl TurnSession {
                 tokio::select! {
                     _ = cancellation.cancelled() => return,
                     _ = ticker.tick() => {
-                        let _ = tokio::task::spawn_blocking(move || client.send_binding_request()).await;
+                        let keepalive_client = Arc::clone(&client);
+                        let _ = tokio::task::spawn_blocking(move || keepalive_client.send_binding_request()).await;
                     }
                 }
             }
