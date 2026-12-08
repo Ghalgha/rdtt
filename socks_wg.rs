@@ -276,7 +276,7 @@ async fn handle_socks5_connection(
     let mut version = [0u8; 1];
     stream.read_exact(&mut version).await?;
     if version[0] != 5 {
-        return Ok(());
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Unsupported SOCKS version: {}", version[0])));
     }
 
     let mut method_count = [0u8; 1];
@@ -287,7 +287,7 @@ async fn handle_socks5_connection(
     let available_method = if auth_enabled { 2 } else { 0 };
     if !methods.contains(&available_method) {
         stream.write_all(&[5, 0xff]).await?;
-        return Ok(());
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "No supported authentication mechanism"));
     }
     stream.write_all(&[5, available_method]).await?;
 
@@ -296,7 +296,7 @@ async fn handle_socks5_connection(
         let mut header = [0u8; 2];
         stream.read_exact(&mut header).await?;
         if header[0] != 1 {
-            return Ok(());
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Unsupported auth version: {}", header[0])));
         }
 
         let mut supplied_user = vec![0u8; header[1] as usize];
@@ -309,7 +309,7 @@ async fn handle_socks5_connection(
 
         if supplied_user != username.as_bytes() || supplied_pass != password.as_bytes() {
             stream.write_all(&[1, 1]).await?;
-            return Ok(());
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "User authentication failed"));
         }
         stream.write_all(&[1, 0]).await?;
     }
@@ -319,7 +319,7 @@ async fn handle_socks5_connection(
     let mut request = [0u8; 3];
     stream.read_exact(&mut request).await?;
     if request[0] != 5 {
-        return Ok(());
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Unsupported command version: {}", request[0])));
     }
     let command = request[1];
 
@@ -339,7 +339,7 @@ async fn handle_socks5_connection(
         Socks5Address::Ip(IpAddr::V6(_)) => {
             // ipv4OnlyRule rejects an IP destination that is not IPv4.
             stream.write_all(&[5, 2, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-            return Ok(());
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "IPv6 blocked by rules"));
         }
         Socks5Address::Name(name) => name,
         Socks5Address::Unknown => unreachable!(),
@@ -350,7 +350,7 @@ async fn handle_socks5_connection(
         Ok(IpAddr::V4(address)) => IpAddr::V4(address),
         Ok(IpAddr::V6(_)) => {
             stream.write_all(&[5, 2, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-            return Ok(());
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "IPv6 blocked by rules"));
         }
         Err(_) => match engine.resolve(&host).await {
             Ok(IpAddr::V4(address)) => IpAddr::V4(address),
@@ -358,7 +358,7 @@ async fn handle_socks5_connection(
             // address; armon/go-socks5 answers hostUnreachable in that case.
             Ok(IpAddr::V6(_)) | Err(_) => {
                 stream.write_all(&[5, 4, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-                return Ok(());
+                return Err(io::Error::new(io::ErrorKind::AddrNotAvailable, format!("Failed to resolve destination '{host}'")));
             }
         },
     };
@@ -367,7 +367,7 @@ async fn handle_socks5_connection(
     // this IPv4 rule and are then rejected by armon/go-socks5 as unsupported.
     if command != 1 {
         stream.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-        return Ok(());
+        return Err(io::Error::new(io::ErrorKind::Unsupported, format!("Unsupported command: {command}")));
     }
 
     // Dial through the configured userspace network stack.
@@ -386,7 +386,7 @@ async fn handle_socks5_connection(
                 4 // hostUnreachable
             };
             stream.write_all(&[5, reply, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-            return Ok(());
+            return Err(io::Error::new(io::ErrorKind::ConnectionRefused, format!("Connect to {host}:{port} failed: {error}")));
         }
     };
 
