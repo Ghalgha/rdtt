@@ -11,7 +11,7 @@ use crate::server_obfs::WrapPacketSession;
 use crate::wrap_key_store::WrapKeyStore;
 
 pub struct WrappedPacketConnection {
-    socket: Arc<UdpSocket>,
+    socket: Weak<UdpSocket>,
     session: Mutex<WrapPacketSession>,
     incoming: Mutex<mpsc::Receiver<Vec<u8>>>,
     incoming_tx: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
@@ -27,7 +27,7 @@ pub struct WrappedPacketConnection {
 
 impl WrappedPacketConnection {
     fn new(
-        socket: Arc<UdpSocket>,
+        socket: Weak<UdpSocket>,
         session: WrapPacketSession,
         incoming: mpsc::Receiver<Vec<u8>>,
         incoming_tx: mpsc::Sender<Vec<u8>>,
@@ -98,7 +98,9 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
                         &key_id,
                         &self.remote.to_string(),
                     ) {
-                        let _ = self.socket.send_to(&reply, self.remote);
+                        if let Some(socket) = self.socket.upgrade() {
+                            let _ = socket.send_to(&reply, self.remote);
+                        }
                     }
                     crate::wrap_key_store::zero_bytes(&mut key);
                     return Err(io::Error::new(
@@ -125,7 +127,9 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
                         &self.remote.to_string(),
                     ) {
                         crate::server_netdiag::DiagProbeResult::Reply(reply) => {
-                            let _ = self.socket.send_to(&reply, self.remote);
+                            if let Some(socket) = self.socket.upgrade() {
+                                let _ = socket.send_to(&reply, self.remote);
+                            }
                         }
                         crate::server_netdiag::DiagProbeResult::Consumed => {}
                         crate::server_netdiag::DiagProbeResult::NotProbe => {
@@ -149,7 +153,9 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
                 &buffer[..size],
                 &self.remote.to_string(),
             ) {
-                let _ = self.socket.send_to(&reply, self.remote);
+                if let Some(socket) = self.socket.upgrade() {
+                    let _ = socket.send_to(&reply, self.remote);
+                }
             }
             let _ = request;
             return Err(io::Error::new(
@@ -167,7 +173,10 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
         }
         let wrapped = self.session.lock().unwrap().write_packet(buffer)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        self.socket.send_to(&wrapped, address).map(|_| buffer.len())
+        self.socket.upgrade()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "UDP listener closed"))?
+            .send_to(&wrapped, address)
+            .map(|_| buffer.len())
     }
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -212,7 +221,8 @@ pub struct WrappedUdpListener {
     accept_rx: Mutex<mpsc::Receiver<(Arc<WrappedPacketConnection>, SocketAddr)>>,
     accepting: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
-    socket: Arc<UdpSocket>,
+    socket: Option<Arc<UdpSocket>>,
+    local: SocketAddr,
 }
 
 impl WrappedUdpListener {
@@ -278,7 +288,7 @@ impl WrappedUdpListener {
 
                     let (packet_tx, packet_rx) = mpsc::channel();
                     let connection = Arc::new(WrappedPacketConnection::new(
-                        Arc::clone(&thread_socket),
+                        Arc::downgrade(&thread_socket),
                         WrapPacketSession::default(),
                         packet_rx,
                         packet_tx.clone(),
@@ -304,7 +314,8 @@ impl WrappedUdpListener {
             accept_rx: Mutex::new(accept_rx),
             accepting,
             thread: Some(thread),
-            socket,
+            socket: Some(socket),
+            local,
         })
     }
 
@@ -322,7 +333,7 @@ impl WrappedUdpListener {
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.socket.local_addr()
+        Ok(self.local)
     }
 
     pub fn shutdown(&self) {
@@ -332,7 +343,9 @@ impl WrappedUdpListener {
                 connection.close();
             }
         }
-        let _ = self.socket.set_read_timeout(Some(Duration::from_millis(10)));
+        if let Some(socket) = self.socket.as_ref() {
+            let _ = socket.set_read_timeout(Some(Duration::from_millis(10)));
+        }
     }
 
     pub fn close(&mut self) {
@@ -341,6 +354,7 @@ impl WrappedUdpListener {
         // connections. The receive loop exits after the final peer closes.
         // Dropping the handle detaches that loop when active peers remain.
         self.thread.take();
+        self.socket.take();
     }
 }
 
