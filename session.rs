@@ -155,8 +155,8 @@ pub async fn run_session<F, Fut>(
     fetch_credentials: F,
 ) -> Result<bool, String>
 where
-    F: FnOnce(String, i64) -> Fut,
-    Fut: std::future::Future<Output = Result<crate::creds_teams_store::TurnCredentials, String>>,
+    F: FnOnce(String, i64) -> Fut + Send,
+    Fut: std::future::Future<Output = Result<crate::creds_teams_store::TurnCredentials, String>> + Send,
 {
     let session_cancel = cancellation.child_token();
     let turn_session = TurnSession::connect(
