@@ -11,6 +11,15 @@ use std::time::Instant;
 
 use crate::{credential_connections, profile_api, server_db, server_runtime, wireguard};
 
+fn error_response(status: StatusCode, message: &str) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header("x-content-type-options", "nosniff")
+        .body(Body::from(format!("{{\"error\":\"{message}\"}}\\n")))
+        .unwrap()
+}
+
 fn json_response(status: StatusCode, value: Value) -> Response<Body> {
     let mut response = (status, Json(value)).into_response();
     response.headers_mut().insert(header::CONTENT_TYPE, header::HeaderValue::from_static("application/json"));
@@ -29,7 +38,7 @@ async fn parse_request(request: Request<Body>) -> Result<(Method, HashMap<String
     }
     let bytes = match to_bytes(body, 64 * 1024).await {
         Ok(bytes) => bytes,
-        Err(_) => return Err(json_response(StatusCode::BAD_REQUEST, json!({"error":"invalid form data"}))),
+        Err(_) => return Err(error_response(StatusCode::BAD_REQUEST, "invalid form data")),
     };
     if !bytes.is_empty() {
         for (key, value) in url::form_urlencoded::parse(&bytes) {
@@ -45,14 +54,14 @@ async fn handle_challenge(request: Request<Body>) -> Response<Body> {
         Err(response) => return response,
     };
     if method != Method::POST {
-        return json_response(StatusCode::METHOD_NOT_ALLOWED, json!({"error":"Method not allowed"}));
+        return error_response(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
     }
     match profile_api::create_profile_challenge(&remote, Instant::now()) {
         Ok(nonce) => json_response(StatusCode::OK, json!({"nonce": nonce})),
         Err(error) if error.0 == "Too many requests" => {
-            json_response(StatusCode::TOO_MANY_REQUESTS, json!({"error":"Too many requests"}))
+            error_response(StatusCode::TOO_MANY_REQUESTS, "Too many requests")
         }
-        Err(_) => json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({"error":"Internal error"})),
+        Err(_) => error_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"),
     }
 }
 
@@ -76,7 +85,7 @@ async fn handle_status(request: Request<Body>) -> Response<Body> {
         return json_response(StatusCode::METHOD_NOT_ALLOWED, json!({"error":"Method not allowed"}));
     }
     let Some((password, device_id)) = authenticate(&form, "status") else {
-        return json_response(StatusCode::UNAUTHORIZED, json!({"error":"Unauthorized"}));
+        return error_response(StatusCode::UNAUTHORIZED, "Unauthorized");
     };
     let db = server_runtime::runtime().db.lock().unwrap();
     let Some(entry) = db.passwords.get(&password) else {
