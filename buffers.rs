@@ -34,7 +34,8 @@ pub fn get_buf_2048() -> Vec<u8> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .pop()
         .unwrap_or_else(|| vec![0; 2048]);
-    buffer.resize(2048, 0);
+    // The pooled buffer was initialized to 2048 bytes; restore its slice length without clearing retained bytes.
+    unsafe { buffer.set_len(2048) };
     buffer
 }
 
