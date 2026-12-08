@@ -6,7 +6,7 @@ use std::time::Duration;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gotatun::device::{
     Device, DeviceBuilder, Peer,
-    uapi::UapiServer,
+    uapi::{UapiClient, UapiServer, command::{Request, Response, Set, SetPeer}},
 };
 use gotatun::packet::{Packet, PacketBufPool};
 use gotatun::tun::tun_async_device::TunDevice;
@@ -99,11 +99,59 @@ pub fn decode_public_key(value: &str) -> Result<gotatun::x25519::PublicKey, Stri
     Ok(gotatun::x25519::PublicKey::from(key))
 }
 
+#[cfg(unix)]
+fn create_uapi_server(iface_name: &str) -> Result<(UapiClient, UapiServer), String> {
+    use std::os::unix::net::UnixListener;
+    let directory = std::path::Path::new("/var/run/wireguard");
+    std::fs::create_dir_all(directory).map_err(|e| format!("WireGuard UAPI directory: {e}"))?;
+    let path = directory.join(format!("{iface_name}.sock"));
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path).map_err(|e| format!("WireGuard UAPI socket: {e}"))?;
+    let (client, server) = UapiServer::new();
+    let socket_client = client.clone();
+    std::thread::Builder::new()
+        .name("wireguard-uapi-listener".into())
+        .spawn(move || {
+            for stream in listener.incoming() {
+                match stream {
+                    Ok(stream) => socket_client.clone().wrap_read_write(stream),
+                    Err(error) => {
+                        eprintln!("[WG] UAPI accept: {error}");
+                        break;
+                    }
+                }
+            }
+        })
+        .map_err(|e| format!("WireGuard UAPI thread: {e}"))?;
+    Ok((client, server))
+}
+
+#[cfg(not(unix))]
+fn create_uapi_server(_iface_name: &str) -> Result<(UapiClient, UapiServer), String> {
+    Ok(UapiServer::new())
+}
+
+async fn send_uapi_set(client: &UapiClient, request: Set) -> Result<(), String> {
+    match client.send(Request::Set(request)).await {
+        Ok(Response::Set(response)) if response.errno == 0 => Ok(()),
+        Ok(Response::Set(response)) => Err(format!("WireGuard UAPI errno={}", response.errno)),
+        Ok(_) => Err("WireGuard UAPI returned unexpected response".into()),
+        Err(error) => Err(format!("WireGuard UAPI request: {error}")),
+    }
+}
+
+pub struct RunningWireGuard {
+    pub device: WgDevice,
+    pub keys: crate::server_keys::WgKeys,
+    uapi: UapiClient,
+}
+
 pub async fn start_userspace_wg(
     listen_port: u16,
     server_private_key: &str,
     peers: Vec<Peer>,
-) -> Result<WgDevice, String> {
+    keys: crate::server_keys::WgKeys,
+) -> Result<RunningWireGuard, String> {
     use crate::server_core::{WG_IFACE_NAME, WG_MTU, WG_SERVER_CIDR};
     use crate::utilities::run_cmd_silent;
 
@@ -111,22 +159,26 @@ pub async fn start_userspace_wg(
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     let private_key = decode_private_key(server_private_key)?;
-    let uapi = UapiServer::default_unix_socket(WG_IFACE_NAME, None, None)
-        .map_err(|e| format!("WireGuard UAPI socket: {e}"))?;
+    let (uapi_client, uapi_server) = create_uapi_server(WG_IFACE_NAME)?;
 
     let builder = DeviceBuilder::new()
         .with_udp(LoopbackOnlyUdpFactory::default())
         .create_tun(WG_IFACE_NAME)
         .map_err(|e| format!("WireGuard TUN: {e}"))?
         .with_private_key(private_key)
-        .with_listen_port(listen_port)
+        .with_listen_port(0)
         .with_peers(peers)
-        .with_uapi(uapi);
+        .with_uapi(uapi_server);
 
     let device = builder
         .build()
         .await
         .map_err(|e| format!("WireGuard device: {e}"))?;
+
+    if let Err(error) = send_uapi_set(&uapi_client, Set::builder().listen_port(listen_port).build()).await {
+        device.stop().await;
+        return Err(error);
+    }
 
     if let Err(error) = crate::wireguard_config::configure_interface(
         WG_IFACE_NAME,
@@ -143,7 +195,7 @@ pub async fn start_userspace_wg(
     }
 
     eprintln!("[WG] Запущен на порту {listen_port}");
-    Ok(device)
+    Ok(RunningWireGuard { device, keys, uapi: uapi_client })
 }
 
 pub fn persisted_peers(db: &crate::server_db::Database) -> Vec<Peer> {
@@ -165,13 +217,15 @@ pub fn persisted_peers(db: &crate::server_db::Database) -> Vec<Peer> {
                     return None;
                 }
             };
-            Some(Peer::new(public_key).with_allowed_ip(allowed_ip))
+            let mut peer = Peer::new(public_key);
+            peer.allowed_ip.push(allowed_ip);
+            Some(peer)
         })
         .collect()
 }
 
 pub async fn upsert_peer(
-    device: &WgDevice,
+    running: &RunningWireGuard,
     client: &crate::server_db::ClientDevice,
 ) -> Result<(), String> {
     if client.pub_key.is_empty() || client.ip.is_empty() {
@@ -181,30 +235,23 @@ pub async fn upsert_peer(
     let allowed_ip = format!("{}/32", client.ip)
         .parse::<ipnetwork::IpNetwork>()
         .map_err(|e| format!("WireGuard allowed IP: {e}"))?;
-    device
-        .add_or_update_peer(Peer::new(public_key).with_allowed_ip(allowed_ip))
-        .await
-        .map_err(|e| format!("WireGuard peer update: {e}"))
+    let mut peer = SetPeer::new(public_key);
+    peer.peer.allowed_ip.push(allowed_ip);
+    send_uapi_set(&running.uapi, Set::builder().peer(peer).build()).await
 }
 
 pub async fn remove_peer(
-    device: &WgDevice,
+    running: &RunningWireGuard,
     client: &crate::server_db::ClientDevice,
 ) -> Result<(), String> {
     if client.pub_key.is_empty() {
         return Ok(());
     }
     let public_key = decode_public_key(&client.pub_key)?;
-    device
-        .write(async |device| device.remove_peer(&public_key).await)
-        .await
-        .map(|_| ())
-        .map_err(|e| format!("WireGuard peer removal: {e}"))
-}
-
-pub struct RunningWireGuard {
-    pub device: WgDevice,
-    pub keys: crate::server_keys::WgKeys,
+    send_uapi_set(
+        &running.uapi,
+        Set::builder().peer(SetPeer::new(public_key).remove()).build(),
+    ).await
 }
 
 pub async fn start_from_server_runtime(
@@ -216,16 +263,15 @@ pub async fn start_from_server_runtime(
         let db = crate::server_runtime::runtime().db.lock().unwrap();
         persisted_peers(&db)
     };
-    let device = start_userspace_wg(listen_port, &keys.server_private, peers).await?;
-    Ok(RunningWireGuard { device, keys })
+    start_userspace_wg(listen_port, &keys.server_private, peers, keys).await
 }
 
 pub async fn sync_persisted_peers(
-    device: &WgDevice,
+    running: &RunningWireGuard,
     db: &crate::server_db::Database,
 ) -> Result<(), String> {
     for client in db.devices.values() {
-        upsert_peer(device, client).await?;
+        upsert_peer(running, client).await?;
     }
     Ok(())
 }
