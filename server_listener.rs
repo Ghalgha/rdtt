@@ -193,6 +193,7 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
 
     fn close(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
+            self.session.lock().unwrap().close();
             self.incoming_tx.lock().unwrap().take();
             let _ = self.close_tx.send(self.remote);
         }
