@@ -520,7 +520,7 @@ pub struct ClientDiagEvent<'a> {
     pub text: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "sev", skip_serializing_if = "Option::is_none")]
     pub severity: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actions: Option<&'a [String]>,
