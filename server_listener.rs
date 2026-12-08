@@ -115,7 +115,10 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
     }
 
     fn close(&self) {
-        if !self.closed.swap(true, Ordering::AcqRel) {\n            let _ = self.close_tx.send(self.remote);\n        }
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            let _ = self.incoming_tx.try_send(Vec::new());
+            let _ = self.close_tx.send(self.remote);
+        }
     }
 }
 
@@ -144,7 +147,8 @@ impl WrappedUdpListener {
         let socket = Arc::new(UdpSocket::bind(address)?);
         socket.set_read_timeout(Some(Duration::from_millis(100)))?;
         let local = socket.local_addr()?;
-        let (accept_tx, accept_rx) = mpsc::sync_channel(256);\n        let (close_tx, close_rx) = mpsc::channel::<SocketAddr>();
+        let (accept_tx, accept_rx) = mpsc::sync_channel(256);
+        let (close_tx, close_rx) = mpsc::channel::<SocketAddr>();
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let thread_socket = Arc::clone(&socket);
