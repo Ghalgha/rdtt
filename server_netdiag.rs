@@ -454,3 +454,50 @@ mod tests {
         }
     }
 }
+
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    fn request(nonce: &str, time: i64, reply_size: i64) -> DiagRequest {
+        DiagRequest {
+            nonce: nonce.to_owned(),
+            time,
+            reply_size,
+            ..DiagRequest::default()
+        }
+    }
+
+    #[test]
+    fn diagnostic_reply_size_is_honored_and_capped() {
+        let reply = DiagReply {
+            nonce: "00000000000000000000000000000001".to_owned(),
+            status: DIAG_STATUS_OK.to_owned(),
+            listener: "dtls".to_owned(),
+            proto: DIAG_PROTO_VERSION,
+            ports: Some(BTreeMap::from([("raw".to_owned(), 56003)])),
+            pad: String::new(),
+        };
+        assert_eq!(build_diag_reply(reply.clone(), 1100).len(), 1100);
+        assert_eq!(build_diag_reply(reply, 60_000).len(), DIAG_MAX_REPLY);
+    }
+
+    #[test]
+    fn diagnostic_admission_rejects_replayed_and_stale_nonces() {
+        let state = DiagState::default();
+        let now = SystemTime::now();
+        let unix_now = now.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let fresh = request("00000000000000000000000000000040", unix_now, 0);
+        assert!(state.admit(&fresh, now));
+        assert!(!state.admit(&fresh, now));
+
+        let stale = request(
+            "00000000000000000000000000000041",
+            unix_now - Duration::from_secs(60 * 60).as_secs() as i64,
+            0,
+        );
+        assert!(!state.admit(&stale, now));
+    }
+}
