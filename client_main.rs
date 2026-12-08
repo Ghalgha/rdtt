@@ -687,3 +687,32 @@ where
         })
         .expect("start diagnostic watchdog")
 }
+
+
+/// Stable password identifier used by the server's diagnostic password lookup.
+pub fn client_wrap_key_id(password: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"WDTT-WRAP-ID-v1\\0");
+    hash.update(password.as_bytes());
+    hex::encode(&hash.finalize()[..8])
+}
+
+/// Generates the 128-bit hexadecimal nonce used by diagnostic probes.
+pub fn new_client_diag_nonce() -> String {
+    let mut nonce = [0u8; 16];
+    let _ = rand::rngs::OsRng.try_fill_bytes(&mut nonce);
+    hex::encode(nonce)
+}
+
+/// Creates a STUN Binding request and returns its transaction ID.
+pub fn build_client_stun_binding() -> (Vec<u8>, [u8; 12]) {
+    let mut transaction_id = [0u8; 12];
+    let _ = rand::rngs::OsRng.try_fill_bytes(&mut transaction_id);
+    let mut packet = vec![0u8; 20];
+    packet[0..2].copy_from_slice(&0x0001u16.to_be_bytes());
+    packet[2..4].copy_from_slice(&0u16.to_be_bytes());
+    packet[4..8].copy_from_slice(&0x2112_A442u32.to_be_bytes());
+    packet[8..20].copy_from_slice(&transaction_id);
+    (packet, transaction_id)
+}
