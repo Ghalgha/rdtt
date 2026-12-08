@@ -112,7 +112,7 @@ impl IpSend for TunPacketSend {
 }
 
 struct TunPacketRecv {
-    rx: mpsc::Receiver<Vec<u8>>,
+    rx: tokio::sync::Mutex<mpsc::Receiver<Vec<u8>>>,
     mtu: MtuWatcher,
 }
 
@@ -123,6 +123,7 @@ impl IpRecv for TunPacketRecv {
     ) -> io::Result<impl Iterator<Item = Packet<Ip>> + Send + 'a> {
         let bytes = self
             .rx
+            .get_mut()
             .recv()
             .await
             .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "netstack channel closed"))?;
