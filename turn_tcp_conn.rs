@@ -146,6 +146,14 @@ impl PacketConn for StunConn {
             .map(|()| buffer.len())
     }
 
+    fn set_read_timeout(&self, timeout: Option<std::time::Duration>) -> io::Result<()> {
+        self.read_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stream
+            .set_read_timeout(timeout)
+    }
+
     #[cfg(unix)]
     fn as_raw_fd(&self) -> std::os::fd::RawFd {
         use std::os::fd::AsRawFd;
