@@ -75,6 +75,12 @@ impl<P: PacketConnection> Write for DirectConnection<P> {
     }
 }
 
+impl<P: PacketConnection> Drop for DirectConnection<P> {
+    fn drop(&mut self) {
+        self.packet_conn.close();
+    }
+}
+
 impl<P: PacketConnection> crate::credential_connections::CredentialConnection for DirectConnection<P> {
     fn close(&self) {
         self.packet_conn.close();
