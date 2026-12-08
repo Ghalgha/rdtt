@@ -29,6 +29,8 @@ pub struct WrappedPacketConnection {
     write_deadline: Mutex<Option<Instant>>,
     closed: AtomicBool,
     peers: Weak<Mutex<HashMap<SocketAddr, Arc<WrappedPacketConnection>>>>,
+    accepting: Arc<AtomicBool>,
+    listener_thread: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
 impl WrappedPacketConnection {
@@ -40,6 +42,8 @@ impl WrappedPacketConnection {
         keys: &'static WrapKeyStore,
         listener: String,
         peers: Weak<Mutex<HashMap<SocketAddr, Arc<WrappedPacketConnection>>>>,
+        accepting: Arc<AtomicBool>,
+        listener_thread: Arc<Mutex<Option<JoinHandle<()>>>>,
         remote: SocketAddr,
         local: SocketAddr,
     ) -> Self {
@@ -57,6 +61,8 @@ impl WrappedPacketConnection {
             write_deadline: Mutex::new(None),
             closed: AtomicBool::new(false),
             peers,
+            accepting,
+            listener_thread,
         }
     }
 
@@ -226,8 +232,17 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
             self.session.lock().unwrap().close();
             self.incoming_tx.lock().unwrap().take();
             self.socket.lock().unwrap().take();
-            if let Some(peers) = self.peers.upgrade() {
-                peers.lock().unwrap().remove(&self.remote);
+            let last_peer = if let Some(peers) = self.peers.upgrade() {
+                let mut peers = peers.lock().unwrap();
+                peers.remove(&self.remote);
+                peers.is_empty()
+            } else {
+                false
+            };
+            if last_peer && !self.accepting.load(Ordering::Acquire) {
+                if let Some(thread) = self.listener_thread.lock().unwrap().take() {
+                    let _ = thread.join();
+                }
             }
         }
     }
@@ -251,7 +266,7 @@ pub struct WrappedUdpListener {
     accept_rx: Mutex<mpsc::Receiver<(Arc<WrappedPacketConnection>, SocketAddr)>>,
     accepting: Arc<AtomicBool>,
     accept_error: Arc<Mutex<Option<(io::ErrorKind, String)>>>,
-    thread: Option<JoinHandle<()>>,
+    thread: Arc<Mutex<Option<JoinHandle<()>>>>,
     socket: Option<Arc<UdpSocket>>,
     peers: Arc<Mutex<HashMap<SocketAddr, Arc<WrappedPacketConnection>>>>,
     local: SocketAddr,
@@ -283,6 +298,8 @@ impl WrappedUdpListener {
         let accept_error = Arc::new(Mutex::new(None));
         let thread_accept_error = Arc::clone(&accept_error);
         let thread_socket = Arc::clone(&socket);
+        let listener_thread = Arc::new(Mutex::new(None));
+        let thread_listener_thread = Arc::clone(&listener_thread);
         let name = name.into();
 
         let thread = thread::Builder::new()
@@ -354,6 +371,8 @@ impl WrappedUdpListener {
                         keys,
                         name.clone(),
                         Arc::downgrade(&thread_peers),
+                        Arc::clone(&thread_accepting),
+                        Arc::clone(&thread_listener_thread),
                         remote,
                         local,
                     ));
@@ -373,12 +392,13 @@ impl WrappedUdpListener {
                     }
                 }
             })?;
+        *listener_thread.lock().unwrap() = Some(thread);
 
         Ok(Self {
             accept_rx: Mutex::new(accept_rx),
             accepting,
             accept_error,
-            thread: Some(thread),
+            thread: listener_thread,
             socket: Some(socket),
             peers,
             local,
@@ -426,11 +446,9 @@ impl WrappedUdpListener {
         self.shutdown();
         // Pion waits for the receive loop only when no accepted connections remain.
         if self.peers.lock().unwrap().is_empty() {
-            if let Some(thread) = self.thread.take() {
+            if let Some(thread) = self.thread.lock().unwrap().take() {
                 let _ = thread.join();
             }
-        } else {
-            drop(self.thread.take());
         }
         drop(self.socket.take());
     }
