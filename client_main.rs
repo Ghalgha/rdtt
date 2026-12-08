@@ -932,9 +932,14 @@ impl ClientDiagRelay {
             });
         }
         drop(sender);
+        let deadline = std::time::Instant::now() + CLIENT_DIAG_PROBE_WINDOW;
         for _ in 0..self.keys.len() {
-            if let Ok(Some(result)) = receiver.recv_timeout(CLIENT_DIAG_PROBE_WINDOW) {
-                return Some(result);
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() { break; }
+            match receiver.recv_timeout(remaining) {
+                Ok(Some(result)) => return Some(result),
+                Ok(None) => {}
+                Err(_) => break,
             }
         }
         None
@@ -1132,10 +1137,13 @@ pub async fn run_client_diagnostics(
     let turn_started = Instant::now();
     let open = |credentials: TurnCredentials, params: crate::turn_endpoint::TurnParams,
                 peer: SocketAddr, keys: Vec<ClientDiagKey>, transport: String| async move {
-        tokio::task::spawn_blocking(move || ClientDiagRelay::open(
+        match tokio::task::spawn_blocking(move || ClientDiagRelay::open(
             &params, &credentials, peer, 0, &transport,
             keys.into_iter().map(|key| (key.name, key.key)).collect(),
-        )).await.map_err(|error| error.to_string())?
+        )).await {
+            Ok(result) => result,
+            Err(error) => Err(error.to_string()),
+        }
     };
 
     let mut relay_result = open(credentials.clone(), params.clone(), peer, keys.clone(), transport.clone()).await;
