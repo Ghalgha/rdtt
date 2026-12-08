@@ -170,6 +170,7 @@ pub async fn send_password_list(
         let mut index = 0;
         for (password, entry) in &db.passwords {
             index += 1;
+            let entry = entry.as_ref().expect("nil password entry");
             let label = crate::server_db::password_entry_label(Some(entry), password, index);
             let status = if !entry.device_id.is_empty()
                 || entry.device_ids.as_ref().is_some_and(|ids| !ids.is_empty())
@@ -217,7 +218,7 @@ async fn handle_callback(
     if let Some(password) = data.strip_prefix("viewpass_") {
         let snapshot = {
             let db = crate::server_runtime::runtime().db.lock().unwrap();
-            let Some(entry) = db.passwords.get(password).cloned() else {
+            let Some(Some(entry)) = db.passwords.get(password).cloned() else {
                 drop(db);
                 send_telegram(token, admin_id, "❌ Пароль не найден", None).await;
                 return;
@@ -318,7 +319,7 @@ async fn handle_callback(
     if let Some(password) = data.strip_prefix("deact_") {
         let entry = {
             let mut db = crate::server_runtime::runtime().db.lock().unwrap();
-            if let Some(entry) = db.passwords.get_mut(password) {
+            if let Some(Some(entry)) = db.passwords.get_mut(password) {
                 entry.is_deactivated = true;
                 Some(entry.clone())
             } else {
@@ -344,7 +345,7 @@ async fn handle_callback(
         let added = crate::server_runtime::server_wrap_keys().add_password(password).is_ok();
         if added {
             let mut db = crate::server_runtime::runtime().db.lock().unwrap();
-            if let Some(entry) = db.passwords.get_mut(password) {
+            if let Some(Some(entry)) = db.passwords.get_mut(password) {
                 entry.is_deactivated = false;
                 let _ = crate::server_runtime::save_db_locked(&db);
             }
@@ -352,8 +353,8 @@ async fn handle_callback(
         send_telegram(token, admin_id, &format!("✅ Пароль `{password}` активирован"), None).await;
     } else if let Some(password) = data.strip_prefix("getfile_") {
         let entry = crate::server_runtime::runtime().db.lock().unwrap()
-            .passwords.get(password).cloned();
-        if let Some(entry) = entry {
+            .passwords.get(password).cloned().flatten();
+        if let Some(Some(entry)) = entry {
             let server_ip = get_public_ip().await;
             let label = crate::server_db::password_entry_label(Some(&entry), password, 0);
             let conf = crate::bot_links::build_qwdtt_conf(
@@ -366,7 +367,7 @@ async fn handle_callback(
     } else if let Some(password) = data.strip_prefix("unbind_") {
         crate::credential_connections::disconnect_credential_connections(password);
         let mut db = crate::server_runtime::runtime().db.lock().unwrap();
-        let ids = db.passwords.get(password).map(|entry| {
+        let ids = db.passwords.get(password).and_then(|entry| entry.as_ref()).map(|entry| {
             let mut ids = entry.device_ids.clone().unwrap_or_default();
             if ids.is_empty() && !entry.device_id.is_empty() { ids.push(entry.device_id.clone()); }
             ids
@@ -377,7 +378,7 @@ async fn handle_callback(
                     let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
                 }
             }
-            if let Some(entry) = db.passwords.get_mut(password) {
+            if let Some(Some(entry)) = db.passwords.get_mut(password) {
                 entry.device_id.clear();
                 entry.device_ids = Some(Vec::new());
             }
@@ -387,7 +388,7 @@ async fn handle_callback(
         send_telegram(token, admin_id, &format!("✅ Все устройства отвязаны от пароля `{password}`"), None).await;
     } else if let Some(password) = data.strip_prefix("delpass_") {
         let mut db = crate::server_runtime::runtime().db.lock().unwrap();
-        if let Some(entry) = db.passwords.get(password).cloned() {
+        if let Some(Some(entry)) = db.passwords.get(password).cloned() {
             let mut ids = entry.device_ids.unwrap_or_default();
             if ids.is_empty() && !entry.device_id.is_empty() { ids.push(entry.device_id); }
             for id in ids {
@@ -407,6 +408,7 @@ async fn handle_callback(
         if let Some(device) = db.devices.remove(device_id) {
             let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
             for entry in db.passwords.values_mut() {
+                let Some(entry) = entry.as_mut() else { continue; };
                 if entry.device_id == device_id { entry.device_id.clear(); }
                 if let Some(ids) = entry.device_ids.as_mut() {
                     ids.retain(|id| id != device_id);
@@ -517,7 +519,7 @@ async fn handle_new_password(
         }
         let expires_at = crate::server_db::unix_now() + state.temp_days * 24 * 60 * 60;
         let label = crate::server_db::next_password_label(&db);
-        db.passwords.insert(generated.clone(), crate::server_db::PasswordEntry {
+        db.passwords.insert(generated.clone(), Some(crate::server_db::PasswordEntry {
             label: label.clone(),
             expires_at,
             max_devices: state.temp_max_devices,
