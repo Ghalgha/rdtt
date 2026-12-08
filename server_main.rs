@@ -14,7 +14,8 @@ use std::task::{Context, Poll};
 use axum::extract::ConnectInfo;
 use axum::http::StatusCode;
 use axum::Router;
-use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto::Builder as AutoConnectionBuilder;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::{Instant, Sleep};
 use tokio_rustls::TlsAcceptor;
@@ -385,7 +386,7 @@ async fn serve_admin_api(
         .with_no_client_auth()
         .with_single_cert(certificates, private_key)
         .map_err(|error| format!("admin TLS certificate: {error}"))?;
-    tls_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    tls_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let acceptor = TlsAcceptor::from(Arc::new(tls_config));
     let listener = tokio::net::TcpListener::bind(address).await
         .map_err(|error| format!("admin HTTPS listen {address}: {error}"))?;
@@ -417,15 +418,16 @@ async fn serve_admin_api(
                 }
             };
             let service = app.layer(axum::Extension(ConnectInfo(remote)));
-            let mut builder = hyper::server::conn::http1::Builder::new();
-            builder
+            let mut builder = AutoConnectionBuilder::new(TokioExecutor::new());
+            builder.http1()
                 .timer(TokioTimer::new())
                 .header_read_timeout(Duration::from_secs(5))
                 .max_header_size(16 * 1024)
                 .keep_alive(true);
+            builder.http2().timer(TokioTimer::new());
             tokio::select! {
                 _ = cancellation.cancelled() => {},
-                result = builder.serve_connection(
+                result = builder.serve_connection_with_upgrades(
                     TokioIo::new(tls_stream),
                     TowerToHyperService::new(service),
                 ) => {
