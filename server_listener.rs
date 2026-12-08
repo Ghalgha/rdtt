@@ -151,6 +151,7 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
             &self.remote.to_string(),
         ).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
 
+        Ok((size, self.remote))
     }
 
     fn write_to(&self, buffer: &[u8], address: SocketAddr) -> io::Result<usize> {
