@@ -225,7 +225,7 @@ pub fn persisted_peers(db: &crate::server_db::Database) -> Vec<Peer> {
                 }
             };
             let mut peer = Peer::new(public_key);
-            peer.allowed_ip.push(allowed_ip);
+            peer.allowed_ips.push(allowed_ip);
             Some(peer)
         })
         .collect()
