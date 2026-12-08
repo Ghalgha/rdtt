@@ -90,7 +90,7 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
         }
         let wrapped = self.session.lock().unwrap().write_packet(buffer)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        self.socket.send_to(&wrapped, address)
+        self.socket.send_to(&wrapped, address).map(|_| buffer.len())
     }
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -184,9 +184,7 @@ impl WrappedUdpListener {
                                     eprintln!("[WRAP] packet queue full for {remote}");
                                 }
                             }
-                            Err(_) => {
-                                handle_diagnostic_or_auth_failure(&thread_socket, &name, raw, remote);
-                            }
+                            Err(_) => {}
                         }
                         continue;
                     }
