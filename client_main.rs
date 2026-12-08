@@ -1455,3 +1455,53 @@ pub async fn run_client_diagnostics(
     client_diag_emit_verdict(&reporter, &verdict);
     verdict
 }
+
+
+/// Connects the diagnostic watchdog to the complete client diagnostic run.
+pub fn spawn_client_diag_watchdog(
+    cancellation: CancellationToken,
+    stats: Arc<crate::stats::Stats>,
+    pause_flag: Arc<AtomicI32>,
+    auto: bool,
+    trigger_file: String,
+    params: crate::turn_endpoint::TurnParams,
+    peer: std::net::SocketAddr,
+    link: String,
+    stream_id: i64,
+    password: String,
+    diag_secret: Option<Vec<u8>>,
+    device_id: String,
+    ports: std::collections::BTreeMap<String, u16>,
+    tunnel_receiving: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+) -> JoinHandle<()> {
+    spawn_diag_watchdog(
+        cancellation,
+        stats,
+        pause_flag,
+        auto,
+        trigger_file,
+        move |token, trigger| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            match runtime {
+                Ok(runtime) => {
+                    let _ = runtime.block_on(run_client_diagnostics(
+                        &token,
+                        params.clone(),
+                        peer,
+                        &link,
+                        stream_id,
+                        &password,
+                        diag_secret.clone(),
+                        &device_id,
+                        ports.clone(),
+                        &trigger,
+                        tunnel_receiving.clone(),
+                    ));
+                }
+                Err(error) => eprintln!("[ДИАГ] Не удалось запустить runtime: {error}"),
+            }
+        },
+    )
+}
