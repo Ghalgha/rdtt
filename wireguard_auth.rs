@@ -24,6 +24,7 @@ pub fn handle_get_config(
     password: &str,
     client_port: &str,
     dns: &str,
+    server_public: &str,
 ) -> GetConfigResult {
     let is_main_password = !password.is_empty() && password == db.main_password;
     let is_generated_password = db.passwords.contains_key(password);
@@ -89,7 +90,7 @@ pub fn handle_get_config(
     db.devices.insert(device_id.to_owned(), device.clone());
 
     let text = build_client_config(
-        &crate::server_runtime::runtime().db.lock().unwrap().main_password,
+        server_public,
         &device.priv_key,
         &device.ip,
         client_port,
