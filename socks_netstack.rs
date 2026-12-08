@@ -186,8 +186,8 @@ impl TxToken for PacketTxToken<'_> {
 }
 
 impl SmolDevice for PacketDevice {
-    type RxToken<'a> = PacketRxToken;
-    type TxToken<'a> = PacketTxToken<'a>;
+    type RxToken<'a> = PacketRxToken where Self: 'a;
+    type TxToken<'a> = PacketTxToken<'a> where Self: 'a;
 
     fn receive(
         &mut self,
