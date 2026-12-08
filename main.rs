@@ -140,7 +140,7 @@ async fn run() -> Result<(), String> {
         {
             let _ = tokio::signal::ctrl_c().await;
         }
-        cancellation.cancel();
+        signal_cancel.cancel();
     });
 
     let active_mode = match args.get("mode", "vpn").trim().to_ascii_lowercase().as_str() {
