@@ -96,7 +96,10 @@ impl TurnClient {
         if self.listening.swap(true, Ordering::AcqRel) {
             return Err(TurnError::Protocol("TURN client is already listening".into()));
         }
-        self.conn.set_read_timeout(Some(Duration::from_millis(100)))?;
+        if let Err(error) = self.conn.set_read_timeout(Some(Duration::from_millis(100))) {
+            self.listening.store(false, Ordering::Release);
+            return Err(TurnError::Io(error));
+        }
         let client = Arc::clone(self);
         thread::spawn(move || {
             let mut buffer = vec![0u8; u16::MAX as usize];
