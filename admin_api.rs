@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 
 use crate::server_db::{self, Database, PasswordEntry, MAX_GENERATED_PASSWORDS};
-use crate::{credential_connections, profile_api, server_runtime, server_keys, wireguard};
+use crate::{credential_connections, profile_api, server_runtime, wireguard};
 
 #[derive(Clone, Copy, Default)]
 struct AdminAuthAttempt {
@@ -236,9 +236,8 @@ async fn handle_passwords(request: Request<Body>) -> Response<Body> {
     match method {
         Method::GET => {
             let mut db = server_runtime::runtime().db.lock().unwrap();
-            if cleanup_expired_passwords_locked(&mut db) > 0 {
-                let _ = server_runtime::save_db_locked(&db);
-            }
+            cleanup_expired_passwords_locked(&mut db);
+            let _ = server_runtime::save_db_locked(&db);
             let views: Vec<AdminPasswordView> = db.passwords.iter()
                 .map(|(password, entry)| to_admin_password_view(password, entry)).collect();
             json_response(StatusCode::OK, "GET, POST", json!({"passwords": views}))
@@ -458,9 +457,9 @@ async fn handle_unbind_device(request: Request<Body>) -> Response<Body> {
 pub fn register_admin_api_routes() -> Router {
     Router::new()
         .route("/admin/passwords", any(handle_passwords))
-        .route("/admin/passwords/deactivate", any(|request| handle_password_action(request, "deactivate")))
-        .route("/admin/passwords/activate", any(|request| handle_password_action(request, "activate")))
-        .route("/admin/passwords/delete", any(|request| handle_password_action(request, "delete")))
+        .route("/admin/passwords/deactivate", any(|request: Request<Body>| handle_password_action(request, "deactivate")))
+        .route("/admin/passwords/activate", any(|request: Request<Body>| handle_password_action(request, "activate")))
+        .route("/admin/passwords/delete", any(|request: Request<Body>| handle_password_action(request, "delete")))
         .route("/admin/passwords/update", any(handle_update_password))
         .route("/admin/passwords/unbind-device", any(handle_unbind_device))
 }
