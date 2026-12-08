@@ -240,13 +240,18 @@ pub async fn run_socks5_server(
                         let username = username.to_owned();
                         let password = password.to_owned();
                         tokio::spawn(async move {
-                            let _ = handle_socks5_connection(
+                            if let Err(error) = handle_socks5_connection(
                                 stream,
                                 netstack,
                                 auth_enabled,
                                 &username,
                                 &password,
-                            ).await;
+                            ).await {
+                                let message = format!("[ERR] socks: Failed to handle request: {error}");
+                                if !is_benign_socks_noise(&message) {
+                                    eprintln!("{message}");
+                                }
+                            }
                         });
                     }
                     Err(error) => break Err(format!("SOCKS5 accept: {error}")),
@@ -445,6 +450,20 @@ async fn handle_socks5_connection(
     }
 
     Ok(())
+}
+
+
+fn is_benign_socks_noise(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("blocked by rules") || lower.contains("ipv6") {
+        return true;
+    }
+    if message.contains('[') && message.contains(']') && message.contains(':')
+        && (lower.contains("no route") || lower.contains("connect to"))
+    {
+        return true;
+    }
+    lower.contains("::") && (lower.contains("no route") || lower.contains("failed"))
 }
 
 enum Socks5Address {
