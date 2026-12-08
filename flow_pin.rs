@@ -41,6 +41,14 @@ impl WorkerSlot {
     pub fn queued(&self) -> usize {
         self.send_ch.len() + self.prio_ch.len()
     }
+
+    pub fn recv_timeout_biased(&self, timeout: std::time::Duration) -> Option<Vec<u8>> {
+        crossbeam_channel::select_biased! {
+            recv(self.prio_rx) -> packet => packet.ok(),
+            recv(self.send_rx) -> packet => packet.ok(),
+            default(timeout) => None,
+        }
+    }
 }
 
 struct PinnedFlow {
