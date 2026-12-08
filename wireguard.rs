@@ -268,7 +268,17 @@ pub async fn start_from_server_runtime(
         let db = crate::server_runtime::runtime().db.lock().unwrap();
         persisted_peers(&db)
     };
-    start_userspace_wg(listen_port, &keys.server_private, peers, keys).await
+    let running = start_userspace_wg(listen_port, &keys.server_private, peers, keys).await?;
+    if let Ok(removed) = crate::wireguard_auth::cleanup_expired_passwords_with_wg(&running) {
+        if removed > 0 {
+            eprintln!("[DB] Удалено истёкших паролей при старте: {removed}");
+        }
+    }
+    {
+        let db = crate::server_runtime::runtime().db.lock().unwrap();
+        sync_persisted_peers(&running, &db)?;
+    }
+    Ok(running)
 }
 
 pub fn sync_persisted_peers(
