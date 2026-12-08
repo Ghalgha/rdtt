@@ -60,12 +60,12 @@ pub fn invalidate(stream_id: i64) {
     eprintln!("[STREAM {stream_id}] [VK Auth] Кэш кредов сброшен");
 }
 
-pub async fn get_or_refresh<F, Fut>(
+pub async fn get_or_refresh_credentials<F, Fut>(
     cancellation: &CancellationToken,
     stream_id: i64,
     link: &str,
     fetch: F,
-) -> Result<(String, String, Vec<String>), String>
+) -> Result<TurnCredentials, String>
 where
     F: FnOnce(String, i64) -> Fut,
     Fut: std::future::Future<Output = Result<TurnCredentials, String>>,
@@ -86,11 +86,7 @@ where
                 credentials.server_addrs.len(),
                 expires.num_seconds()
             );
-            return Ok((
-                credentials.username.clone(),
-                credentials.password.clone(),
-                credentials.server_addrs.clone(),
-            ));
+            return Ok(credentials.clone());
         }
     }
 
@@ -100,11 +96,7 @@ where
             && Utc::now() < credentials.expires_at
             && !credentials.server_addrs.is_empty()
         {
-            return Ok((
-                credentials.username.clone(),
-                credentials.password.clone(),
-                credentials.server_addrs.clone(),
-            ));
+            return Ok(credentials.clone());
         }
     }
 
@@ -123,13 +115,26 @@ where
         return Err("TURN source returned expired or incomplete credentials".to_owned());
     }
     fresh.link = link.to_owned();
-    let result = (
-        fresh.username.clone(),
-        fresh.password.clone(),
-        fresh.server_addrs.clone(),
-    );
-    *cache.credentials.lock().unwrap() = Some(fresh);
-    Ok(result)
+    *cache.credentials.lock().unwrap() = Some(fresh.clone());
+    Ok(fresh)
+}
+
+pub async fn get_or_refresh<F, Fut>(
+    cancellation: &CancellationToken,
+    stream_id: i64,
+    link: &str,
+    fetch: F,
+) -> Result<(String, String, Vec<String>), String>
+where
+    F: FnOnce(String, i64) -> Fut,
+    Fut: std::future::Future<Output = Result<TurnCredentials, String>>,
+{
+    let credentials = get_or_refresh_credentials(cancellation, stream_id, link, fetch).await?;
+    Ok((
+        credentials.username,
+        credentials.password,
+        credentials.server_addrs,
+    ))
 }
 
 pub fn is_auth_error(error: &str) -> bool {
