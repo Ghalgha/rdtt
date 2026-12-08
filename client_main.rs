@@ -294,7 +294,7 @@ pub async fn run_ping(
             move |requested_link, requested_stream| {
                 let cancellation = cancellation.clone();
                 async move {
-                    get_turn_credentials(cancellation, &requested_link, requested_stream).await
+                    fetch_turn_credentials(cancellation, requested_link, requested_stream).await
                 }
             }
         },
