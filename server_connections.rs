@@ -246,7 +246,7 @@ pub fn handle_direct_connection(
                 action = handle_post_config_packet(&device_id, &password, &buffer[..count]);
             }
             ConnectionAction::Tunnel { device_id, password, first_packet } => {
-                return relay_wireguard(connection, &first_packet, &device_id, &password, wg_endpoint);
+                return relay_wireguard(connection, &first_packet, &device_id, wg_endpoint);
             }
             ConnectionAction::Close => return Ok(()),
         }
@@ -281,7 +281,6 @@ pub fn relay_wireguard(
     connection: std::sync::Arc<dyn BidirectionalConnection>,
     first_packet: &[u8],
     device_id: &str,
-    password: &str,
     wg_endpoint: SocketAddr,
 ) -> io::Result<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
