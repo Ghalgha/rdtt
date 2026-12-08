@@ -331,8 +331,22 @@ impl CaptchaV2Session {
         for (key, value) in extra {
             request = request.header(*key, *value);
         }
-        let response = request.send().await?;
-        Ok(response.text().await?)
+        let operation = async {
+            let response = request.send().await?;
+            response.text().await
+        };
+        let cancelled = async {
+            loop {
+                if self.ctx_cancelled.load(Ordering::SeqCst) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            result = operation => Ok(result?),
+            _ = cancelled => Err(captcha_error("operation cancelled")),
+        }
     }
 
     fn device_json(&self) -> String {
