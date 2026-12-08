@@ -428,3 +428,108 @@ pub fn obfs_peer_accepts_dual(wire: &[u8]) -> bool {
 pub fn obfs_peer_wants_extension(wire: &[u8]) -> bool {
     wire.len() > 1 && (wire[0] & 0x10 != 0 || wire[1] & 0x80 != 0)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::obfs::{new_obfs_config, new_obfs_state, wrap_packet};
+
+    #[test]
+    fn extension_timestamps_follow_audio_and_video_clocks() {
+        for (mode, rate) in [("audio", 48_000u64), ("video", 90_000u64)] {
+            let config = new_obfs_config(mode).unwrap();
+            let mut state = new_obfs_state().unwrap();
+            let mut last_legacy = 0;
+            for _ in 0..50 {
+                last_legacy = state.next(&config, 1).unwrap().ts;
+            }
+
+            state.enable_extension();
+            let first = state.next(&config, 1).unwrap();
+            assert!((first.ts.wrapping_sub(last_legacy) as i32) > 0);
+            let start = first.ts;
+            let mut previous = start;
+            for _ in 0..2_000 {
+                let current = state.next(&config, 1).unwrap().ts;
+                if mode == "audio" {
+                    assert!((current.wrapping_sub(previous) as i32) >= 0);
+                    assert_eq!(current.wrapping_sub(start) % OBFS_OPUS_FRAME_TICKS as u32, 0);
+                } else {
+                    assert!((current.wrapping_sub(previous) as i32) > 0);
+                }
+                previous = current;
+            }
+
+            let before = Instant::now();
+            std::thread::sleep(Duration::from_millis(200));
+            let current = state.next(&config, 1).unwrap().ts;
+            let elapsed = before.elapsed().as_secs_f64();
+            let advanced = f64::from(current.wrapping_sub(start));
+            let expected = rate as f64 * elapsed;
+            let lower = expected * 0.9 - OBFS_OPUS_FRAME_TICKS as f64;
+            let upper = rate as f64 * (elapsed + 0.2);
+            assert!(
+                advanced >= lower && advanced <= upper,
+                "{mode}: timestamp advanced {advanced} ticks over {elapsed:.3}s; expected about {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn extension_requires_rekey_before_timestamp_wrap() {
+        let config = new_obfs_config("audio").unwrap();
+        let mut state = new_obfs_state().unwrap();
+        state.enable_extension();
+        state.ext_start = Some(
+            Instant::now() - Duration::from_secs(u64::from(EXT_TIMESTAMP_LIMIT) / 48_000 + 1),
+        );
+        assert_eq!(state.next(&config, 1).unwrap_err(), ObfsRekeyError);
+    }
+
+    #[test]
+    fn extension_nonces_never_repeat() {
+        let config = new_obfs_config("audio").unwrap();
+        let mut state = new_obfs_state().unwrap();
+        state.enable_extension();
+        let mut seen = std::collections::HashSet::with_capacity(200_000);
+        for index in 0..200_000 {
+            let fields = state.next(&config, 1).unwrap();
+            let nonce = build_nonce(fields.ssrc, fields.seq, fields.ts);
+            assert!(seen.insert(nonce), "nonce repeated at packet {index}");
+        }
+    }
+
+    #[test]
+    fn replay_window_rejects_duplicates_old_packets_and_foreign_streams() {
+        let key = crate::wrap::derive_wrap_key("replay-window-source-test").unwrap();
+        let config = new_obfs_config("audio").unwrap();
+        let mut state = new_obfs_state().unwrap();
+        state.enable_extension();
+        let window = ReplayWindow::default();
+        let mut packets = Vec::with_capacity(30_000);
+        for index in 0..30_000 {
+            let wire = wrap_packet(&key, b"r", &config, &mut state).unwrap();
+            assert!(window.accept(&key, &wire), "fresh packet {index} rejected");
+            packets.push(wire);
+        }
+        assert!(!window.accept(&key, packets.last().unwrap()));
+        assert!(!window.accept(&key, &packets[24_999]));
+
+        let mut reordered = new_obfs_state().unwrap();
+        reordered.enable_extension();
+        let late = wrap_packet(&key, b"late", &config, &mut reordered).unwrap();
+        let reordered_window = ReplayWindow::default();
+        for index in 0..100 {
+            let wire = wrap_packet(&key, b"r", &config, &mut reordered).unwrap();
+            assert!(reordered_window.accept(&key, &wire), "in-order packet {index} rejected");
+        }
+        assert!(reordered_window.accept(&key, &late));
+
+        let foreign_config = new_obfs_config("audio").unwrap();
+        let mut foreign_state = new_obfs_state().unwrap();
+        foreign_state.enable_extension();
+        let foreign = wrap_packet(&key, b"foreign", &foreign_config, &mut foreign_state).unwrap();
+        assert!(!reordered_window.accept(&key, &foreign));
+    }
+}
