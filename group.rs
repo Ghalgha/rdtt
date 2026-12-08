@@ -180,9 +180,10 @@ where
         });
     }
 
+    let group_cancel = args.cancellation.child_token();
     let (allocate_tx, allocate_rx) = mpsc::channel(1);
     let allocate_gate = Arc::new(AsyncMutex::new(allocate_rx));
-    let ticker_cancel = args.cancellation.clone();
+    let ticker_cancel = group_cancel.clone();
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(ALLOCATE_GATE_INTERVAL);
         ticker.tick().await;
@@ -205,7 +206,7 @@ where
 
     for (index, worker_id) in args.worker_ids.iter().copied().enumerate() {
         let delay = Duration::from_millis(index as u64 * 75);
-        let cancellation = args.cancellation.clone();
+        let cancellation = group_cancel.clone();
         let params = args.params.clone();
         let peer = args.peer;
         let dispatcher = Arc::clone(&args.dispatcher);
@@ -369,6 +370,7 @@ where
     }
 
     while workers.join_next().await.is_some() {}
+    group_cancel.cancel();
     Ok(())
 }
 
