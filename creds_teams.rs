@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 use wreq::Client;
 use wreq_util::{Emulation, Profile};
 
@@ -465,6 +466,7 @@ async fn mint_teams_credentials(
 }
 
 pub async fn fetch_teams_credentials(
+    cancellation: CancellationToken,
     _link: &str,
     stream_id: i64,
 ) -> Result<TurnCredentials, String> {
@@ -484,7 +486,10 @@ pub async fn fetch_teams_credentials(
 
     let mut last_error = None;
     for attempt in 1..=TEAMS_ATTEMPTS {
-        teams_wait(&mut state, attempt).await?;
+        tokio::select! {
+            _ = cancellation.cancelled() => return Err("context canceled".to_owned()),
+            result = teams_wait(&mut state, attempt) => result?,
+        }
         let client = new_teams_client()?;
         log_stream(
             stream_id,
@@ -492,7 +497,10 @@ pub async fn fetch_teams_credentials(
                 "[VK Teams] Регистрирую гостя и создаю звонок (попытка {attempt}/{TEAMS_ATTEMPTS})..."
             ),
         );
-        let result = mint_teams_credentials(&client).await;
+        let result = tokio::select! {
+            _ = cancellation.cancelled() => Err("context canceled".to_owned()),
+            result = mint_teams_credentials(&client) => result,
+        };
         let fetched_at = Instant::now();
         state.last_fetch = Some(fetched_at);
         state.recent.push(fetched_at);
