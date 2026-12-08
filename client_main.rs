@@ -1631,3 +1631,30 @@ mod diagnostic_protocol_tests {
         assert_eq!(client_stun_response_txid(&packet), Some(id));
     }
 }
+
+
+#[cfg(test)]
+mod diagnostic_watchdog_tests {
+    use super::*;
+
+    #[test]
+    fn startup_diagnostic_timing_matches_source_cases() {
+        let now = 1_000_000i64;
+        let millis_ago = |seconds: i64| now - seconds * 1000;
+        let cases = [
+            ("nothing yet", 0, 0, false),
+            ("credentials recently obtained", millis_ago(5), 0, false),
+            ("credentials obtained 16 seconds ago", millis_ago(16), 0, true),
+            ("credentials failed just now", 0, millis_ago(1), false),
+            ("credentials failed 4 seconds ago", 0, millis_ago(4), true),
+            ("another group obtained credentials", millis_ago(5), millis_ago(6), false),
+        ];
+        for (name, ready, failed, expected) in cases {
+            assert_eq!(
+                auto_diag_at_startup(now, ready, failed),
+                expected,
+                "{name}"
+            );
+        }
+    }
+}
