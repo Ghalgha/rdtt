@@ -96,7 +96,7 @@ fn consume_single_turn_frame(buffer: &[u8]) -> Result<usize, &'static str> {
 impl PacketConn for StunConn {
     fn recv_from(&self, payload: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
         let mut state = self
-            .state
+            .read_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
@@ -142,7 +142,8 @@ impl PacketConn for StunConn {
         self.write_stream
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .write(buffer)
+            .write_all(buffer)
+            .map(|()| buffer.len())
     }
 
     #[cfg(unix)]
