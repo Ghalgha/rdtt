@@ -312,6 +312,7 @@ async fn post_json(client: &Client, step: &str, url: &str) -> Result<Value, VkCa
 }
 
 pub async fn get_vk_creds_via_vk_calls_path(
+    cancellation: tokio_util::sync::CancellationToken,
     link: &str,
     stream_id: i64,
 ) -> Result<(String, String, Vec<String>), VkCallsFailure> {
@@ -330,7 +331,7 @@ pub async fn get_vk_creds_via_vk_calls_path(
     let emulation = Emulation::builder()
         .profile(Profile::Chrome146)
         .build();
-    let client = crate::dns_chain::configure_wreq_builder(Client::builder(), &[VK_CALLS_API_HOST, "calls.okcdn.ru", "vk.com", "id.vk.com", "api.vk.ru"])
+    let client = crate::dns_chain::configure_wreq_builder(Client::builder(), &[VK_CALLS_API_HOST, "calls.okcdn.ru", "vk.com", "id.vk.com", "api.vk.ru"], &cancellation)
         .timeout(std::time::Duration::from_secs(20))
         .emulation(emulation)
         .cookie_store(true)
