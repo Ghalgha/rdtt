@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -366,6 +366,11 @@ impl BindingManager {
     }
 }
 
+struct ReadState {
+    queue: VecDeque<(Vec<u8>, SocketAddr)>,
+    deadline: Option<Instant>,
+}
+
 struct TurnRelayInner {
     client: Weak<TurnClient>,
     server_addr: SocketAddr,
@@ -377,21 +382,20 @@ struct TurnRelayInner {
     lifetime: Mutex<Duration>,
     permissions: Mutex<HashMap<IpAddr, Arc<Permission>>>,
     bindings: Mutex<BindingManager>,
-    read_tx: mpsc::SyncSender<(Vec<u8>, SocketAddr)>,
-    read_rx: Mutex<mpsc::Receiver<(Vec<u8>, SocketAddr)>>,
-    read_deadline: Mutex<Option<Instant>>,
+    read_state: Mutex<ReadState>,
+    read_ready: Condvar,
     closed: AtomicBool,
 }
 
 impl TurnRelayInner {
     fn new(client: Weak<TurnClient>, server_addr: SocketAddr, relayed_addr: SocketAddr,
         username: String, password: String, realm: String, nonce: String, lifetime: Duration) -> Self {
-        let (read_tx, read_rx) = mpsc::sync_channel(1024);
         Self {
             client, server_addr, relayed_addr, username, password, realm,
             nonce: Mutex::new(nonce), lifetime: Mutex::new(lifetime),
             permissions: Mutex::new(HashMap::new()), bindings: Mutex::new(BindingManager::new()),
-            read_tx, read_rx: Mutex::new(read_rx), read_deadline: Mutex::new(None),
+            read_state: Mutex::new(ReadState { queue: VecDeque::with_capacity(1024), deadline: None }),
+            read_ready: Condvar::new(),
             closed: AtomicBool::new(false),
         }
     }
@@ -401,7 +405,11 @@ impl TurnRelayInner {
     }
 
     fn deliver(&self, data: &[u8], peer: SocketAddr) {
-        let _ = self.read_tx.try_send((data.to_vec(), peer));
+        let mut state = self.read_state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.queue.len() < 1024 {
+            state.queue.push_back((data.to_vec(), peer));
+            self.read_ready.notify_one();
+        }
     }
 
     fn peer_for_channel(&self, channel: u16) -> Option<SocketAddr> {
@@ -597,9 +605,8 @@ impl TurnRelayInner {
         if let Some(client) = self.client.upgrade() {
             *client.relay.write().unwrap_or_else(|e| e.into_inner()) = None;
         }
-        let result = self.refresh_with_retries(Duration::ZERO, true);
-        let _ = self.read_tx.try_send((Vec::new(), self.relayed_addr));
-        result
+        self.read_ready.notify_all();
+        self.refresh_with_retries(Duration::ZERO, true)
     }
 
     fn write_to(self: &Arc<Self>, payload: &[u8], peer: SocketAddr) -> Result<usize, TurnError> {
@@ -658,38 +665,41 @@ impl TurnRelay {
     }
 
     pub fn read_from(&self, buffer: &mut [u8], timeout: Option<Duration>) -> Result<(usize, SocketAddr), TurnError> {
-        let receiver = self.inner.read_rx.lock().unwrap_or_else(|e| e.into_inner());
         let timeout_deadline = timeout.map(|duration| Instant::now() + duration);
+        let mut state = self.inner.read_state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if self.inner.closed.load(Ordering::Acquire) {
                 return Err(TurnError::Closed);
             }
-            let configured_deadline = *self.inner.read_deadline.lock().unwrap_or_else(|e| e.into_inner());
-            let deadline = match (timeout_deadline, configured_deadline) {
+            if let Some((data, peer)) = state.queue.pop_front() {
+                if data.len() > buffer.len() {
+                    return Err(TurnError::Protocol("read buffer too small".into()));
+                }
+                buffer[..data.len()].copy_from_slice(&data);
+                return Ok((data.len(), peer));
+            }
+            let deadline = match (timeout_deadline, state.deadline) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (Some(a), None) => Some(a),
                 (None, Some(b)) => Some(b),
                 (None, None) => None,
             };
-            let wait = deadline.map(|end| end.saturating_duration_since(Instant::now()).min(Duration::from_millis(100)))
-                .unwrap_or(Duration::from_millis(100));
-            match receiver.recv_timeout(wait) {
-                Ok((data, peer)) => {
-                    if data.is_empty() && self.inner.closed.load(Ordering::Acquire) {
-                        return Err(TurnError::Closed);
-                    }
-                    if data.len() > buffer.len() {
-                        return Err(TurnError::Protocol("read buffer too small".into()));
-                    }
-                    buffer[..data.len()].copy_from_slice(&data);
-                    return Ok((data.len(), peer));
+            if let Some(end) = deadline {
+                let remaining = end.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(TurnError::ReadTimeout);
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if let Some(end) = deadline {
-                        if Instant::now() >= end { return Err(TurnError::ReadTimeout); }
-                    }
+                let (next_state, wait_result) = self.inner.read_ready
+                    .wait_timeout(state, remaining)
+                    .unwrap_or_else(|e| e.into_inner());
+                state = next_state;
+                if wait_result.timed_out() && state.queue.is_empty()
+                    && !self.inner.closed.load(Ordering::Acquire)
+                    && Instant::now() >= end {
+                    return Err(TurnError::ReadTimeout);
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(TurnError::Closed),
+            } else {
+                state = self.inner.read_ready.wait(state).unwrap_or_else(|e| e.into_inner());
             }
         }
     }
@@ -699,7 +709,8 @@ impl TurnRelay {
     }
 
     pub fn set_deadline(&self, deadline: Option<Instant>) {
-        *self.inner.read_deadline.lock().unwrap_or_else(|e| e.into_inner()) = deadline;
+        self.inner.read_state.lock().unwrap_or_else(|e| e.into_inner()).deadline = deadline;
+        self.inner.read_ready.notify_all();
     }
 
     pub fn set_read_deadline(&self, deadline: Option<Instant>) {
