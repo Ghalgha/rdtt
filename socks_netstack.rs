@@ -220,7 +220,9 @@ impl SmolDevice for PacketDevice {
 struct TcpConnection {
     handle: SocketHandle,
     to_stack: ByteRx,
-    from_stack: ByteTx,
+    from_stack: Option<ByteTx>,
+    download_staging: VecDeque<Vec<u8>>,
+    remote_eof: bool,
     ack: Option<oneshot::Sender<Result<SocketAddr, String>>>,
     local_addr: SocketAddr,
     staging: VecDeque<u8>,
@@ -562,12 +564,13 @@ fn run(
             }
 
             while socket.can_send() && !connection.staging.is_empty() {
-                let (front, _) = connection.staging.as_slices();
-                match socket.send_slice(front) {
-                    Ok(length) => {
+                let (front, back) = connection.staging.as_slices();
+                let data = if front.is_empty() { back } else { front };
+                match socket.send_slice(data) {
+                    Ok(length) if length > 0 => {
                         connection.staging.drain(..length);
                     }
-                    Err(_) => break,
+                    _ => break,
                 }
             }
 
@@ -577,18 +580,63 @@ fn run(
             }
 
             let mut client_gone = false;
-            while socket.can_recv() {
+
+            // Flush bytes already removed from smoltcp's receive buffer before
+            // reading more. A full Tokio channel must apply backpressure, not
+            // discard TCP payload.
+            while let Some(sender) = connection.from_stack.as_ref() {
+                let Some(buffer) = connection.download_staging.pop_front() else {
+                    break;
+                };
+                match sender.try_send(buffer) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(buffer)) => {
+                        connection.download_staging.push_front(buffer);
+                        break;
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        client_gone = true;
+                        break;
+                    }
+                }
+            }
+
+            // Do not dequeue from TCP while the userspace client channel is full.
+            while !client_gone
+                && connection.download_staging.is_empty()
+                && connection.from_stack.is_some()
+                && socket.can_recv()
+            {
                 let mut buffer = vec![0u8; 16384];
                 match socket.recv_slice(&mut buffer) {
                     Ok(length) if length > 0 => {
                         buffer.truncate(length);
-                        if connection.from_stack.try_send(buffer).is_err() {
-                            client_gone = true;
-                            break;
+                        connection.download_staging.push_back(buffer);
+                        if let Some(sender) = connection.from_stack.as_ref() {
+                            if let Some(buffer) = connection.download_staging.pop_front() {
+                                match sender.try_send(buffer) {
+                                    Ok(()) => {}
+                                    Err(mpsc::error::TrySendError::Full(buffer)) => {
+                                        connection.download_staging.push_front(buffer);
+                                        break;
+                                    }
+                                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                                        client_gone = true;
+                                        break;
+                                    }
+                                }
+                            }
                         }
                     }
                     _ => break,
                 }
+            }
+
+            // Go's net.Conn exposes remote FIN as EOF independently of the
+            // still-open client-to-target direction.
+            if !connection.remote_eof && !socket.may_recv() {
+                connection.from_stack.take();
+                connection.remote_eof = true;
             }
 
             if client_gone || socket.state() == tcp::State::Closed {
