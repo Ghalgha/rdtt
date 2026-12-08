@@ -163,7 +163,7 @@ impl WrappedUdpListener {
             .name(format!("wrapped-udp-{name}"))
             .spawn(move || {
                 let mut peers: HashMap<SocketAddr, Arc<WrappedPacketConnection>> = HashMap::new();
-                let mut wire = vec![0u8; 2048];
+                let mut wire = vec![0u8; 1728];
                 let mut plain = vec![0u8; 1600];
 
                 while !thread_stop.load(Ordering::Acquire) {
