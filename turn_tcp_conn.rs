@@ -14,7 +14,7 @@ const INVALID_TURN_FRAME: &str =
 const INCOMPLETE_TURN_FRAME: &str = "data contains incomplete STUN or TURN frame";
 const TURN_FRAME_TOO_LARGE: &str = "TURN frame is larger than the supplied buffer";
 
-struct StunConnState {
+struct StunConnReadState {
     stream: TcpStream,
     buffer: Vec<u8>,
 }
@@ -24,21 +24,26 @@ struct StunConnState {
 /// STUN messages and TURN ChannelData frames are kept intact when read from
 /// the byte stream. Writes pass the packet bytes through unchanged.
 pub struct StunConn {
-    state: Mutex<StunConnState>,
+    read_state: Mutex<StunConnReadState>,
+    write_stream: Mutex<TcpStream>,
 }
 
 impl StunConn {
     pub fn new(stream: TcpStream) -> Self {
+        let write_stream = stream
+            .try_clone()
+            .expect("clone TURN TCP stream for independent writes");
         Self {
-            state: Mutex::new(StunConnState {
+            read_state: Mutex::new(StunConnReadState {
                 stream,
                 buffer: Vec::new(),
             }),
+            write_stream: Mutex::new(write_stream),
         }
     }
 
     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
-        self.state
+        self.read_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .stream
@@ -46,7 +51,7 @@ impl StunConn {
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.state
+        self.read_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .stream
@@ -134,10 +139,9 @@ impl PacketConn for StunConn {
     }
 
     fn send_to(&self, buffer: &[u8], _address: SocketAddr) -> io::Result<usize> {
-        self.state
+        self.write_stream
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stream
             .write(buffer)
     }
 
@@ -145,7 +149,7 @@ impl PacketConn for StunConn {
     fn as_raw_fd(&self) -> std::os::fd::RawFd {
         use std::os::fd::AsRawFd;
 
-        self.state
+        self.read_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .stream
