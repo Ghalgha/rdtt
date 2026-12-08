@@ -206,3 +206,214 @@ pub async fn send_password_list(
     )
     .await;
 }
+
+
+async fn handle_callback(
+    token: &str,
+    admin_id: i64,
+    data: &str,
+    running: &crate::wireguard::RunningWireGuard,
+) {
+    if let Some(password) = data.strip_prefix("viewpass_") {
+        let snapshot = {
+            let db = crate::server_runtime::runtime().db.lock().unwrap();
+            let Some(entry) = db.passwords.get(password).cloned() else {
+                drop(db);
+                send_telegram(token, admin_id, "❌ Пароль не найден", None).await;
+                return;
+            };
+            (entry, db.devices.clone())
+        };
+        let (entry, devices) = snapshot;
+        let server_ip = get_public_ip().await;
+        let label = crate::server_db::password_entry_label(Some(&entry), password, 0);
+        let diagnostics = Diagnostics;
+        let qwdtt_link = crate::bot_links::build_qwdtt_link(
+            &label, &server_ip, &entry.vk_hash, password, &diagnostics,
+        );
+        let mut text = format!("👤 *Имя:* {label}\n🔑 *Пароль:* `{password}`\n");
+        text += &format!("🔗 *Ссылка qWDTT:* `{qwdtt_link}`\n");
+        let legacy = crate::bot_links::legacy_wdtt_link(
+            &server_ip, &entry.ports, password, &entry.vk_hash,
+        );
+        if !legacy.is_empty() {
+            text += &format!("🔗 *Legacy ссылка:* `{legacy}`\n");
+        }
+        if entry.is_deactivated {
+            text += "🔴 Статус: *ДЕАКТИВИРОВАН*\n";
+        } else {
+            text += "🟢 Статус: *АКТИВЕН*\n";
+        }
+        if entry.expires_at > 0 {
+            let remaining = entry.expires_at - crate::server_db::unix_now();
+            if remaining > 0 {
+                let date = chrono::DateTime::from_timestamp(entry.expires_at, 0)
+                    .map(|value| value.format("%d.%m.%Y").to_string())
+                    .unwrap_or_default();
+                text += &format!("⏰ Истекает: {date} (через {}d)\n", remaining / 86400);
+            } else {
+                text += "⏰ *ИСТЁК* ❌\n";
+            }
+        } else {
+            text += "⏰ Бессрочный ♾\n";
+        }
+        text += &format!(
+            "\n📊 *Трафик:*\n• Скачано: {:.2} MB\n• Отдано: {:.2} MB\n",
+            entry.down_bytes as f64 / (1024.0 * 1024.0),
+            entry.up_bytes as f64 / (1024.0 * 1024.0)
+        );
+        let limit = if entry.max_devices <= 0 { 1 } else { entry.max_devices };
+        let ids = entry.device_ids.clone().unwrap_or_default();
+        let bound_count = if ids.is_empty() && !entry.device_id.is_empty() { 1 } else { ids.len() };
+        text += &format!("\n📱 *Привязанные устройства* ({bound_count}/{limit}):\n");
+        let mut has_devices = false;
+        if !entry.device_id.is_empty() && ids.is_empty() {
+            has_devices = true;
+            if let Some(device) = devices.get(&entry.device_id) {
+                text += &format!(
+                    "• ID: `{}`\n  IP: `{}`\n  📊 ↑{:.1} MB / ↓{:.1} MB\n",
+                    entry.device_id, device.ip,
+                    device.up_bytes as f64 / (1024.0 * 1024.0),
+                    device.down_bytes as f64 / (1024.0 * 1024.0)
+                );
+            } else {
+                text += &format!("• ID: `{}` (удалено)\n", entry.device_id);
+            }
+        }
+        for (index, id) in ids.iter().enumerate() {
+            has_devices = true;
+            if let Some(device) = devices.get(id) {
+                text += &format!(
+                    "• [{}] ID: `{}`\n  IP: `{}`\n  📊 ↑{:.1} MB / ↓{:.1} MB\n",
+                    index + 1, id, device.ip,
+                    device.up_bytes as f64 / (1024.0 * 1024.0),
+                    device.down_bytes as f64 / (1024.0 * 1024.0)
+                );
+            } else {
+                text += &format!("• [{}] ID: `{}` (удалено)\n", index + 1, id);
+            }
+        }
+        if !has_devices {
+            text += "_Ожидает первого подключения..._\n";
+        }
+        let mut keyboard = vec![vec![json!({
+            "text":"📂 Получить .conf файл","callback_data":format!("getfile_{password}")
+        })]];
+        if has_devices {
+            keyboard.push(vec![json!({
+                "text":"🗑 Отвязать ВСЕ устройства","callback_data":format!("unbind_{password}")
+            })]);
+        }
+        if entry.is_deactivated {
+            keyboard.push(vec![json!({"text":"✅ Активировать","callback_data":format!("react_{password}")})]);
+        } else {
+            keyboard.push(vec![json!({"text":"⏸ Деактивировать","callback_data":format!("deact_{password}")})]);
+        }
+        keyboard.push(vec![json!({"text":"❌ Удалить пароль","callback_data":format!("delpass_{password}")})]);
+        keyboard.push(vec![json!({"text":"◀️ Назад к списку","callback_data":"backlist"})]);
+        send_telegram(token, admin_id, &text, Some(json!({"inline_keyboard":keyboard}))).await;
+        return;
+    }
+
+    if let Some(password) = data.strip_prefix("deact_") {
+        let entry = {
+            let mut db = crate::server_runtime::runtime().db.lock().unwrap();
+            let Some(entry) = db.passwords.get_mut(password) else {
+                None
+            };
+            if let Some(entry) = entry {
+                entry.is_deactivated = true;
+                Some(entry.clone())
+            } else { None }
+        };
+        if let Some(entry) = entry {
+            crate::credential_connections::disconnect_credential_connections(password);
+            let mut ids = entry.device_ids.unwrap_or_default();
+            if ids.is_empty() && !entry.device_id.is_empty() { ids.push(entry.device_id); }
+            let db = crate::server_runtime::runtime().db.lock().unwrap();
+            for id in ids {
+                if let Some(device) = db.devices.get(&id) {
+                    let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
+                }
+            }
+            crate::server_runtime::server_wrap_keys().remove_password(password);
+            let _ = crate::server_runtime::save_db_locked(&db);
+        }
+        send_telegram(token, admin_id, &format!("⏸ Пароль `{password}` деактивирован"), None).await;
+    } else if let Some(password) = data.strip_prefix("react_") {
+        let added = crate::server_runtime::server_wrap_keys().add_password(password).is_ok();
+        if added {
+            let mut db = crate::server_runtime::runtime().db.lock().unwrap();
+            if let Some(entry) = db.passwords.get_mut(password) {
+                entry.is_deactivated = false;
+                let _ = crate::server_runtime::save_db_locked(&db);
+            }
+        }
+        send_telegram(token, admin_id, &format!("✅ Пароль `{password}` активирован"), None).await;
+    } else if let Some(password) = data.strip_prefix("getfile_") {
+        let entry = crate::server_runtime::runtime().db.lock().unwrap()
+            .passwords.get(password).cloned();
+        if let Some(entry) = entry {
+            let server_ip = get_public_ip().await;
+            let label = crate::server_db::password_entry_label(Some(&entry), password, 0);
+            let conf = crate::bot_links::build_qwdtt_conf(
+                &label, &server_ip, &entry.vk_hash, password, &Diagnostics,
+            );
+            send_telegram_file(token, admin_id, &format!("qwdtt_{password}.conf"), &conf).await;
+        } else {
+            send_telegram(token, admin_id, "❌ Пароль не найден", None).await;
+        }
+    } else if let Some(password) = data.strip_prefix("unbind_") {
+        crate::credential_connections::disconnect_credential_connections(password);
+        let mut db = crate::server_runtime::runtime().db.lock().unwrap();
+        let ids = db.passwords.get(password).map(|entry| {
+            let mut ids = entry.device_ids.clone().unwrap_or_default();
+            if ids.is_empty() && !entry.device_id.is_empty() { ids.push(entry.device_id.clone()); }
+            ids
+        });
+        if let Some(ids) = ids {
+            for id in ids {
+                if let Some(device) = db.devices.remove(&id) {
+                    let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
+                }
+            }
+            if let Some(entry) = db.passwords.get_mut(password) {
+                entry.device_id.clear();
+                entry.device_ids = Some(Vec::new());
+            }
+            let _ = crate::server_runtime::save_db_locked(&db);
+        }
+        send_telegram(token, admin_id, &format!("✅ Все устройства отвязаны от пароля `{password}`"), None).await;
+    } else if let Some(password) = data.strip_prefix("delpass_") {
+        let mut db = crate::server_runtime::runtime().db.lock().unwrap();
+        if let Some(entry) = db.passwords.get(password).cloned() {
+            let mut ids = entry.device_ids.unwrap_or_default();
+            if ids.is_empty() && !entry.device_id.is_empty() { ids.push(entry.device_id); }
+            for id in ids {
+                if let Some(device) = db.devices.remove(&id) {
+                    let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
+                }
+            }
+        }
+        db.passwords.remove(password);
+        crate::credential_connections::disconnect_credential_connections(password);
+        crate::server_runtime::server_wrap_keys().remove_password(password);
+        let _ = crate::server_runtime::save_db_locked(&db);
+        send_telegram(token, admin_id, &format!("✅ Пароль `{password}` и его устройства удалены"), None).await;
+    } else if let Some(device_id) = data.strip_prefix("deldev_") {
+        let mut db = crate::server_runtime::runtime().db.lock().unwrap();
+        if let Some(device) = db.devices.remove(device_id) {
+            let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
+            for entry in db.passwords.values_mut() {
+                if entry.device_id == device_id { entry.device_id.clear(); }
+                if let Some(ids) = entry.device_ids.as_mut() {
+                    ids.retain(|id| id != device_id);
+                }
+            }
+            let _ = crate::server_runtime::save_db_locked(&db);
+        }
+        send_telegram(token, admin_id, &format!("✅ Устройство `{device_id}` удалено"), None).await;
+    } else if data == "backlist" {
+        send_password_list(token, admin_id, running).await;
+    }
+}
