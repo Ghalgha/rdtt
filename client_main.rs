@@ -910,18 +910,30 @@ impl ClientDiagRelay {
     }
 
     pub fn probe_any_key(
-        &self,
+        self: &Arc<Self>,
         peer: std::net::SocketAddr,
         pass_id: &str,
         device: &str,
         request_size: usize,
         reply_size: usize,
     ) -> Option<ClientDiagProbeResult> {
-        for (index, key) in self.keys.iter().enumerate() {
-            if index > 0 {
-                std::thread::sleep(Duration::from_millis(220));
-            }
-            if let Some(result) = self.probe(peer, key, pass_id, device, request_size, reply_size) {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        for (index, key) in self.keys.iter().cloned().enumerate() {
+            let relay = Arc::clone(self);
+            let sender = sender.clone();
+            let pass_id = pass_id.to_owned();
+            let device = device.to_owned();
+            std::thread::spawn(move || {
+                if index > 0 {
+                    std::thread::sleep(Duration::from_millis(index as u64 * 220));
+                }
+                let result = relay.probe(peer, &key, &pass_id, &device, request_size, reply_size);
+                let _ = sender.send(result);
+            });
+        }
+        drop(sender);
+        for _ in 0..self.keys.len() {
+            if let Ok(Some(result)) = receiver.recv_timeout(CLIENT_DIAG_PROBE_WINDOW) {
                 return Some(result);
             }
         }
@@ -929,6 +941,7 @@ impl ClientDiagRelay {
     }
 
     pub fn stun_check(&self, addresses: &[std::net::SocketAddr]) -> Option<String> {
+        if addresses.is_empty() { return None; }
         let (sender, receiver) = std::sync::mpsc::channel();
         for address in addresses {
             let (packet, id) = build_client_stun_binding();
@@ -1034,7 +1047,6 @@ fn client_diag_emit_verdict(reporter: &ClientDiagReporter, verdict: &ClientDiagV
         &verdict.code, &verdict.severity, &verdict.title, &verdict.text,
         &verdict.actions, &verdict.facts,
     );
-    eprintln!("[ДИАГ] Итог: {}. {}", verdict.title, verdict.text);
 }
 
 fn client_diag_verdict(
@@ -1064,7 +1076,7 @@ pub async fn run_client_diagnostics(
     tunnel_receiving: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 ) -> ClientDiagVerdict {
     use std::collections::BTreeMap;
-    use std::net::{SocketAddr, ToSocketAddrs};
+    use std::net::SocketAddr;
     use std::time::Instant;
 
     let listener = if params.raw_mode { "raw" } else if params.no_dtls { "direct" } else { "dtls" };
@@ -1182,7 +1194,7 @@ pub async fn run_client_diagnostics(
     };
     facts.insert("turn".to_owned(), relay.turn_addr.clone());
     facts.insert("transport".to_owned(), transport.clone());
-    reporter.step("turn", "TURN-сервер VK", "ok", &format!("relay {}, {} мс", relay.relay.local_addr(), turn_started.elapsed().as_millis()));
+    reporter.step("turn", "TURN-сервер VK", "ok", &format!("relay {} ({}), {} мс", relay.turn_addr, transport.to_uppercase(), turn_started.elapsed().as_millis()));
 
     let pass_id = client_wrap_key_id(password);
     let target_name = client_diag_listener_title(listener);
