@@ -743,6 +743,7 @@ pub struct ClientDiagRelay {
     state: Arc<std::sync::Mutex<ClientDiagRelayState>>,
     keys: Vec<ClientDiagKey>,
     obfs_mode: String,
+    turn_addr: String,
 }
 
 impl ClientDiagRelay {
@@ -757,6 +758,8 @@ impl ClientDiagRelay {
     ) -> Result<Self, String> {
         let mut params = params.clone();
         params.transport = transport.to_owned();
+        let turn_target = crate::turn_endpoint::select_turn_target(&params, &credentials.server_addrs, index)
+            .map_err(|error| error.to_string())?;
         let (client, relay) = crate::turn_endpoint::allocate_turn_relay(
             &params, credentials, index, peer,
         ).map_err(|error| error.to_string())?;
@@ -772,6 +775,7 @@ impl ClientDiagRelay {
         let reader_keys: Vec<ClientDiagKey> = keys.iter().map(|(name, key)| ClientDiagKey {
             name: name.clone(), key: key.clone(),
         }).collect();
+        let thread_keys = reader_keys.clone();
         std::thread::Builder::new()
             .name("client-diag-relay-reader".to_owned())
             .spawn(move || {
@@ -795,7 +799,7 @@ impl ClientDiagRelay {
                     if !crate::obfs::is_rtp_packet(packet) {
                         continue;
                     }
-                    for key in &reader_keys {
+                    for key in &thread_keys {
                         let Ok(plain_size) = crate::obfs::unwrap_packet(&key.key, packet, &mut plain) else {
                             continue;
                         };
@@ -828,6 +832,7 @@ impl ClientDiagRelay {
             state,
             keys: reader_keys,
             obfs_mode: params.obfs_mode,
+            turn_addr: turn_target.addr,
         })
     }
 
@@ -1175,7 +1180,7 @@ pub async fn run_client_diagnostics(
             return verdict;
         }
     };
-    facts.insert("turn".to_owned(), relay.relay.local_addr().to_string());
+    facts.insert("turn".to_owned(), relay.turn_addr.clone());
     facts.insert("transport".to_owned(), transport.clone());
     reporter.step("turn", "TURN-сервер VK", "ok", &format!("relay {}, {} мс", relay.relay.local_addr(), turn_started.elapsed().as_millis()));
 
@@ -1367,7 +1372,7 @@ pub async fn run_client_diagnostics(
     for index in 1..host_entries.len() {
         if let Ok(target) = crate::turn_endpoint::select_turn_target(&params, &credentials.server_addrs, index as isize) {
             let host = crate::turn_endpoint::split_host_port_default(&target.addr, "3478").ok().map(|v| v.0);
-            let active_host = crate::turn_endpoint::split_host_port_default(&relay.relay.local_addr().to_string(), "3478").ok().map(|v| v.0);
+            let active_host = crate::turn_endpoint::split_host_port_default(&relay.turn_addr, "3478").ok().map(|v| v.0);
             if host.is_some() && host != active_host { alternate_index = Some(index as isize); break; }
         }
     }
@@ -1398,7 +1403,7 @@ pub async fn run_client_diagnostics(
                     return verdict;
                 }
                 let good_host = crate::turn_endpoint::split_host_port_default(&alt_addr, "3478").ok().map(|v| v.0).unwrap_or(alt_addr);
-                let bad_host = facts.get("turn").cloned().unwrap_or_default();
+                let bad_host = facts.get("turn").and_then(|value| crate::turn_endpoint::split_host_port_default(value, "3478").ok().map(|parts| parts.0)).unwrap_or_default();
                 let verdict = client_diag_verdict("bad_relay", "warn", "Сбоит отдельный TURN-сервер VK",
                     &format!("Через {bad_host} сервер не отвечает, а через {good_host} отвечает. Обычно это временно: переподключитесь. Если повторяется — закрепите рабочий TURN-адрес."),
                     vec!["reconnect".to_owned(), format!("use_turn:{good_host}")],
