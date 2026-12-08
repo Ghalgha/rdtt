@@ -374,3 +374,83 @@ fn password_by_key_id_locked(db: &Database, id: &str) -> String {
     if !db.main_password.is_empty() && wrap_key_id(&db.main_password) == id { return db.main_password.clone(); }
     db.passwords.keys().find(|password| wrap_key_id(password) == id).cloned().unwrap_or_default()
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn vector_secret() -> Vec<u8> {
+        (0u8..32).collect()
+    }
+
+    #[test]
+    fn diagnostic_key_matches_shared_source_vector() {
+        let secret = vector_secret();
+        assert_eq!(
+            diag_token_from_secret(&secret),
+            "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+        );
+        assert_eq!(
+            hex::encode(derive_diag_key(&secret).unwrap()),
+            "0f2aecd3cd0a9fca825b30c36f38e91e2e81e5a8e4abafd8e758c76fb351702e"
+        );
+    }
+
+    #[test]
+    fn diagnostic_secret_persists_across_loads() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "rdtt-diag-secret-{}-{nonce}",
+            std::process::id()
+        ));
+        let first = load_or_create_diag_secret(&directory).unwrap();
+        let second = load_or_create_diag_secret(&directory).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 32);
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn read_only_device_check_matches_mutating_bind_decisions() {
+        let cases = [
+            PasswordEntry { max_devices: 1, ..Default::default() },
+            PasswordEntry {
+                max_devices: 1,
+                device_ids: Some(vec!["a".to_owned()]),
+                ..Default::default()
+            },
+            PasswordEntry {
+                max_devices: 2,
+                device_ids: Some(vec!["a".to_owned()]),
+                ..Default::default()
+            },
+            PasswordEntry {
+                max_devices: 2,
+                device_ids: Some(vec!["a".to_owned(), "b".to_owned()]),
+                ..Default::default()
+            },
+            PasswordEntry { max_devices: 1, device_id: "a".to_owned(), ..Default::default() },
+            PasswordEntry { max_devices: 2, device_id: "a".to_owned(), ..Default::default() },
+            PasswordEntry { max_devices: 0, device_id: "x".to_owned(), ..Default::default() },
+        ];
+
+        for (index, entry) in cases.into_iter().enumerate() {
+            for device in ["a", "b", "c"] {
+                let read_only = entry.clone();
+                let mut mutating = entry.clone();
+                assert_eq!(
+                    would_bind_device(&read_only, device),
+                    mutating.can_connect_and_bind(device),
+                    "case {index}, device {device}"
+                );
+                assert_eq!(read_only.device_ids, entry.device_ids);
+                assert_eq!(read_only.device_id, entry.device_id);
+            }
+        }
+    }
+}
