@@ -245,18 +245,15 @@ pub async fn run_socks5_server(
                         let username = username.to_owned();
                         let password = password.to_owned();
                         tokio::spawn(async move {
-                            let session_cancel = cancellation.clone();
-                            tokio::select! {
-                                _ = session_cancel.cancelled() => {}
-                                _ = handle_socks5_connection(
-                                    stream,
-                                    engine,
-                                    auth_enabled,
-                                    &username,
-                                    &password,
-                                    cancellation,
-                                ) => {}
-                            }
+                            // armon/go-socks5 does not cancel established ServeConn
+                            // sessions when the listener context is cancelled.
+                            let _ = handle_socks5_connection(
+                                stream,
+                                engine,
+                                auth_enabled,
+                                &username,
+                                &password,
+                            ).await;
                         });
                     }
                     Err(error) => {
@@ -280,7 +277,6 @@ async fn handle_socks5_connection(
     auth_enabled: bool,
     username: &str,
     password: &str,
-    cancellation: CancellationToken,
 ) -> io::Result<()> {
     // ServeConn: read the SOCKS version and negotiate authentication.
     let mut version = [0u8; 1];
@@ -447,10 +443,6 @@ async fn handle_socks5_connection(
                 Ok(Ok(())) => { let _ = (&mut upload).await; }
                 Ok(Err(_)) | Err(_) => upload.abort(),
             }
-        }
-        _ = cancellation.cancelled() => {
-            upload.abort();
-            download.abort();
         }
     }
 
