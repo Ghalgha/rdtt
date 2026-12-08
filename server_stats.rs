@@ -110,7 +110,7 @@ fn base64_to_hex(value: &str) -> String {
 static WG_TRAFFIC_TRACKER: OnceLock<Mutex<WireGuardTrafficTracker>> = OnceLock::new();
 
 pub fn update_traffic_from_wg(
-    running: &crate::wireguard::RunningWireGuard,
+    _running: &crate::wireguard::RunningWireGuard,
 ) -> Result<(), String> {
     let ipc = crate::wireguard::get_uapi()?;
     let delta = {
@@ -120,7 +120,6 @@ pub fn update_traffic_from_wg(
     };
     crate::server_runtime::MAIN_PASS_UP.fetch_add(delta.main_password_up, std::sync::atomic::Ordering::Relaxed);
     crate::server_runtime::MAIN_PASS_DOWN.fetch_add(delta.main_password_down, std::sync::atomic::Ordering::Relaxed);
-    let _ = running;
     Ok(())
 }
 
