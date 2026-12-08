@@ -201,3 +201,31 @@ pub async fn remove_peer(
         .map(|_| ())
         .map_err(|e| format!("WireGuard peer removal: {e}"))
 }
+
+pub struct RunningWireGuard {
+    pub device: WgDevice,
+    pub keys: crate::server_keys::WgKeys,
+}
+
+pub async fn start_from_server_runtime(
+    config_dir: impl AsRef<std::path::Path>,
+    listen_port: u16,
+) -> Result<RunningWireGuard, String> {
+    let keys = crate::server_keys::load_or_generate_keys(config_dir)?;
+    let peers = {
+        let db = crate::server_runtime::runtime().db.lock().unwrap();
+        persisted_peers(&db)
+    };
+    let device = start_userspace_wg(listen_port, &keys.server_private, peers).await?;
+    Ok(RunningWireGuard { device, keys })
+}
+
+pub async fn sync_persisted_peers(
+    device: &WgDevice,
+    db: &crate::server_db::Database,
+) -> Result<(), String> {
+    for client in db.devices.values() {
+        upsert_peer(device, client).await?;
+    }
+    Ok(())
+}
