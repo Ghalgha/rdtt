@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -15,6 +15,7 @@ pub struct WrappedPacketConnection {
     session: Mutex<WrapPacketSession>,
     incoming: Mutex<mpsc::Receiver<Vec<u8>>>,
     incoming_tx: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+    incoming_size: AtomicUsize,
     keys: &'static WrapKeyStore,
     listener: String,
     remote: SocketAddr,
@@ -42,6 +43,7 @@ impl WrappedPacketConnection {
             session: Mutex::new(session),
             incoming: Mutex::new(incoming),
             incoming_tx: Mutex::new(Some(incoming_tx)),
+            incoming_size: AtomicUsize::new(0),
             keys,
             listener,
             remote,
@@ -82,6 +84,7 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
                 })?,
             }
         };
+        self.incoming_size.fetch_sub(packet.len() + 2, Ordering::AcqRel);
 
         let mut session = self.session.lock().unwrap();
         if !session.is_selected() {
@@ -163,7 +166,7 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
         self.socket.lock().unwrap()
             .as_ref()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "UDP listener closed"))?
-            .send_to(&wrapped, address)
+            .send_to(&wrapped, self.remote)
             .map(|_| buffer.len())
     }
 
@@ -262,12 +265,35 @@ impl WrappedUdpListener {
                             break;
                         }
                     };
+                    if count >= 0x10000 {
+                        continue;
+                    }
                     let packet = wire[..count].to_vec();
 
                     let existing = thread_peers.lock().unwrap().get(&remote).cloned();
                     if let Some(peer) = existing {
                         if let Some(sender) = peer.incoming_tx.lock().unwrap().as_ref() {
-                            let _ = sender.send(packet);
+                            let packet_size = packet.len() + 2;
+                            let mut queued = peer.incoming_size.load(Ordering::Acquire);
+                            loop {
+                                if queued + packet_size > 4 * 1024 * 1024 {
+                                    break;
+                                }
+                                match peer.incoming_size.compare_exchange_weak(
+                                    queued,
+                                    queued + packet_size,
+                                    Ordering::AcqRel,
+                                    Ordering::Acquire,
+                                ) {
+                                    Ok(_) => {
+                                        if sender.send(packet).is_err() {
+                                            peer.incoming_size.fetch_sub(packet_size, Ordering::AcqRel);
+                                        }
+                                        break;
+                                    }
+                                    Err(actual) => queued = actual,
+                                }
+                            }
                         }
                         continue;
                     }
@@ -288,6 +314,8 @@ impl WrappedUdpListener {
                         local,
                     ));
 
+                    let packet_size = packet.len() + 2;
+                    connection.incoming_size.store(packet_size, Ordering::Release);
                     if packet_tx.send(packet).is_err() {
                         continue;
                     }
