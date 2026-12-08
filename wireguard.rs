@@ -2,11 +2,14 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gotatun::device::{
     Device, DeviceBuilder, Peer,
-    uapi::UapiServer,
+    uapi::{UapiClient, UapiServer},
 };
 use gotatun::packet::{Packet, PacketBufPool};
 use gotatun::tun::tun_async_device::TunDevice;
@@ -99,9 +102,67 @@ pub fn decode_public_key(value: &str) -> Result<gotatun::x25519::PublicKey, Stri
     Ok(gotatun::x25519::PublicKey::from(key))
 }
 
-fn create_uapi_server(iface_name: &str) -> Result<UapiServer, String> {
-    UapiServer::default_unix_socket(iface_name, None, None)
-        .map_err(|e| format!("WireGuard UAPI socket: {e}"))
+#[cfg(unix)]
+struct UapiSocket {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    path: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl Drop for UapiSocket {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(not(unix))]
+struct UapiSocket;
+
+fn create_uapi_server(iface_name: &str) -> Result<(UapiServer, UapiSocket), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::net::UnixListener;
+        let directory = std::path::Path::new("/var/run/wireguard");
+        std::fs::create_dir_all(directory).map_err(|e| format!("WireGuard UAPI directory: {e}"))?;
+        let path = directory.join(format!("{iface_name}.sock"));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path)
+            .map_err(|e| format!("WireGuard UAPI socket: {e}"))?;
+        listener.set_nonblocking(true)
+            .map_err(|e| format!("WireGuard UAPI nonblocking: {e}"))?;
+        let (client, server) = UapiServer::new();
+        let socket_client = client.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let thread = std::thread::Builder::new()
+            .name("wireguard-uapi-listener".into())
+            .spawn(move || {
+                while !thread_stop.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((stream, _)) => socket_client.clone().wrap_read_write(stream),
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        Err(error) => {
+                            eprintln!("[WG] UAPI accept: {error}");
+                            break;
+                        }
+                    }
+                }
+            })
+            .map_err(|e| format!("WireGuard UAPI thread: {e}"))?;
+        Ok((server, UapiSocket { stop, thread: Some(thread), path }))
+    }
+    #[cfg(not(unix))]
+    {
+        let (_, server) = UapiServer::new();
+        Ok((server, UapiSocket))
+    }
 }
 
 #[cfg(unix)]
@@ -151,6 +212,7 @@ fn send_uapi_set(_iface_name: &str, _request: &str) -> Result<(), String> {
 pub struct RunningWireGuard {
     pub device: WgDevice,
     pub keys: crate::server_keys::WgKeys,
+    _uapi_socket: UapiSocket,
 }
 
 pub async fn start_userspace_wg(
@@ -166,7 +228,7 @@ pub async fn start_userspace_wg(
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     let private_key = decode_private_key(server_private_key)?;
-    let uapi_server = create_uapi_server(WG_IFACE_NAME)?;
+    let (uapi_server, uapi_socket) = create_uapi_server(WG_IFACE_NAME)?;
 
     let builder = DeviceBuilder::new()
         .with_udp(LoopbackOnlyUdpFactory::default())
@@ -202,7 +264,7 @@ pub async fn start_userspace_wg(
     }
 
     eprintln!("[WG] Запущен на порту {listen_port}");
-    Ok(RunningWireGuard { device, keys })
+    Ok(RunningWireGuard { device, keys, _uapi_socket: uapi_socket })
 }
 
 pub fn persisted_peers(db: &crate::server_db::Database) -> Vec<Peer> {
