@@ -205,8 +205,15 @@ impl TurnSession {
         let relay = match allocation {
             Ok(Ok(relay)) => relay,
             Ok(Err(error)) => {
+                if crate::credentials::is_auth_error(&error.to_string()) {
+                    crate::credentials::handle_auth_error(stream_id);
+                }
+                let message = error.to_string();
                 client.close();
-                return Err(TurnSessionError::Turn(error));
+                if message.to_ascii_lowercase().contains("quota") || message.contains("486") {
+                    return Err(TurnSessionError::Turn(error));
+                }
+                return Err(TurnSessionError::Task(format!("TURN Allocate: {message}")));
             }
             Err(error) => {
                 client.close();
