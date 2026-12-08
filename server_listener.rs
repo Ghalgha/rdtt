@@ -85,8 +85,10 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
 
         let mut session = self.session.lock().unwrap();
         let was_selected = session.is_selected();
+        let mut first_packet_authenticated = false;
         if !was_selected {
             if let Ok((mut key, key_id, size)) = self.keys.unwrap(&packet, buffer) {
+                first_packet_authenticated = true;
                 if let Some(request) =
                     crate::server_netdiag::parse_diag_request(&buffer[..size])
                 {
@@ -120,7 +122,7 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
         ) {
             Ok(size) => size,
             Err(error) => {
-                if !was_selected {
+                if !was_selected && !first_packet_authenticated {
                     match crate::server_netdiag::server_diag().try_diag_key(
                         &self.listener,
                         &packet,
