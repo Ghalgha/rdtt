@@ -202,7 +202,7 @@ pub fn handle_direct_connection(
     let remote = connection.remote_addr_string();
 
     let password = extract_password(&first_packet);
-    let mut action = handle_initial_packet(
+    let action = handle_initial_packet(
         running,
         &first_packet,
         crate::server_obfs::connection_credential_matches(
@@ -210,50 +210,53 @@ pub fn handle_direct_connection(
         ),
         dns,
     );
-    let _credential_registration = match &action {
-        ConnectionAction::ReplyAndAwaitPacket { device_id, password, .. }
-        | ConnectionAction::AwaitPacket { device_id, password, .. } => {
-            let credential_connection: std::sync::Arc<dyn crate::credential_connections::CredentialConnection> =
-                connection.clone();
-            Some(crate::credential_connections::track_credential_connection(
-                password,
-                device_id,
-                credential_connection,
-            ))
+
+    let (device_id, authenticated_password) = match action {
+        ConnectionAction::Reply(reply) => {
+            let _ = connection.write_packet_stream(&reply)?;
+            return Ok(());
         }
-        _ => None,
+        ConnectionAction::ReplyAndAwaitPacket {
+            reply, device_id, password, timeout_secs,
+        } => {
+            connection.write_packet_stream(&reply)?;
+            connection.set_read_deadline(Some(
+                std::time::Instant::now() + Duration::from_secs(timeout_secs),
+            ))?;
+            (device_id, password)
+        }
+        ConnectionAction::AwaitPacket {
+            device_id, password, timeout_secs,
+        } => {
+            connection.set_read_deadline(Some(
+                std::time::Instant::now() + Duration::from_secs(timeout_secs),
+            ))?;
+            (device_id, password)
+        }
+        ConnectionAction::Tunnel { .. } | ConnectionAction::Close => return Ok(()),
     };
 
-    loop {
-        match action {
-            ConnectionAction::Reply(reply) => {
-                let _ = connection.write_packet_stream(&reply)?;
-                return Ok(());
-            }
-            ConnectionAction::ReplyAndAwaitPacket { reply, device_id, password, timeout_secs } => {
-                connection.write_packet_stream(&reply)?;
-                connection.set_read_deadline(Some(
-                    std::time::Instant::now() + Duration::from_secs(timeout_secs),
-                ))?;
-                let count = connection.read_packet_stream(&mut buffer)?;
-                action = handle_post_config_packet(&device_id, &password, &buffer[..count]);
-            }
-            ConnectionAction::AwaitPacket { device_id, password, timeout_secs } => {
-                connection.set_read_deadline(Some(
-                    std::time::Instant::now() + Duration::from_secs(timeout_secs),
-                ))?;
-                let count = connection.read_packet_stream(&mut buffer)?;
-                action = handle_post_config_packet(&device_id, &password, &buffer[..count]);
-                if credential_registration.is_none() {
-                    credential_registration = track_connection_after_auth(&connection, &action);
-                }
-            }
-            ConnectionAction::Tunnel { device_id, first_packet, .. } => {
-                return relay_wireguard(connection, &first_packet, &device_id, wg_endpoint);
-            }
-            ConnectionAction::Close => return Ok(()),
-        }
+    let credential_connection: std::sync::Arc<dyn crate::credential_connections::CredentialConnection> =
+        connection.clone();
+    let _credential_registration = crate::credential_connections::track_credential_connection(
+        &authenticated_password,
+        &device_id,
+        credential_connection,
+    );
+
+    let count = connection.read_packet_stream(&mut buffer)?;
+    let mut first_tunnel_packet = buffer[..count].to_vec();
+
+    if first_tunnel_packet == b"READY" {
+        connection.write_packet_stream(b"READY_OK")?;
+        connection.set_read_deadline(Some(
+            std::time::Instant::now() + Duration::from_secs(600),
+        ))?;
+        let count = connection.read_packet_stream(&mut buffer)?;
+        first_tunnel_packet = buffer[..count].to_vec();
     }
+
+    relay_wireguard(connection, &first_tunnel_packet, &device_id, wg_endpoint)
 }
 
 fn extract_password(packet: &[u8]) -> String {
