@@ -112,9 +112,9 @@ pub fn build_qwdtt_conf<D: ServerDiagnostics>(
     };
     serde_json::to_string_pretty(&conf)
         .unwrap_or_default()
-        .replace('&', r"\\u0026")
-        .replace('<', r"\\u003c")
-        .replace('>', r"\\u003e")
+        .replace('&', r"\u0026")
+        .replace('<', r"\u003c")
+        .replace('>', r"\u003e")
         .into_bytes()
 }
 
@@ -185,7 +185,7 @@ mod source_link_compatibility_tests {
 
         let escaped = build_qwdtt_conf("<&>", "203.0.113.5", "h<&>", "p<&>", &TestDiagnostics);
         let escaped_text = String::from_utf8(escaped).unwrap();
-        assert!(escaped_text.contains(r"\\u003c\\u0026\\u003e"));
+        assert!(escaped_text.contains(r"\u003c\u0026\u003e"));
         assert!(!escaped_text.contains("<&>"));
         assert_eq!(value["name"], "My \"srv\"");
     }
