@@ -38,7 +38,14 @@ fn split_request(request: Request<Body>) -> (Method, Option<String>, Option<Stri
 async fn parse_form(body: Body, query: Option<String>, content_type: Option<String>) -> Result<HashMap<String, String>, ()> {
     let mut form = HashMap::new();
     let encoded = content_type.as_deref().is_some_and(|v| v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"));
-    if !encoded { return Ok(form); }
+    if !encoded {
+        if let Some(q) = query {
+            for (k,v) in url::form_urlencoded::parse(q.as_bytes()) {
+                form.entry(k.into_owned()).or_insert_with(||v.into_owned());
+            }
+        }
+        return Ok(form);
+    }
     let mut body = Box::pin(body);
     let mut bytes = BytesMut::new();
     loop {
