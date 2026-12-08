@@ -434,7 +434,10 @@ fn run(
                             connections.push(TcpConnection {
                                 handle,
                                 to_stack,
-                                from_stack,
+                                from_stack: Some(from_stack),
+                                download_staging: VecDeque::new(),
+                                remote_eof: false,
+                                connected: false,
                                 ack: Some(ack),
                                 local_addr,
                                 staging: VecDeque::new(),
@@ -535,7 +538,7 @@ fn run(
 
             if connection.ack.is_some() {
                 match socket.state() {
-                    tcp::State::Established => {
+                    state if state != tcp::State::SynSent && state != tcp::State::Closed => {
                         connection.connected = true;
                         if let Some(ack) = connection.ack.take() {
                             let _ = ack.send(Ok(connection.local_addr));
@@ -634,7 +637,11 @@ fn run(
 
             // Go's net.Conn exposes remote FIN as EOF independently of the
             // still-open client-to-target direction.
-            if connection.connected && !connection.remote_eof && !socket.may_recv() {
+            if connection.connected
+                && !connection.remote_eof
+                && connection.download_staging.is_empty()
+                && !socket.may_recv()
+            {
                 connection.from_stack.take();
                 connection.remote_eof = true;
             }
