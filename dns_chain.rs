@@ -5,7 +5,8 @@ use crate::doh::{
 };
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
 pub const DNS_UDP_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -248,7 +249,9 @@ pub fn setup_global_resolver(argument: &str, network_dns: &[String]) -> Arc<DnsC
     } else {
         eprintln!("[КЛИЕНТ] DNS для VK: {} ({})", label, primary.join(", "));
     }
-    Arc::new(DnsChain::new(label, upstreams))
+    let chain = Arc::new(DnsChain::new(label, upstreams));
+    let _ = GLOBAL_DNS_CHAIN.set(Arc::clone(&chain));
+    chain
 }
 
 #[cfg(test)]
@@ -279,4 +282,166 @@ mod tests {
         r[3] = 0x82;
         assert!(validate_dns_reply(&q, &r).is_err());
     }
+}
+
+
+static GLOBAL_DNS_CHAIN: OnceLock<Arc<DnsChain>> = OnceLock::new();
+static DNS_QUERY_ID: AtomicU16 = AtomicU16::new(1);
+
+pub fn global_resolver() -> Option<Arc<DnsChain>> {
+    GLOBAL_DNS_CHAIN.get().cloned()
+}
+
+fn build_dns_query(host: &str, query_type: u16) -> io::Result<Vec<u8>> {
+    let host = host.trim().trim_end_matches('.');
+    if host.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty DNS host"));
+    }
+    let mut query = Vec::with_capacity(host.len() + 18);
+    query.extend_from_slice(&DNS_QUERY_ID.fetch_add(1, Ordering::Relaxed).to_be_bytes());
+    query.extend_from_slice(&[0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid DNS label"));
+        }
+        query.push(label.len() as u8);
+        query.extend_from_slice(label.as_bytes());
+    }
+    query.push(0);
+    query.extend_from_slice(&query_type.to_be_bytes());
+    query.extend_from_slice(&1u16.to_be_bytes());
+    Ok(query)
+}
+
+fn skip_dns_name(packet: &[u8], offset: usize) -> io::Result<usize> {
+    let mut position = offset;
+    loop {
+        let length = *packet.get(position)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "truncated DNS name"))?;
+        if length & 0xc0 == 0xc0 {
+            if packet.get(position + 1).is_none() {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "truncated DNS pointer"));
+            }
+            return Ok(position + 2);
+        }
+        if length & 0xc0 != 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid DNS label"));
+        }
+        position += 1;
+        if length == 0 {
+            return Ok(position);
+        }
+        position = position.checked_add(length as usize)
+            .filter(|end| *end <= packet.len())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "truncated DNS label"))?;
+    }
+}
+
+fn parse_dns_addresses(packet: &[u8], query_type: u16) -> io::Result<Vec<std::net::IpAddr>> {
+    if packet.len() < 12 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "short DNS response"));
+    }
+    let questions = u16::from_be_bytes([packet[4], packet[5]]) as usize;
+    let answers = u16::from_be_bytes([packet[6], packet[7]]) as usize;
+    let mut position = 12usize;
+    for _ in 0..questions {
+        position = skip_dns_name(packet, position)?;
+        position = position.checked_add(4)
+            .filter(|end| *end <= packet.len())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "truncated DNS question"))?;
+    }
+
+    let mut addresses = Vec::new();
+    for _ in 0..answers {
+        position = skip_dns_name(packet, position)?;
+        if position + 10 > packet.len() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "truncated DNS answer"));
+        }
+        let record_type = u16::from_be_bytes([packet[position], packet[position + 1]]);
+        let class = u16::from_be_bytes([packet[position + 2], packet[position + 3]]);
+        let data_length = u16::from_be_bytes([packet[position + 8], packet[position + 9]]) as usize;
+        position += 10;
+        let end = position.checked_add(data_length)
+            .filter(|end| *end <= packet.len())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "truncated DNS record data"))?;
+        if class == 1 && record_type == query_type {
+            match (record_type, data_length) {
+                (1, 4) => addresses.push(std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+                    packet[position], packet[position + 1], packet[position + 2], packet[position + 3],
+                ))),
+                (28, 16) => {
+                    let bytes: [u8; 16] = packet[position..end].try_into().unwrap();
+                    addresses.push(std::net::IpAddr::V6(std::net::Ipv6Addr::from(bytes)));
+                }
+                _ => {}
+            }
+        }
+        position = end;
+    }
+    Ok(addresses)
+}
+
+pub fn resolve_host_with_chain(chain: &DnsChain, host: &str) -> io::Result<Vec<std::net::IpAddr>> {
+    if let Ok(address) = host.parse::<std::net::IpAddr>() {
+        return Ok(vec![address]);
+    }
+    let mut addresses = Vec::new();
+    let mut last_error = None;
+    for query_type in [1u16, 28u16] {
+        let query = build_dns_query(host, query_type)?;
+        match chain.resolve(&query).and_then(|response| parse_dns_addresses(&response, query_type)) {
+            Ok(found) => {
+                for address in found {
+                    if !addresses.contains(&address) {
+                        addresses.push(address);
+                    }
+                }
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+    if addresses.is_empty() {
+        return Err(last_error.unwrap_or_else(|| io::Error::new(
+            io::ErrorKind::AddrNotAvailable, format!("DNS returned no addresses for {host}"),
+        )));
+    }
+    Ok(addresses)
+}
+
+pub fn resolve_host(host: &str) -> io::Result<Vec<std::net::IpAddr>> {
+    if let Some(chain) = global_resolver() {
+        return resolve_host_with_chain(&chain, host);
+    }
+    if let Ok(address) = host.parse::<std::net::IpAddr>() {
+        return Ok(vec![address]);
+    }
+    (host, 0).to_socket_addrs().map(|addresses| {
+        let mut result = Vec::new();
+        for address in addresses {
+            if !result.contains(&address.ip()) {
+                result.push(address.ip());
+            }
+        }
+        result
+    })
+}
+
+pub fn resolve_host_port(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    resolve_host(host).map(|addresses| addresses.into_iter()
+        .map(|address| SocketAddr::new(address, port))
+        .collect())
+}
+
+pub fn configure_wreq_builder(
+    mut builder: wreq::ClientBuilder,
+    hosts: &[&str],
+) -> wreq::ClientBuilder {
+    for host in hosts {
+        if let Ok(addresses) = resolve_host_port(host, 0) {
+            if !addresses.is_empty() {
+                builder = builder.resolve_to_addrs(*host, addresses);
+            }
+        }
+    }
+    builder
 }
