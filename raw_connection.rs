@@ -1,41 +1,41 @@
-use std::io::{Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::credential_connections::{
-    CredentialConnection, track_credential_connection,
-};
+use crate::credential_connections::{CredentialConnection, track_credential_connection};
 use crate::raw_downlink::RawRouter;
+use crate::server_connections::BidirectionalConnection;
 use crate::server_core::RAW_MTU;
 use crate::server_db::{self, ClientDevice};
-use crate::server_runtime::{
-    self, ACTIVE_CONNS, TOTAL_BYTES_FROM_CLIENT, TOTAL_CONNS,
-};
+use crate::server_runtime::{self, ACTIVE_CONNS, TOTAL_BYTES_FROM_CLIENT, TOTAL_CONNS};
 use crate::wrap_key_store::wrap_key_id;
 
 const KEEPALIVE_PONG: &[u8] = &[0xFF];
 const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
-struct TcpCredentialConnection(TcpStream);
+struct ConnectionWriter(Arc<dyn BidirectionalConnection>);
 
-impl CredentialConnection for TcpCredentialConnection {
-    fn close(&self) {
-        let _ = self.0.shutdown(Shutdown::Both);
+impl Write for ConnectionWriter {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.0.write_packet_stream(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
-fn answer_keepalive(connection: &mut TcpStream, received: usize) {
+fn answer_keepalive(connection: &dyn BidirectionalConnection, received: usize) {
     if received >= 2 {
-        let _ = connection.write(KEEPALIVE_PONG);
+        let _ = connection.write_packet_stream(KEEPALIVE_PONG);
     }
 }
 
 /// Handles one raw-IP client connection, including GETCONF_RAW/AUTH,
 /// credential binding, raw-IP assignment and packet forwarding.
 pub fn handle_conn_raw(
-    mut client_conn: TcpStream,
+    client_conn: Arc<dyn BidirectionalConnection>,
     router: Arc<RawRouter>,
     dns: &str,
     cancelled: &AtomicBool,
@@ -52,16 +52,16 @@ pub fn handle_conn_raw(
 
     let mut handshake = [0u8; 1600];
     if client_conn
-        .set_read_timeout(Some(Duration::from_secs(30)))
+        .set_read_deadline(Some(Instant::now() + Duration::from_secs(30)))
         .is_err()
     {
         return;
     }
-    let received = match client_conn.read(&mut handshake) {
+    let received = match client_conn.read_packet_stream(&mut handshake) {
         Ok(count) => count,
         Err(_) => return,
     };
-    let _ = client_conn.set_read_timeout(None);
+    let _ = client_conn.set_read_deadline(None);
 
     let first = String::from_utf8_lossy(&handshake[..received]);
     let (is_get_conf, payload) = if let Some(value) = first.strip_prefix("GETCONF_RAW:") {
@@ -75,14 +75,14 @@ pub fn handle_conn_raw(
     let device_id = parts.first().copied().unwrap_or("unknown");
     let password = parts.get(1).copied().unwrap_or("");
 
-    let local = client_conn.local_addr().ok().map(|value| value.to_string());
-    let remote = client_conn.peer_addr().ok().map(|value| value.to_string());
+    let local = client_conn.local_addr_string().ok();
+    let remote = Some(client_conn.remote_addr_string());
     if !crate::server_obfs::connection_credential_matches(
         local.as_deref(),
         remote.as_deref(),
         password,
     ) {
-        let _ = client_conn.write(b"DENIED:wrong_password");
+        let _ = client_conn.write_packet_stream(b"DENIED:wrong_password");
         return;
     }
 
@@ -98,7 +98,7 @@ pub fn handle_conn_raw(
         if valid && is_generated_password
             && db.passwords.get(password).is_some_and(|entry| entry.is_deactivated)
         {
-            let _ = client_conn.write(b"DENIED:deactivated");
+            let _ = client_conn.write_packet_stream(b"DENIED:deactivated");
             return;
         }
         if valid && is_generated_password
@@ -106,7 +106,7 @@ pub fn handle_conn_raw(
                 entry.can_connect_and_bind(device_id)
             })
         {
-            let _ = client_conn.write(b"DENIED:device_mismatch");
+            let _ = client_conn.write_packet_stream(b"DENIED:device_mismatch");
             return;
         }
         if !valid {
@@ -114,9 +114,9 @@ pub fn handle_conn_raw(
                 server_db::is_password_expired(Some(entry), server_db::unix_now())
             });
             let _ = if expired {
-                client_conn.write(b"DENIED:expired")
+                client_conn.write_packet_stream(b"DENIED:expired")
             } else {
-                client_conn.write(b"DENIED:wrong_password")
+                client_conn.write_packet_stream(b"DENIED:wrong_password")
             };
             return;
         }
@@ -177,7 +177,7 @@ pub fn handle_conn_raw(
             }
         }
         if !valid || !bound {
-            let _ = client_conn.write(b"DENIED:device_mismatch");
+            let _ = client_conn.write_packet_stream(b"DENIED:device_mismatch");
             return;
         }
 
@@ -202,35 +202,23 @@ pub fn handle_conn_raw(
 
     if is_get_conf {
         if assigned_ip.is_empty() {
-            let _ = client_conn.write(b"NOCONF");
+            let _ = client_conn.write_packet_stream(b"NOCONF");
             return;
         }
         let response = format!("RAWCONF:{assigned_ip}|{dns}|{RAW_MTU}");
-        if client_conn.write(response.as_bytes()).is_err() {
+        if client_conn.write_packet_stream(response.as_bytes()).is_err() {
             return;
         }
     } else if assigned_ip.is_empty() {
         return;
     }
 
-    let credential_connection = Arc::new(TcpCredentialConnection(
-        match client_conn.try_clone() {
-            Ok(connection) => connection,
-            Err(_) => return,
-        },
-    ));
+    let credential_connection: Arc<dyn CredentialConnection> = client_conn.clone();
     let _credential_registration =
         track_credential_connection(password, device_id, credential_connection);
 
-    let writer = match client_conn.try_clone() {
-        Ok(connection) => connection,
-        Err(_) => return,
-    };
-    let worker = router.register(
-        &assigned_ip,
-        Box::new(writer),
-        device_id.to_owned(),
-    );
+    let writer = Box::new(ConnectionWriter(Arc::clone(&client_conn)));
+    let worker = router.register(&assigned_ip, writer, device_id.to_owned());
     struct WorkerRegistration {
         router: Arc<RawRouter>,
         ip: String,
@@ -271,14 +259,14 @@ pub fn handle_conn_raw(
             return;
         }
         if client_conn
-            .set_read_timeout(Some(Duration::from_secs(20)))
+            .set_read_deadline(Some(Instant::now() + Duration::from_secs(20)))
             .is_err()
         {
             return;
         }
-        let count = match client_conn.read(buffer.as_mut_slice()) {
+        let count = match client_conn.read_packet_stream(buffer.as_mut_slice()) {
             Ok(count) => count,
-            Err(error) if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => {
+            Err(error) if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
                 if cancelled.load(Ordering::Relaxed) || last_activity.elapsed() > IDLE_TIMEOUT {
                     return;
                 }
@@ -289,7 +277,7 @@ pub fn handle_conn_raw(
         last_activity = Instant::now();
 
         if count > 0 && buffer[0] == 0xFF {
-            answer_keepalive(&mut client_conn, count);
+            answer_keepalive(client_conn.as_ref(), count);
             continue;
         }
         if buffer[..count].starts_with(b"DISCONNECT_RAW:") {
