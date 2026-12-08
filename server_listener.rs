@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,7 @@ pub struct WrappedPacketConnection {
     read_deadline: Mutex<Option<Instant>>,
     write_deadline: Mutex<Option<Instant>>,
     closed: AtomicBool,
-    close_tx: mpsc::Sender<SocketAddr>,
+    peers: Weak<Mutex<HashMap<SocketAddr, Arc<WrappedPacketConnection>>>>,
 }
 
 impl WrappedPacketConnection {
@@ -33,7 +33,7 @@ impl WrappedPacketConnection {
         incoming_tx: mpsc::Sender<Vec<u8>>,
         keys: &'static WrapKeyStore,
         listener: String,
-        close_tx: mpsc::Sender<SocketAddr>,
+        peers: Weak<Mutex<HashMap<SocketAddr, Arc<WrappedPacketConnection>>>>,
         remote: SocketAddr,
         local: SocketAddr,
     ) -> Self {
@@ -49,7 +49,7 @@ impl WrappedPacketConnection {
             read_deadline: Mutex::new(None),
             write_deadline: Mutex::new(None),
             closed: AtomicBool::new(false),
-            close_tx,
+            peers,
         }
     }
 
@@ -195,7 +195,9 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
         if !self.closed.swap(true, Ordering::AcqRel) {
             self.session.lock().unwrap().close();
             self.incoming_tx.lock().unwrap().take();
-            let _ = self.close_tx.send(self.remote);
+            if let Some(peers) = self.peers.upgrade() {
+                peers.lock().unwrap().remove(&self.remote);
+            }
         }
     }
 }
@@ -231,7 +233,9 @@ impl WrappedUdpListener {
         socket.set_read_timeout(Some(Duration::from_millis(100)))?;
         let local = socket.local_addr()?;
         let (accept_tx, accept_rx) = mpsc::sync_channel(128);
-        let (close_tx, close_rx) = mpsc::channel::<SocketAddr>();
+        let peers: Arc<Mutex<HashMap<SocketAddr, Arc<WrappedPacketConnection>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let thread_peers = Arc::clone(&peers);
         let accepting = Arc::new(AtomicBool::new(true));
         let thread_accepting = Arc::clone(&accepting);
         let thread_socket = Arc::clone(&socket);
@@ -240,14 +244,12 @@ impl WrappedUdpListener {
         let thread = thread::Builder::new()
             .name(format!("wrapped-udp-{name}"))
             .spawn(move || {
-                let mut peers: HashMap<SocketAddr, Arc<WrappedPacketConnection>> = HashMap::new();
                 let mut wire = vec![0u8; 8192];
 
                 loop {
-                    while let Ok(remote) = close_rx.try_recv() {
-                        peers.remove(&remote);
-                    }
-                    if !thread_accepting.load(Ordering::Acquire) && peers.is_empty() {
+                    if !thread_accepting.load(Ordering::Acquire)
+                        && thread_peers.lock().unwrap().is_empty()
+                    {
                         break;
                     }
 
@@ -263,7 +265,8 @@ impl WrappedUdpListener {
                     };
                     let packet = wire[..count].to_vec();
 
-                    if let Some(peer) = peers.get(&remote) {
+                    let existing = thread_peers.lock().unwrap().get(&remote).cloned();
+                    if let Some(peer) = existing {
                         if let Some(sender) = peer.incoming_tx.lock().unwrap().as_ref() {
                             let _ = sender.send(packet);
                         }
@@ -281,7 +284,7 @@ impl WrappedUdpListener {
                         packet_tx.clone(),
                         keys,
                         name.clone(),
-                        close_tx.clone(),
+                        Arc::downgrade(&thread_peers),
                         remote,
                         local,
                     ));
@@ -289,13 +292,10 @@ impl WrappedUdpListener {
                     if packet_tx.send(packet).is_err() {
                         continue;
                     }
-                    match accept_tx.try_send((Arc::clone(&connection), remote)) {
-                        Ok(()) => {
-                            peers.insert(remote, connection);
-                        }
-                        Err(_) => {
-                            <WrappedPacketConnection as crate::server_connections::PacketConnection>::close(&connection);
-                        }
+                    let mut peer_map = thread_peers.lock().unwrap();
+                    peer_map.insert(remote, Arc::clone(&connection));
+                    if accept_tx.try_send((Arc::clone(&connection), remote)).is_err() {
+                        peer_map.remove(&remote);
                     }
                 }
             })?;
