@@ -638,11 +638,13 @@ impl TurnRelayInner {
             client.conn.send_to(&indication.encode()?, self.server_addr)?;
             return Ok(payload.len());
         }
-        let mut frame = Vec::with_capacity(4 + payload.len());
-        frame.extend_from_slice(&binding.number.to_be_bytes());
         if payload.len() > u16::MAX as usize { return Err(TurnError::Protocol("ChannelData payload exceeds 65535 bytes".into())); }
+        let padded_length = (payload.len() + 3) & !3;
+        let mut frame = Vec::with_capacity(4 + padded_length);
+        frame.extend_from_slice(&binding.number.to_be_bytes());
         frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
         frame.extend_from_slice(payload);
+        frame.resize(4 + padded_length, 0);
         let client = self.client()?;
         client.conn.send_to(&frame, self.server_addr)?;
         Ok(payload.len())
