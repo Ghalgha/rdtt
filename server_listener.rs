@@ -294,7 +294,7 @@ impl WrappedUdpListener {
                             peers.insert(remote, connection);
                         }
                         Err(_) => {
-                            connection.close();
+                            <WrappedPacketConnection as crate::server_connections::PacketConnection>::close(&connection);
                         }
                     }
                 }
