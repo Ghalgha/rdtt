@@ -145,6 +145,11 @@ impl WrappedUdpListener {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "wrap: no active keys"));
         }
         let socket = Arc::new(UdpSocket::bind(address)?);
+        {
+            let socket_ref = socket2::SockRef::from(&*socket);
+            socket_ref.set_recv_buffer_size(8 * 1024 * 1024)?;
+            socket_ref.set_send_buffer_size(8 * 1024 * 1024)?;
+        }
         socket.set_read_timeout(Some(Duration::from_millis(100)))?;
         let local = socket.local_addr()?;
         let (accept_tx, accept_rx) = mpsc::sync_channel(256);
