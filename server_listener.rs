@@ -86,6 +86,10 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
         };
         self.incoming_size.fetch_sub(packet.len() + 2, Ordering::AcqRel);
 
+        // The original Go wrapper reads the wire datagram into a temporary
+        // buffer of len(p)+128 before attempting to unwrap it.
+        let packet = packet[..packet.len().min(buffer.len().saturating_add(128))].to_vec();
+
         let mut session = self.session.lock().unwrap();
         if !session.is_selected() {
             match self.keys.unwrap(&packet, buffer) {
