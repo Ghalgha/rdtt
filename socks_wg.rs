@@ -262,7 +262,7 @@ pub async fn run_socks5_server(
 }
 async fn handle_socks5_connection(
     mut stream: TcpStream,
-    engine: wgproxyrs::stack::EngineHandle,
+    engine: crate::socks_netstack::NetstackHandle,
     auth_enabled: bool,
     username: &str,
     password: &str,
@@ -370,7 +370,7 @@ async fn handle_socks5_connection(
     }
 
     // Dial through the configured userspace network stack.
-    let (to_tunnel, mut from_tunnel) = match engine
+    let (to_tunnel, mut from_tunnel, bound_addr) = match engine
         .open_stream(SocketAddr::new(address, port))
         .await
     {
@@ -389,9 +389,20 @@ async fn handle_socks5_connection(
         }
     };
 
-    // The stack API currently does not expose the connected socket's local
-    // endpoint. Keep the SOCKS reply in the IPv4 form used by armon/go-socks5.
-    stream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+    // sendReply uses target.LocalAddr() as the BND.ADDR/BND.PORT.
+    let mut reply = [0u8; 10];
+    reply[0] = 5;
+    reply[1] = 0;
+    reply[2] = 0;
+    reply[3] = 1;
+    match bound_addr.ip() {
+        IpAddr::V4(address) => reply[4..8].copy_from_slice(&address.octets()),
+        IpAddr::V6(_) => {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "IPv4-only SOCKS dial returned IPv6 local address"));
+        }
+    }
+    reply[8..10].copy_from_slice(&bound_addr.port().to_be_bytes());
+    stream.write_all(&reply).await?;
 
     let (mut client_read, mut client_write) = stream.into_split();
 
