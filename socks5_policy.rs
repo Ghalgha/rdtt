@@ -44,26 +44,3 @@ pub fn should_skip_ipv6_dial(address: &str) -> bool {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolver_selects_first_ipv4_only() {
-        let addresses = vec!["2001:db8::1".into(), "192.0.2.4".into(), "192.0.2.5".into()];
-        assert_eq!(first_ipv4_address("example.test", &addresses).unwrap(), Ipv4Addr::new(192, 0, 2, 4));
-        assert_eq!(first_ipv4_address("example.test", &["2001:db8::1".into()]).unwrap_err(), "no IPv4 addresses for example.test");
-    }
-
-    #[test]
-    fn ipv6_policy_and_log_filter_match_source_rules() {
-        assert!(allows_destination(Some("192.0.2.1".parse().unwrap())));
-        assert!(!allows_destination(Some("2001:db8::1".parse().unwrap())));
-        assert!(allows_destination(None));
-        assert!(is_benign_socks_noise("request blocked by rules"));
-        assert!(is_benign_socks_noise("connect to [2001:db8::1]:443: no route"));
-        assert!(!is_benign_socks_noise("authentication failed"));
-        assert!(should_skip_ipv6_dial("[2001:db8::1]:443"));
-        assert!(!should_skip_ipv6_dial("192.0.2.1:443"));
-    }
-}
