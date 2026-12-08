@@ -237,7 +237,7 @@ async fn run() -> Result<(), String> {
 
     if ping_only {
         let mut last_error = String::new();
-        for link in hashes.iter() {
+        for (index, link) in hashes.iter().enumerate() {
             match client_main::run_ping(
                 &cancellation, params.clone(), peer, link, 999,
             ).await {
