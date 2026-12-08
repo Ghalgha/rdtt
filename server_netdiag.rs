@@ -362,7 +362,7 @@ fn would_bind_device(entry: &PasswordEntry, device_id: &str) -> bool {
 fn diag_password_status_locked(db: &Database, password: &str, device_id: &str) -> String {
     if password.is_empty() { return DIAG_STATUS_UNKNOWN.into(); }
     if !db.main_password.is_empty() && password == db.main_password { return DIAG_STATUS_OK.into(); }
-    let Some(entry) = db.passwords.get(password) else { return DIAG_STATUS_UNKNOWN.into(); };
+    let Some(Some(entry)) = db.passwords.get(password) else { return DIAG_STATUS_UNKNOWN.into(); };
     if entry.is_deactivated { return DIAG_STATUS_DEACTIVATED.into(); }
     if server_db::is_password_expired(Some(entry), server_db::unix_now()) { return DIAG_STATUS_EXPIRED.into(); }
     if !device_id.is_empty() && !would_bind_device(entry, device_id) { return DIAG_STATUS_DEVICE_LIMIT.into(); }
@@ -519,43 +519,43 @@ mod server_probe_compatibility_tests {
         let mut passwords = HashMap::new();
         passwords.insert(
             "good".to_owned(),
-            PasswordEntry {
+            Some(PasswordEntry {
                 max_devices: 1,
                 device_ids: Some(vec!["dev-1".to_owned()]),
                 ..Default::default()
-            },
+            }),
         );
         passwords.insert(
             "old".to_owned(),
-            PasswordEntry {
+            Some(PasswordEntry {
                 max_devices: 1,
                 expires_at: now - 3600,
                 ..Default::default()
-            },
+            }),
         );
         passwords.insert(
             "off".to_owned(),
-            PasswordEntry {
+            Some(PasswordEntry {
                 max_devices: 1,
                 is_deactivated: true,
                 ..Default::default()
-            },
+            }),
         );
         passwords.insert(
             "full".to_owned(),
-            PasswordEntry {
+            Some(PasswordEntry {
                 max_devices: 1,
                 device_ids: Some(vec!["someone-else".to_owned()]),
                 ..Default::default()
-            },
+            }),
         );
         passwords.insert(
             "roomy".to_owned(),
-            PasswordEntry {
+            Some(PasswordEntry {
                 max_devices: 3,
                 device_ids: Some(vec!["x".to_owned()]),
                 ..Default::default()
-            },
+            }),
         );
         let database = Database {
             main_password: "main-pass".to_owned(),
@@ -647,7 +647,7 @@ mod server_probe_compatibility_tests {
 
         let database = crate::server_runtime::runtime().db.lock().unwrap();
         assert_eq!(
-            database.passwords["roomy"].device_ids.as_ref().unwrap().len(),
+            database.passwords["roomy"].as_ref().unwrap().device_ids.as_ref().unwrap().len(),
             1,
             "diagnostic checks must not bind a new device"
         );
