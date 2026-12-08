@@ -366,3 +366,47 @@ pub fn remove_peer_by_public_key(
         &format!("public_key={public_key}\nremove=true\n\n"),
     )
 }
+
+#[cfg(unix)]
+pub fn get_uapi() -> Result<String, String> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    let path = format!("/var/run/wireguard/{}.sock", crate::server_core::WG_IFACE_NAME);
+    let mut stream = UnixStream::connect(&path)
+        .map_err(|e| format!("WireGuard UAPI connect {path}: {e}"))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| format!("WireGuard UAPI read timeout: {e}"))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| format!("WireGuard UAPI write timeout: {e}"))?;
+    stream.write_all(b"get=1\n\n")
+        .map_err(|e| format!("WireGuard UAPI get write: {e}"))?;
+    stream.flush().map_err(|e| format!("WireGuard UAPI get flush: {e}"))?;
+
+    let mut reader = BufReader::new(stream);
+    let mut response = String::new();
+    loop {
+        let mut line = String::new();
+        let count = reader.read_line(&mut line)
+            .map_err(|e| format!("WireGuard UAPI get response: {e}"))?;
+        if count == 0 {
+            break;
+        }
+        let done = line.trim().is_empty();
+        response.push_str(&line);
+        if done {
+            break;
+        }
+    }
+
+    if response.lines().any(|line| line.trim() == "errno=0") {
+        Ok(response)
+    } else {
+        Err(format!("WireGuard UAPI get failed: {}", response.trim()))
+    }
+}
+
+#[cfg(not(unix))]
+pub fn get_uapi() -> Result<String, String> {
+    Err("WireGuard UAPI socket transport is unavailable on this platform".into())
+}
