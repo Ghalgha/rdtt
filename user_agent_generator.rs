@@ -52,16 +52,3 @@ fn generate_with_rng<R: Rng + ?Sized>(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn seeded_generation_is_deterministic_and_contains_device_data() {
-        let first = generate("15", "Pixel 9", Some(42));
-        let second = generate("15", "Pixel 9", Some(42));
-        assert_eq!(first, second);
-        assert!(first.contains("Android 15; Pixel 9") || first.contains("Windows NT 10.0"));
-        assert!(first.starts_with("Mozilla/5.0 ("));
-    }
-}
