@@ -63,6 +63,9 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
             .unwrap_or(Duration::from_secs(30 * 60));
         match self.incoming.lock().unwrap().recv_timeout(timeout) {
             Ok(packet) => {
+                if self.closed.load(Ordering::Acquire) {
+                    return Err(io::Error::new(io::ErrorKind::NotConnected, "packet connection closed"));
+                }
                 if packet.len() > buffer.len() {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, "packet buffer too small"));
                 }
