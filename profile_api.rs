@@ -152,7 +152,7 @@ fn remove_device(db: &mut Database, id: &str, removed: &mut Vec<(String, String)
 
 pub fn profile_status_counts(entry: &PasswordEntry, active_device_ids: &[String], current_device_id: &str) -> (i64, usize, usize, bool) {
     let max_devices = if entry.max_devices <= 0 { 1 } else { entry.max_devices };
-    let bound: Vec<&str> = entry.device_ids.as_ref().map(|ids| ids.iter().map(String::as_str).collect())
+    let bound: Vec<&str> = entry.device_ids.as_ref().filter(|ids| !ids.is_empty()).map(|ids| ids.iter().map(String::as_str).collect())
         .unwrap_or_else(|| if entry.device_id.is_empty() { Vec::new() } else { vec![entry.device_id.as_str()] });
     let active = bound.iter().filter(|id| active_device_ids.iter().any(|active| active == **id)).count();
     let current_bound = bound.iter().any(|id| *id == current_device_id);
