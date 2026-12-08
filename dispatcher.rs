@@ -301,13 +301,13 @@ impl Dispatcher {
             let mut packet = packet;
             if packet_size <= PRIO_THRESHOLD {
                 let index = state.rr_index % worker_count;
-                let mut pending = packet;
+                let mut pending = Some(packet);
                 let mut sent = false;
                 for offset in 0..worker_count {
                     let alternative = (index + offset) % worker_count;
-                    match state.workers[alternative].prio_ch.try_send(pending) {
+                    match state.workers[alternative].prio_ch.try_send(pending.take().unwrap()) {
                         Ok(()) => { sent = true; break; }
-                        Err(TrySendError::Full(returned)) | Err(TrySendError::Disconnected(returned)) => pending = returned,
+                        Err(TrySendError::Full(returned)) | Err(TrySendError::Disconnected(returned)) => pending = Some(returned),
                     }
                 }
                 if sent {
@@ -317,7 +317,7 @@ impl Dispatcher {
                     drop(state);
                     continue;
                 }
-                packet = pending;
+                packet = pending.unwrap();
             }
 
             let chunk = chunk_size_for(packet_size);
@@ -330,11 +330,11 @@ impl Dispatcher {
             }
 
             let index = state.rr_index % worker_count;
-            let mut pending = packet;
+            let mut pending = Some(packet);
             let mut sent = false;
             for offset in 0..worker_count {
                 let alternative = (index + offset) % worker_count;
-                match state.workers[alternative].send_ch.try_send(pending) {
+                match state.workers[alternative].send_ch.try_send(pending.take().unwrap()) {
                     Ok(()) => {
                         sent = true;
                         if offset == 0 {
@@ -351,7 +351,7 @@ impl Dispatcher {
                         }
                         break;
                     }
-                    Err(TrySendError::Full(returned)) | Err(TrySendError::Disconnected(returned)) => pending = returned,
+                    Err(TrySendError::Full(returned)) | Err(TrySendError::Disconnected(returned)) => pending = Some(returned),
                 }
             }
 
@@ -360,7 +360,7 @@ impl Dispatcher {
                     self.tun_sent_count.fetch_add(1, Ordering::SeqCst);
                 }
             } else {
-                put_pkt_buf(pending);
+                put_pkt_buf(pending.unwrap());
                 state.rr_index = (index + 1) % worker_count;
                 state.rr_count = 0;
                 if tun_file.is_some() {
