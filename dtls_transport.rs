@@ -106,8 +106,8 @@ impl DtlsIo {
                     command_rx,
                     incoming_tx,
                     handshake_tx,
+                    permit,
                 );
-                drop(permit);
             })
             .map_err(|error| error.to_string())?;
 
@@ -243,6 +243,7 @@ fn drive_dtls(
     command_rx: Receiver<DtlsCommand>,
     incoming_tx: Sender<Result<Vec<u8>, String>>,
     handshake_tx: oneshot::Sender<Result<(), String>>,
+    permit: tokio::sync::OwnedSemaphorePermit,
 ) {
     let mut endpoint = Endpoint::new(local_addr, TransportProtocol::UDP, None);
     let mut handshake_tx = Some(handshake_tx);
@@ -257,6 +258,7 @@ fn drive_dtls(
     }
 
     let mut handshake_complete = false;
+    let mut handshake_permit = Some(permit);
     let mut buffer = vec![0u8; 2048];
 
     loop {
@@ -296,6 +298,7 @@ fn drive_dtls(
                             match event {
                                 EndpointEvent::HandshakeComplete => {
                                     handshake_complete = true;
+                                    drop(handshake_permit.take());
                                     if let Some(sender) = handshake_tx.take() {
                                         let _ = sender.send(Ok(()));
                                     }
