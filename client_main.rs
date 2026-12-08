@@ -1047,11 +1047,21 @@ fn client_diag_raw_matches(
         .is_some_and(|port| *port > 0 && ports.get("raw").is_some_and(|configured| i32::from(*configured) == *port))
 }
 
-fn client_diag_emit_verdict(reporter: &ClientDiagReporter, verdict: &ClientDiagVerdict) {
+fn client_diag_finish(
+    reporter: &ClientDiagReporter,
+    mut verdict: ClientDiagVerdict,
+    trigger: &str,
+) -> ClientDiagVerdict {
+    if trigger == "auto" && verdict.code == "path_ok" {
+        verdict.severity = "warn".to_owned();
+        verdict.title = "Сервер доступен, туннель не поднялся".to_owned();
+        verdict.text = "VK пропускает трафик, сервер отвечает, пароль действует. Скорее всего, сбой временный — переподключитесь. Если повторяется, попробуйте режим Raw.".to_owned();
+    }
     reporter.finish(
         &verdict.code, &verdict.severity, &verdict.title, &verdict.text,
         &verdict.actions, &verdict.facts,
     );
+    verdict
 }
 
 fn client_diag_verdict(
@@ -1099,8 +1109,7 @@ pub async fn run_client_diagnostics(
                 "Без пароля проверить сервер нельзя. Укажите пароль в «Секретах».",
                 Vec::new(), facts,
             );
-            client_diag_emit_verdict(&reporter, &verdict);
-            return verdict;
+            return client_diag_finish(&reporter, verdict, trigger);
         }
     };
     let mut keys = vec![ClientDiagKey { name: "pass".to_owned(), key: pass_key }];
@@ -1112,8 +1121,7 @@ pub async fn run_client_diagnostics(
                     "config", "error", "Не удалось подготовить диагностику",
                     &error, Vec::new(), facts,
                 );
-                client_diag_emit_verdict(&reporter, &verdict);
-                return verdict;
+                return client_diag_finish(&reporter, verdict, trigger);
             }
         }
     }
@@ -1141,8 +1149,7 @@ pub async fn run_client_diagnostics(
                 code, "error", title, text, Vec::new(),
                 client_diag_with_fact(&facts, "error", short),
             );
-            client_diag_emit_verdict(&reporter, &verdict);
-            return verdict;
+            return client_diag_finish(&reporter, verdict, trigger);
         }
     };
 
@@ -1166,8 +1173,7 @@ pub async fn run_client_diagnostics(
         tokio::select! {
             _ = cancellation.cancelled() => {
                 let verdict = client_diag_verdict("cancelled", "warn", "Проверка прервана", "", Vec::new(), facts);
-                client_diag_emit_verdict(&reporter, &verdict);
-                return verdict;
+                return client_diag_finish(&reporter, verdict, trigger);
             }
             _ = tokio::time::sleep(Duration::from_millis(1500)) => {}
         }
@@ -1193,8 +1199,7 @@ pub async fn run_client_diagnostics(
                         vec![format!("switch_{alternate}")],
                         client_diag_with_fact(&facts, "error", client_diag_short_error(&first_error)),
                     );
-                    client_diag_emit_verdict(&reporter, &verdict);
-                    return verdict;
+                    return client_diag_finish(&reporter, verdict, trigger);
                 }
                 Err(_) => {}
             }
@@ -1209,8 +1214,7 @@ pub async fn run_client_diagnostics(
                     "Ни по UDP, ни по TCP не удалось получить relay VK. Проверьте интернет или смените сеть (Wi-Fi ↔ мобильная).",
                     Vec::new(), client_diag_with_fact(&facts, "error", client_diag_short_error(&first_error)))
             };
-            client_diag_emit_verdict(&reporter, &verdict);
-            return verdict;
+            return client_diag_finish(&reporter, verdict, trigger);
         }
     };
     facts.insert("turn".to_owned(), relay.turn_addr.clone());
@@ -1251,8 +1255,7 @@ pub async fn run_client_diagnostics(
         if let Some(verdict) = client_diag_password_verdict(&main.reply.status, &facts) {
             reporter.step("password", "Пароль и устройство", "fail", &verdict.title);
             relay.close();
-            client_diag_emit_verdict(&reporter, &verdict);
-            return verdict;
+            return client_diag_finish(&reporter, verdict, trigger);
         }
         reporter.step("password", "Пароль и устройство", "ok",
             if main.key == "pass" { "пароль верный, сервер его принял" } else { "пароль действует" });
@@ -1283,8 +1286,7 @@ pub async fn run_client_diagnostics(
                 actions, client_diag_with_fact(&facts, "mtu_dir", direction),
             );
             relay.close();
-            client_diag_emit_verdict(&reporter, &verdict);
-            return verdict;
+            return client_diag_finish(&reporter, verdict, trigger);
         }
         let mut actions = vec!["reconnect".to_owned()];
         if listener == "dtls" && client_diag_raw_matches(&main.reply, &ports) { actions.push("switch_raw".to_owned()); }
@@ -1292,8 +1294,7 @@ pub async fn run_client_diagnostics(
             "VK пропускает трафик, сервер отвечает, пароль действует, крупные пакеты проходят.",
             actions, facts);
         relay.close();
-        client_diag_emit_verdict(&reporter, &verdict);
-        return verdict;
+        return client_diag_finish(&reporter, verdict, trigger);
     }
 
     reporter.step("server", "Ответ сервера через VK", "fail", &format!("{target_name}, порт {} не ответил", peer.port()));
@@ -1319,8 +1320,7 @@ pub async fn run_client_diagnostics(
             "Туннель работает, но на сервере старая версия wdtt-server: она не отвечает на диагностические пробы. Обновите сервер, чтобы проверка могла называть причины сбоев.",
             Vec::new(), facts);
         relay.close();
-        client_diag_emit_verdict(&reporter, &verdict);
-        return verdict;
+        return client_diag_finish(&reporter, verdict, trigger);
     }
 
     if alive.is_empty() {
@@ -1347,8 +1347,7 @@ pub async fn run_client_diagnostics(
                     legacy_facts.insert("legacy".to_owned(), "true".to_owned());
                     let verdict = client_diag_verdict("server_old", "warn", "Старая версия сервера — диагностика недоступна", &text, Vec::new(), legacy_facts);
                     relay.close();
-                    client_diag_emit_verdict(&reporter, &verdict);
-                    return verdict;
+                    return client_diag_finish(&reporter, verdict, trigger);
                 }
                 _ => reporter.step("legacy", "Обычное подключение", "fail", "не подключилось"),
             }
@@ -1359,8 +1358,7 @@ pub async fn run_client_diagnostics(
         if let Some(verdict) = client_diag_password_verdict(&result.reply.status, &facts) {
             reporter.step("password", "Пароль и устройство", "fail", &verdict.title);
             relay.close();
-            client_diag_emit_verdict(&reporter, &verdict);
-            return verdict;
+            return client_diag_finish(&reporter, verdict, trigger);
         }
         reporter.step("password", "Пароль и устройство", "ok", "пароль действует");
         let actions = match name.as_str() {
@@ -1374,8 +1372,7 @@ pub async fn run_client_diagnostics(
             actions, client_diag_with_fact(&facts, "alive_port", format!("{name}={port}")),
         );
         relay.close();
-        client_diag_emit_verdict(&reporter, &verdict);
-        return verdict;
+        return client_diag_finish(&reporter, verdict, trigger);
     }
 
     reporter.step("relay", "Выход VK в интернет", "run", "STUN-запрос через relay к публичным серверам…");
@@ -1432,8 +1429,7 @@ pub async fn run_client_diagnostics(
                 reporter.step("altrelay", "Другой TURN-сервер VK", "ok", &format!("через {alt_addr} сервер ответил"));
                 if let Some(verdict) = client_diag_password_verdict(&result.reply.status, &facts) {
                     relay.close();
-                    client_diag_emit_verdict(&reporter, &verdict);
-                    return verdict;
+                    return client_diag_finish(&reporter, verdict, trigger);
                 }
                 let good_host = crate::turn_endpoint::split_host_port_default(&alt_addr, "3478").ok().map(|v| v.0).unwrap_or(alt_addr);
                 let bad_host = facts.get("turn").and_then(|value| crate::turn_endpoint::split_host_port_default(value, "3478").ok().map(|parts| parts.0)).unwrap_or_default();
@@ -1442,8 +1438,7 @@ pub async fn run_client_diagnostics(
                     vec!["reconnect".to_owned(), format!("use_turn:{good_host}")],
                     client_diag_with_fact(&facts, "good_turn", good_host));
                 relay.close();
-                client_diag_emit_verdict(&reporter, &verdict);
-                return verdict;
+                return client_diag_finish(&reporter, verdict, trigger);
             }
             reporter.step("altrelay", "Другой TURN-сервер VK", "fail", &format!("через {alt_addr} тоже нет ответа"));
         } else {
