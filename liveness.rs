@@ -56,10 +56,10 @@ impl SessionLiveness {
         }
     }
 
-    pub fn silent_for(&self, now_ms: i64, timeout: Duration) -> (Duration, bool) {
-        let elapsed = now_ms.saturating_sub(self.last_rx.load(Ordering::SeqCst));
-        let silent = Duration::from_millis(elapsed.max(0) as u64);
-        let dead = self.pong_seen.load(Ordering::SeqCst) && silent > timeout;
+    pub fn silent_for(&self, now_ms: i64, timeout: Duration) -> (i64, bool) {
+        let silent = now_ms - self.last_rx.load(Ordering::SeqCst);
+        let dead = self.pong_seen.load(Ordering::SeqCst)
+            && silent > timeout.as_millis() as i64;
         (silent, dead)
     }
 
@@ -79,7 +79,7 @@ pub struct LivenessPlanner {
 pub struct LivenessStep {
     pub send_keepalive: bool,
     pub dead: bool,
-    pub silent: Duration,
+    pub silent: i64,
     pub woke: bool,
 }
 
@@ -274,6 +274,18 @@ mod tests {
         let mut fresh = Sim::new_shared(shared);
         let dead = fresh.run(Duration::from_secs(60), false, false).unwrap();
         assert!(dead <= Duration::from_secs(16));
+    }
+
+    #[test]
+    fn clock_moving_backwards_keeps_negative_silence() {
+        let t0 = 1_000_000i64;
+        let l = SessionLiveness::new_shared(
+            t0,
+            Box::leak(Box::new(AtomicBool::new(true))),
+        );
+        let (silent, dead) = l.silent_for(t0 - 5_000, LIVENESS_TIMEOUT);
+        assert_eq!(silent, -5_000);
+        assert!(!dead);
     }
 
     #[test]
