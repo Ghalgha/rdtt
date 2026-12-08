@@ -142,9 +142,17 @@ async fn run() -> Result<(), String> {
         "socks" => "socks",
         _ => "vpn",
     };
-    if active_mode == "socks" {
-        return Err("SOCKS5 userspace WireGuard/netstack is not yet ported".to_owned());
+    if active_mode == "socks" && args.boolean("socks-auth", false)? {
+        let username = args.get("socks-user", "");
+        let socks_password = args.get("socks-pass", "");
+        if username.is_empty() || socks_password.is_empty() {
+            return Err("[SOCKS] Для авторизации нужны логин и пароль".to_owned());
+        }
+        if username.as_bytes().len() > 255 || socks_password.as_bytes().len() > 255 {
+            return Err("[SOCKS] Логин и пароль должны быть не длиннее 255 байт".to_owned());
+        }
     }
+    let socks_addr = args.get("socks", "127.0.0.1:1080");
 
     let auth_mode = rdtt::vk_account::set_vk_auth_mode(&args.get("vk-auth", "anonymous"));
     let anon_path = rdtt::vk_account::set_vk_anon_path(&args.get("vk-anon-path", "vkcalls"));
@@ -154,7 +162,7 @@ async fn run() -> Result<(), String> {
         rdtt::vk_account::load_vk_creds_file(&creds_file)?;
     }
     let teams_cache = args.get("teams-cache", "");
-    if !teams_cache.is_empty() {
+    if auth_mode == rdtt::vk_account::VK_AUTH_MODE_TEAMS {
         creds_teams_store::set_teams_cache_file(&teams_cache);
     }
 
@@ -187,6 +195,9 @@ async fn run() -> Result<(), String> {
     }
     if hashes.is_empty() {
         return Err("[КЛИЕНТ] Нужен -vk".to_owned());
+    }
+    if active_mode == "socks" {
+        return Err(format!("SOCKS5 userspace WireGuard/netstack on {socks_addr} is not yet ported"));
     }
     let peer = resolve_peer(&peer_text)?;
     let password = args.get("password", "");
