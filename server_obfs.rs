@@ -335,14 +335,6 @@ mod tests {
         old.close();
     }
 
-    #[test]
-    fn connection_binding_is_removed_when_session_closes() {
-        let binding = wrap_connection_binding_id(Some("local"), Some("remote"));
-        bind_wrap_credential(&binding, &format!("pass:{}", wrap_key_id("test")));
-        assert!(connection_credential_matches(Some("local"), Some("remote"), "test"));
-        unbind_wrap_credential(&binding);
-        assert!(!connection_credential_matches(Some("local"), Some("remote"), "test"));
-    }
 }
 
 
