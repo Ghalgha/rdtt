@@ -437,7 +437,8 @@ impl TurnRelayInner {
             message.add(turn_stun::ATTR_CHANNEL_NUMBER, turn_stun::channel_number(binding.number));
             self.append_authentication(&mut message)?;
             message.add_fingerprint()?;
-            let result = self.client()?.perform_transaction(message, false)?;
+            let result = self.client()?.perform_transaction(message, false)
+                .map_err(|error| TurnError::Transaction(error.to_string()))?;
             let response = Message::decode(result.message.as_deref().ok_or_else(|| TurnError::Transaction("missing ChannelBind response".into()))?)?;
             if response.class == CLASS_ERROR {
                 let (code, reason) = turn_stun::decode_error_code(response.get(ATTR_ERROR_CODE)?)?;
@@ -576,6 +577,7 @@ impl TurnRelayInner {
         if let Some(client) = self.client.upgrade() {
             *client.relay.write().unwrap_or_else(|e| e.into_inner()) = None;
         }
+        let _ = self.read_tx.try_send((Vec::new(), self.relayed_addr));
         result
     }
 
@@ -622,16 +624,32 @@ impl TurnRelay {
 
     pub fn read_from(&self, buffer: &mut [u8], timeout: Option<Duration>) -> Result<(usize, SocketAddr), TurnError> {
         let receiver = self.inner.read_rx.lock().unwrap_or_else(|e| e.into_inner());
-        let item = match timeout {
-            Some(duration) => receiver.recv_timeout(duration).map_err(|error| match error {
-                mpsc::RecvTimeoutError::Timeout => TurnError::ReadTimeout,
-                mpsc::RecvTimeoutError::Disconnected => TurnError::Closed,
-            })?,
-            None => receiver.recv().map_err(|_| TurnError::Closed)?,
-        };
-        if item.0.len() > buffer.len() { return Err(TurnError::Protocol("read buffer too small".into())); }
-        buffer[..item.0.len()].copy_from_slice(&item.0);
-        Ok((item.0.len(), item.1))
+        let deadline = timeout.map(|duration| Instant::now() + duration);
+        loop {
+            if self.inner.closed.load(Ordering::Acquire) {
+                return Err(TurnError::Closed);
+            }
+            let wait = deadline.map(|end| end.saturating_duration_since(Instant::now()).min(Duration::from_millis(100)))
+                .unwrap_or(Duration::from_millis(100));
+            match receiver.recv_timeout(wait) {
+                Ok((data, peer)) => {
+                    if data.is_empty() && self.inner.closed.load(Ordering::Acquire) {
+                        return Err(TurnError::Closed);
+                    }
+                    if data.len() > buffer.len() {
+                        return Err(TurnError::Protocol("read buffer too small".into()));
+                    }
+                    buffer[..data.len()].copy_from_slice(&data);
+                    return Ok((data.len(), peer));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Some(end) = deadline {
+                        if Instant::now() >= end { return Err(TurnError::ReadTimeout); }
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(TurnError::Closed),
+            }
+        }
     }
 
     pub fn create_permission(&self, peer: SocketAddr) -> Result<(), TurnError> {
