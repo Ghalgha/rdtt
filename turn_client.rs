@@ -433,29 +433,24 @@ impl TurnRelayInner {
 
     fn create_permissions(&self, peers: &[SocketAddr]) -> Result<(), TurnError> {
         if peers.is_empty() { return Ok(()); }
-        let mut last_error = None;
-        for _ in 0..MAX_RETRY_ATTEMPTS {
-            let client = self.client()?;
-            let mut message = client.new_message(METHOD_CREATE_PERMISSION, CLASS_REQUEST)?;
-            for peer in peers {
-                message.add(turn_stun::ATTR_XOR_PEER_ADDRESS, turn_stun::encode_xor_address(*peer, &message.transaction_id));
-            }
-            self.append_authentication(&mut message)?;
-            message.add_fingerprint()?;
-            let result = self.client()?.perform_transaction(message, false)?;
-            let response = Message::decode(result.message.as_deref().ok_or_else(|| TurnError::Transaction("missing CreatePermission response".into()))?)?;
-            if response.class == CLASS_ERROR {
-                let (code, reason) = turn_stun::decode_error_code(response.get(ATTR_ERROR_CODE)?)?;
-                if code == 438 {
-                    self.update_nonce(&response);
-                    last_error = Some(TurnError::Protocol("STALE_NONCE".into()));
-                    continue;
-                }
-                return Err(TurnError::Protocol(format!("CreatePermission error {code}: {reason}")));
-            }
-            return Ok(());
+        let client = self.client()?;
+        let mut message = client.new_message(METHOD_CREATE_PERMISSION, CLASS_REQUEST)?;
+        for peer in peers {
+            message.add(turn_stun::ATTR_XOR_PEER_ADDRESS, turn_stun::encode_xor_address(*peer, &message.transaction_id));
         }
-        Err(last_error.unwrap_or_else(|| TurnError::Protocol("CreatePermission retries exhausted".into())))
+        self.append_authentication(&mut message)?;
+        message.add_fingerprint()?;
+        let result = self.client()?.perform_transaction(message, false)?;
+        let response = Message::decode(result.message.as_deref().ok_or_else(|| TurnError::Transaction("missing CreatePermission response".into()))?)?;
+        if response.class == CLASS_ERROR {
+            let (code, reason) = turn_stun::decode_error_code(response.get(ATTR_ERROR_CODE)?)?;
+            if code == 438 {
+                self.update_nonce(&response);
+                return Err(TurnError::Protocol("STALE_NONCE".into()));
+            }
+            return Err(TurnError::Protocol(format!("CreatePermission error {code}: {reason}")));
+        }
+        Ok(())
     }
 
     fn bind(&self, binding: &Arc<Binding>) -> Result<(), TurnError> {
@@ -565,7 +560,14 @@ impl TurnRelayInner {
         let peers: Vec<SocketAddr> = self.permissions.lock().unwrap_or_else(|e| e.into_inner())
             .values().map(|permission| permission.addr).collect();
         if peers.is_empty() { return Ok(()); }
-        self.create_permissions(&peers)
+        let mut result = Ok(());
+        for _ in 0..MAX_RETRY_ATTEMPTS {
+            result = self.create_permissions(&peers);
+            if !result.as_ref().err().is_some_and(|error| error.to_string().contains("STALE_NONCE")) {
+                break;
+            }
+        }
+        result
     }
 
     fn start_refresh_timers(self: &Arc<Self>) {
@@ -619,7 +621,14 @@ impl TurnRelayInner {
         {
             let _permission_guard = permission.lock.lock().unwrap_or_else(|e| e.into_inner());
             if !permission.permitted.load(Ordering::Acquire) {
-                if let Err(error) = self.create_permissions(&[peer]) {
+                let mut result = Ok(());
+                for _ in 0..MAX_RETRY_ATTEMPTS {
+                    result = self.create_permissions(&[peer]);
+                    if !result.as_ref().err().is_some_and(|error| error.to_string().contains("STALE_NONCE")) {
+                        break;
+                    }
+                }
+                if let Err(error) = result {
                     self.permissions.lock().unwrap_or_else(|e| e.into_inner()).remove(&peer.ip());
                     return Err(error);
                 }
