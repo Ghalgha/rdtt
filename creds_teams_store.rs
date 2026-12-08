@@ -183,3 +183,99 @@ pub fn drop_teams_stored(cache_id: i64) {
         write_teams_store_locked(state.path.as_deref(), &entries);
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration as ChronoDuration;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+    fn test_path() -> PathBuf {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "rdtt-teams-store-{}-{id}.json",
+            std::process::id()
+        ))
+    }
+
+    fn credentials() -> TurnCredentials {
+        TurnCredentials {
+            username: "user".to_owned(),
+            password: "pass".to_owned(),
+            server_addrs: vec!["127.0.0.1:3478".to_owned()],
+            expires_at: Utc::now() + ChronoDuration::hours(8),
+            link: "vkteams".to_owned(),
+        }
+    }
+
+    fn reset_store() {
+        let mut state = teams_store().lock().unwrap();
+        state.path = None;
+        state.track_use = false;
+        state.own_pending.clear();
+    }
+
+    #[test]
+    fn disk_cache_survives_reload_and_drop() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        reset_store();
+        let path = test_path();
+        set_teams_cache_file(&path);
+
+        save_teams_stored(910_001, credentials());
+        assert_eq!(
+            load_teams_stored(910_001, Utc::now()).unwrap().username,
+            "user"
+        );
+        assert_eq!(
+            load_teams_stored(910_001, Utc::now()).unwrap().password,
+            "pass"
+        );
+
+        drop_teams_stored(910_001);
+        assert!(load_teams_stored(910_001, Utc::now()).is_none());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let _ = fs::remove_file(&path);
+        reset_store();
+    }
+
+    #[test]
+    fn pending_credentials_are_dropped_unless_confirmed() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        reset_store();
+        let path = test_path();
+        set_teams_cache_file(&path);
+        enable_teams_use_tracking();
+
+        save_teams_stored(920_001, credentials());
+        assert!(load_teams_stored(920_001, Utc::now()).is_some());
+
+        {
+            let mut state = teams_store().lock().unwrap();
+            state.own_pending.clear();
+        }
+        assert!(load_teams_stored(920_001, Utc::now()).is_none());
+
+        save_teams_stored(920_001, credentials());
+        confirm_teams_stored(920_001);
+        {
+            let mut state = teams_store().lock().unwrap();
+            state.own_pending.clear();
+        }
+        assert!(load_teams_stored(920_001, Utc::now()).is_some());
+
+        let _ = fs::remove_file(&path);
+        reset_store();
+    }
+}
