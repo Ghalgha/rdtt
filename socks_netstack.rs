@@ -553,7 +553,7 @@ fn run(
                 }
             }
 
-            if !connection.client_gone {
+            if !connection.client_gone && connection.staging.len() < 65536 {
                 loop {
                     match connection.to_stack.try_recv() {
                         Ok(chunk) => connection.staging.extend(chunk),
