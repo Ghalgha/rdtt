@@ -1,5 +1,7 @@
 use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request, Response, StatusCode, header};
+use axum::extract::ConnectInfo;
+use std::net::SocketAddr;
 use axum::response::IntoResponse;
 use axum::routing::any;
 use axum::{Json, Router};
@@ -15,8 +17,10 @@ fn json_response(status: StatusCode, value: Value) -> Response<Body> {
     response
 }
 
-async fn parse_request(request: Request<Body>) -> Result<(Method, HashMap<String, String>), Response<Body>> {
+async fn parse_request(request: Request<Body>) -> Result<(Method, HashMap<String, String>, String), Response<Body>> {
     let (parts, body) = request.into_parts();
+    let remote = parts.extensions.get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.to_string()).unwrap_or_default();
     let mut form = HashMap::new();
     if let Some(query) = parts.uri.query() {
         for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
@@ -32,19 +36,18 @@ async fn parse_request(request: Request<Body>) -> Result<(Method, HashMap<String
             form.insert(key.into_owned(), value.into_owned());
         }
     }
-    Ok((parts.method, form))
+    Ok((parts.method, form, remote))
 }
 
 async fn handle_challenge(request: Request<Body>) -> Response<Body> {
-    let (method, _) = match parse_request(request).await {
+    let (method, _, remote) = match parse_request(request).await {
         Ok(parsed) => parsed,
         Err(response) => return response,
     };
     if method != Method::POST {
         return json_response(StatusCode::METHOD_NOT_ALLOWED, json!({"error":"Method not allowed"}));
     }
-    let remote = "0.0.0.0:0";
-    match profile_api::create_profile_challenge(remote, Instant::now()) {
+    match profile_api::create_profile_challenge(&remote, Instant::now()) {
         Ok(nonce) => json_response(StatusCode::OK, json!({"nonce": nonce})),
         Err(error) if error.0 == "Too many requests" => {
             json_response(StatusCode::TOO_MANY_REQUESTS, json!({"error":"Too many requests"}))
@@ -65,7 +68,7 @@ fn authenticate(form: &HashMap<String, String>, action: &str) -> Option<(String,
 }
 
 async fn handle_status(request: Request<Body>) -> Response<Body> {
-    let (method, form) = match parse_request(request).await {
+    let (method, form, _) = match parse_request(request).await {
         Ok(parsed) => parsed,
         Err(response) => return response,
     };
