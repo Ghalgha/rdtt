@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use std::future::{poll_fn, Future};
+use std::future::poll_fn;
 use std::io;
 use std::fs::File;
 use std::io::BufReader;
@@ -558,7 +558,7 @@ async fn send_h2_response_body(
 }
 
 async fn handle_admin_h2_stream(
-    request: http::Request<h2::RecvStream>,
+    request: Request<h2::RecvStream>,
     mut respond: h2::server::SendResponse<Bytes>,
     app: Router,
     remote: SocketAddr,
