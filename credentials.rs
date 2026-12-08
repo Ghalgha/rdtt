@@ -210,3 +210,99 @@ where
     *last_fetch = Some(Instant::now());
     result
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Duration as ChronoDuration, Utc};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::task::JoinSet;
+
+    fn credentials(username: String, expires_at: chrono::DateTime<Utc>) -> TurnCredentials {
+        TurnCredentials {
+            username,
+            password: "local".to_owned(),
+            server_addrs: vec!["127.0.0.1:3478".to_owned()],
+            expires_at,
+            link: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn refresh_uses_source_expiry_and_serializes_concurrent_refreshes() {
+        let stream_id = 9_100_001;
+        let cancellation = CancellationToken::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let source_calls = Arc::clone(&calls);
+        let first = get_or_refresh_credentials(
+            &cancellation,
+            stream_id,
+            "local",
+            move |_, _| async move {
+                let number = source_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                Ok(credentials(
+                    number.to_string(),
+                    Utc::now() + ChronoDuration::hours(1),
+                ))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.username, "1");
+
+        let cache = get_stream_cache(stream_id);
+        cache.credentials.lock().unwrap().as_mut().unwrap().expires_at =
+            Utc::now() - ChronoDuration::seconds(1);
+
+        let mut tasks = JoinSet::new();
+        for _ in 0..8 {
+            let cancellation = cancellation.clone();
+            let source_calls = Arc::clone(&calls);
+            tasks.spawn(async move {
+                get_or_refresh_credentials(
+                    &cancellation,
+                    stream_id,
+                    "local",
+                    move |_, _| async move {
+                        let number = source_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                        Ok(credentials(
+                            number.to_string(),
+                            Utc::now() + ChronoDuration::hours(1),
+                        ))
+                    },
+                )
+                .await
+            });
+        }
+        while let Some(result) = tasks.join_next().await {
+            assert_eq!(result.unwrap().unwrap().username, "2");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn expired_source_credentials_are_rejected() {
+        let stream_id = 9_200_001;
+        let cancellation = CancellationToken::new();
+        let result = get_or_refresh_credentials(
+            &cancellation,
+            stream_id,
+            "local",
+            |_, _| async move {
+                Ok(credentials(
+                    "expired".to_owned(),
+                    Utc::now() - ChronoDuration::minutes(1),
+                ))
+            },
+        )
+        .await;
+
+        assert!(result.is_err());
+        assert!(get_stream_cache(stream_id)
+            .credentials
+            .lock()
+            .unwrap()
+            .is_none());
+    }
+}
