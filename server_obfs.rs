@@ -501,3 +501,69 @@ mod released_client_compatibility_tests {
         }
     }
 }
+
+
+#[cfg(test)]
+mod legacy_packet_tests {
+    use super::*;
+    use crate::obfs::{new_obfs_config, new_obfs_state, wrap_packet};
+    use crate::wrap::derive_wrap_key;
+    use chacha20poly1305::{
+        ChaCha20Poly1305, Key, Nonce, Tag,
+        aead::{AeadInPlace, KeyInit},
+    };
+
+    fn old_server_unwrap(key: &[u8], wire: &[u8], dst: &mut [u8]) -> Result<usize, String> {
+        if wire.len() < 13 || wire[0] >> 6 != 2 {
+            return Err("invalid RTP packet".to_owned());
+        }
+        let header_len = 12;
+        let mut payload_end = wire.len();
+        if wire[0] & 0x20 != 0 {
+            let padding = usize::from(wire[wire.len() - 1]);
+            if padding == 0 || padding > payload_end - header_len {
+                return Err("invalid RTP padding".to_owned());
+            }
+            payload_end -= padding;
+        }
+        let encrypted_len = payload_end - header_len;
+        if encrypted_len <= 16 {
+            return Err("missing encrypted payload".to_owned());
+        }
+        let plain_len = encrypted_len - 16;
+        if plain_len > dst.len() {
+            return Err("destination too small".to_owned());
+        }
+        let sequence = u16::from_be_bytes(wire[2..4].try_into().unwrap());
+        let timestamp = u32::from_be_bytes(wire[4..8].try_into().unwrap());
+        let ssrc = u32::from_be_bytes(wire[8..12].try_into().unwrap());
+        let nonce = crate::rtp_streams::build_nonce(ssrc, sequence, timestamp);
+        let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
+        let mut plain = wire[header_len..header_len + plain_len].to_vec();
+        cipher
+            .decrypt_in_place_detached(
+                Nonce::from_slice(&nonce),
+                &wire[..header_len],
+                &mut plain,
+                Tag::from_slice(&wire[header_len + plain_len..payload_end]),
+            )
+            .map_err(|error| error.to_string())?;
+        dst[..plain_len].copy_from_slice(&plain);
+        Ok(plain_len)
+    }
+
+    #[test]
+    fn legacy_packets_remain_readable_by_old_server() {
+        let key = derive_wrap_key("legacy-compatibility").unwrap();
+        let config = new_obfs_config("video").unwrap();
+        let mut state = new_obfs_state().unwrap();
+        let mut plain = vec![0u8; 2048];
+
+        for size in [1usize, 100, 999, 1000, 1300] {
+            let payload = vec![0x5a; size];
+            let wire = wrap_packet(&key, &payload, &config, &mut state).unwrap();
+            let decoded = old_server_unwrap(&key, &wire, &mut plain).unwrap();
+            assert_eq!(&plain[..decoded], payload.as_slice(), "payload size {size}");
+        }
+    }
+}
