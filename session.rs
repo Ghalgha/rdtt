@@ -17,8 +17,8 @@ use crate::stats::Stats;
 use crate::turn_endpoint::TurnParams;
 use crate::turn_session::{TurnObfsConn, TurnSession};
 
-const WORKER_SEND_BUFFER: usize = 256;
-const WORKER_PRIORITY_BUFFER: usize = 64;
+const WORKER_SEND_BUFFER: usize = 128;
+const WORKER_PRIORITY_BUFFER: usize = 32;
 const SESSION_READ_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const SESSION_WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 
