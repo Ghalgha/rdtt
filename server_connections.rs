@@ -201,14 +201,28 @@ pub fn handle_direct_connection(
     let local = connection.local_addr_string()?;
     let remote = connection.remote_addr_string();
 
+    let password = extract_password(&first_packet);
     let mut action = handle_initial_packet(
         running,
         &first_packet,
         crate::server_obfs::connection_credential_matches(
-            Some(&local), Some(&remote), &extract_password(&first_packet),
+            Some(&local), Some(&remote), &password,
         ),
         dns,
     );
+    let _credential_registration = match &action {
+        ConnectionAction::ReplyAndAwaitPacket { device_id, password, .. }
+        | ConnectionAction::AwaitPacket { device_id, password, .. } => {
+            let credential_connection: std::sync::Arc<dyn crate::credential_connections::CredentialConnection> =
+                connection.clone();
+            Some(crate::credential_connections::track_credential_connection(
+                password,
+                device_id,
+                credential_connection,
+            ))
+        }
+        _ => None,
+    };
 
     loop {
         match action {
@@ -274,14 +288,12 @@ pub fn relay_wireguard(
     use std::sync::mpsc;
     use std::thread;
 
-    let credential_connection: std::sync::Arc<dyn crate::credential_connections::CredentialConnection> = connection.clone();
-    let _credential_registration = crate::credential_connections::track_credential_connection(
-        password,
-        device_id,
-        credential_connection,
-    );
-
     let socket = std::net::UdpSocket::bind("0.0.0.0:0")?;
+    {
+        let socket_ref = socket2::SockRef::from(&socket);
+        socket_ref.set_recv_buffer_size(2 * 1024 * 1024)?;
+        socket_ref.set_send_buffer_size(2 * 1024 * 1024)?;
+    }
     socket.connect(wg_endpoint)?;
     socket.set_read_timeout(Some(Duration::from_secs(30 * 60)))?;
     if let Err(error) = socket.send(first_packet) {
