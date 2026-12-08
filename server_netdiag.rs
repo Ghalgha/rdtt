@@ -506,7 +506,7 @@ mod probe_tests {
 #[cfg(test)]
 mod server_probe_compatibility_tests {
     use super::*;
-    use crate::obfs::{unwrap_packet, wrap_packet};
+    use crate::obfs::unwrap_packet;
     use crate::wrap::derive_wrap_key;
     use crate::wrap_key_store::wrap_key_id;
     use std::collections::HashMap;
