@@ -7,11 +7,11 @@ use rdtt::{
     turn_endpoint::{self, TurnParams},
 };
 use std::collections::BTreeMap;
-use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::atomic::AtomicI32;
 use std::sync::{Arc, mpsc as std_mpsc};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -24,7 +24,7 @@ impl Args {
     fn parse() -> Result<Self, String> {
         let boolean = [
             "ping-only", "check-hashes", "socks-auth", "notls", "turn-tcp",
-            "diag", "diag-auto",
+            "diag", "diag-auto", "help",
         ];
         let known = [
             "turn", "port", "listen", "vk", "peer", "n", "account-per-hash",
@@ -237,9 +237,9 @@ async fn run() -> Result<(), String> {
 
     if ping_only {
         let mut last_error = String::new();
-        for (index, link) in hashes.iter().enumerate() {
+        for link in hashes.iter() {
             match client_main::run_ping(
-                &cancellation, params.clone(), peer, link, 999 + index as i64,
+                &cancellation, params.clone(), peer, link, 999,
             ).await {
                 Ok(rtt) => {
                     println!("PING_RESULT|{rtt}");
