@@ -488,3 +488,166 @@ pub fn configure_wreq_builder(
     }
     builder
 }
+
+
+#[cfg(test)]
+mod chain_exchange_tests {
+    use super::*;
+    use std::net::UdpSocket;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::thread::JoinHandle;
+
+    struct FakeDns {
+        address: String,
+        count: Arc<AtomicUsize>,
+        stopped: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl FakeDns {
+        fn start(mode: &'static str, address: [u8; 4]) -> Self {
+            let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+            socket.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+            let local = socket.local_addr().unwrap().to_string();
+            let count = Arc::new(AtomicUsize::new(0));
+            let stopped = Arc::new(AtomicBool::new(false));
+            let thread_count = Arc::clone(&count);
+            let thread_stopped = Arc::clone(&stopped);
+            let thread = std::thread::spawn(move || {
+                let mut buffer = [0u8; 1500];
+                while !thread_stopped.load(Ordering::SeqCst) {
+                    let (size, peer) = match socket.recv_from(&mut buffer) {
+                        Ok(value) => value,
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock
+                            || error.kind() == io::ErrorKind::TimedOut => continue,
+                        Err(_) => return,
+                    };
+                    thread_count.fetch_add(1, Ordering::SeqCst);
+                    if mode == "silent" || size < 12 {
+                        continue;
+                    }
+                    let query = &buffer[..size];
+                    let mut end = 12;
+                    while end < query.len() && query[end] != 0 {
+                        end += usize::from(query[end]) + 1;
+                    }
+                    let question_end = (end + 5).min(query.len());
+                    let mut reply = query[..question_end].to_vec();
+                    reply[2] = 0x81;
+                    if mode == "refused" {
+                        reply[3] = 0x05;
+                        reply[6..8].copy_from_slice(&0u16.to_be_bytes());
+                    } else {
+                        reply[3] = 0x80;
+                        let query_type = u16::from_be_bytes([
+                            query[question_end - 4],
+                            query[question_end - 3],
+                        ]);
+                        if query_type == 1 {
+                            reply[6..8].copy_from_slice(&1u16.to_be_bytes());
+                            reply.extend_from_slice(&[
+                                0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4,
+                                address[0], address[1], address[2], address[3],
+                            ]);
+                        } else {
+                            reply[6..8].copy_from_slice(&0u16.to_be_bytes());
+                        }
+                    }
+                    let _ = socket.send_to(&reply, peer);
+                }
+            });
+            Self { address: local, count, stopped, thread: Some(thread) }
+        }
+    }
+
+    impl Drop for FakeDns {
+        fn drop(&mut self) {
+            self.stopped.store(true, Ordering::SeqCst);
+            if let Ok(socket) = UdpSocket::bind("127.0.0.1:0") {
+                let _ = socket.send_to(&[0], &self.address);
+            }
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    fn test_chain(primary: &FakeDns, fallback: &FakeDns) -> DnsChain {
+        DnsChain::new(
+            "test",
+            vec![
+                DnsUpstream {
+                    kind: "udp".to_owned(),
+                    addr: primary.address.clone(),
+                    network: false,
+                    backup: false,
+                },
+                DnsUpstream {
+                    kind: "udp".to_owned(),
+                    addr: fallback.address.clone(),
+                    network: true,
+                    backup: true,
+                },
+            ],
+        )
+    }
+
+    fn query() -> Vec<u8> {
+        build_dns_query("login.vk.ru", 1).unwrap()
+    }
+
+    fn response_ip(reply: &[u8]) -> std::net::IpAddr {
+        parse_dns_addresses(reply, 1).unwrap()[0]
+    }
+
+    #[test]
+    fn primary_dns_is_used_before_network_fallback() {
+        let primary = FakeDns::start("answer", [1, 1, 1, 1]);
+        let fallback = FakeDns::start("answer", [2, 2, 2, 2]);
+        let chain = test_chain(&primary, &fallback);
+        let reply = chain.resolve(&query()).unwrap();
+        assert_eq!(response_ip(&reply), "1.1.1.1".parse().unwrap());
+        assert_eq!(fallback.count.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn silent_primary_falls_back_and_enters_cooldown() {
+        let primary = FakeDns::start("silent", [0, 0, 0, 0]);
+        let fallback = FakeDns::start("answer", [2, 2, 2, 2]);
+        let chain = test_chain(&primary, &fallback);
+        let started = Instant::now();
+        let reply = chain.resolve(&query()).unwrap();
+        assert_eq!(response_ip(&reply), "2.2.2.2".parse().unwrap());
+        assert!(started.elapsed() <= DNS_UDP_TIMEOUT + Duration::from_secs(1));
+
+        let reply = chain.resolve(&query()).unwrap();
+        assert_eq!(response_ip(&reply), "2.2.2.2".parse().unwrap());
+        assert_eq!(primary.count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn refused_dns_response_uses_the_next_upstream() {
+        let primary = FakeDns::start("refused", [0, 0, 0, 0]);
+        let fallback = FakeDns::start("answer", [2, 2, 2, 2]);
+        let chain = test_chain(&primary, &fallback);
+        let reply = chain.resolve(&query()).unwrap();
+        assert_eq!(response_ip(&reply), "2.2.2.2".parse().unwrap());
+    }
+
+    #[test]
+    fn resolution_fails_when_all_upstreams_are_silent() {
+        let primary = FakeDns::start("silent", [0, 0, 0, 0]);
+        let fallback = FakeDns::start("silent", [0, 0, 0, 0]);
+        let chain = test_chain(&primary, &fallback);
+        assert!(chain.resolve(&query()).is_err());
+    }
+
+    #[test]
+    fn host_resolver_uses_the_supplied_dns_chain() {
+        let primary = FakeDns::start("silent", [0, 0, 0, 0]);
+        let fallback = FakeDns::start("answer", [3, 3, 3, 3]);
+        let chain = test_chain(&primary, &fallback);
+        let addresses = resolve_host_with_chain(&chain, "login.vk.ru").unwrap();
+        assert!(addresses.contains(&"3.3.3.3".parse().unwrap()));
+    }
+}
