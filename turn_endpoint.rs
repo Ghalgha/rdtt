@@ -146,6 +146,22 @@ pub fn dial_turn_conn_default(target: &TurnTarget) -> io::Result<Arc<dyn PacketC
     dial_turn_conn(target, TURN_DIAL_TIMEOUT)
 }
 
+pub fn connect_turn_client(
+    target: &TurnTarget,
+    username: impl Into<String>,
+    password: impl Into<String>,
+    requested_address_family: Option<u8>,
+) -> Result<Arc<crate::turn_client::TurnClient>, crate::turn_client::TurnError> {
+    let server_addr = target.addr.to_socket_addrs()?.next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "TURN address did not resolve"))?;
+    let conn = dial_turn_conn(target, TURN_DIAL_TIMEOUT)?;
+    let mut config = crate::turn_client::TurnClientConfig::new(server_addr, username, password);
+    config.requested_address_family = requested_address_family;
+    let client = crate::turn_client::TurnClient::new(conn, config);
+    client.listen().map_err(|error| crate::turn_client::TurnError::Protocol(error.to_string()))?;
+    Ok(client)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
