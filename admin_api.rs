@@ -153,38 +153,38 @@ fn admin_error(status: StatusCode, methods: &str, message: &str) -> Response<Bod
     json_response(status, methods, json!({"error": message}))
 }
 
-async fn parse_request(request: Request<Body>) -> Result<(Method, HeaderMap, String, HashMap<String, String>), Response<Body>> {
+fn split_request(request: Request<Body>) -> (Method, HeaderMap, String, Option<String>, Option<String>, Body) {
     let (parts, body) = request.into_parts();
-    let remote = parts.extensions.get::<axum::extract::ConnectInfo<SocketAddr>>()
-        .map(|info| info.0.to_string()).unwrap_or_default();
+    let remote = parts.extensions.get::<axum::extract::ConnectInfo<SocketAddr>>().map(|info| info.0.to_string()).unwrap_or_default();
+    let content_type = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    (parts.method, parts.headers, remote, parts.uri.query().map(str::to_owned), content_type, body)
+}
+async fn parse_form(body: Body, query: Option<String>, content_type: Option<String>) -> Result<HashMap<String, String>, ()> {
     let mut values = HashMap::new();
-    if let Some(query) = parts.uri.query() {
-        for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
-            values.insert(key.into_owned(), value.into_owned());
+    if let Some(q) = query {
+        for (k,v) in url::form_urlencoded::parse(q.as_bytes()) {
+            values.entry(k.into_owned()).or_insert_with(||v.into_owned());
         }
     }
+    let encoded = content_type.as_deref().is_some_and(|v| v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"));
+    if !encoded { return Ok(values); }
     let mut body = Box::pin(body);
     let mut bytes = BytesMut::new();
     loop {
         let frame = match std::future::poll_fn(|cx| body.as_mut().poll_frame(cx)).await {
             Some(Ok(frame)) => frame,
-            Some(Err(_)) => return Err(admin_error(StatusCode::BAD_REQUEST, "POST", "invalid form data")),
+            Some(Err(_)) => return Err(()),
             None => break,
         };
         if let Ok(data) = frame.into_data() {
-            if bytes.len() + data.len() > 64 * 1024 {
-                return Err(admin_error(StatusCode::PAYLOAD_TOO_LARGE, "POST", "request body too large"));
-            }
+            if bytes.len() + data.len() > 64 * 1024 { return Err(()); }
             bytes.extend_from_slice(&data);
         }
     }
-    let bytes = bytes.freeze();
-    if !bytes.is_empty() {
-        for (key, value) in url::form_urlencoded::parse(&bytes) {
-            values.insert(key.into_owned(), value.into_owned());
-        }
+    for (k,v) in url::form_urlencoded::parse(&bytes) {
+        values.entry(k.into_owned()).or_insert_with(||v.into_owned());
     }
-    Ok((parts.method, parts.headers, remote, values))
+    Ok(values)
 }
 
 fn remove_device_peer(device: &server_db::ClientDevice) {
@@ -235,11 +235,13 @@ fn remove_password_devices_from_wg(db: &Database, entry: &PasswordEntry) {
 }
 
 async fn handle_passwords(request: Request<Body>) -> Response<Body> {
-    let parsed = match parse_request(request).await {
-        Ok(parsed) => parsed,
-        Err(response) => return response,
-    };
-    let (method, headers, remote, form) = parsed;
+    let (method, headers, remote, query, content_type, body) = split_request(request);
+    if method == Method::OPTIONS {
+        return json_response(StatusCode::OK, "GET, POST", json!({}));
+    }
+    if !admin_authorized(&headers, &remote) {
+        return admin_error(StatusCode::UNAUTHORIZED, "GET, POST", "unauthorized");
+    }
     if method == Method::OPTIONS {
         return json_response(StatusCode::OK, "GET, POST", json!({}));
     }
@@ -257,6 +259,7 @@ async fn handle_passwords(request: Request<Body>) -> Response<Body> {
             json_response(StatusCode::OK, "GET, POST", json!({"passwords": views}))
         }
         Method::POST => {
+            let form = parse_form(body, query, content_type).await.unwrap_or_default();
             let vk_hash = form.get("vk_hash").cloned().unwrap_or_default();
             let days = match form.get("days").filter(|value| !value.is_empty()) {
                 Some(value) => match value.parse::<i64>() {
@@ -319,11 +322,17 @@ async fn handle_passwords(request: Request<Body>) -> Response<Body> {
 }
 
 async fn handle_password_action(request: Request<Body>, action: &'static str) -> Response<Body> {
-    let parsed = match parse_request(request).await {
-        Ok(parsed) => parsed,
-        Err(response) => return response,
-    };
-    let (method, headers, remote, form) = parsed;
+    let (method, headers, remote, query, content_type, body) = split_request(request);
+    if method == Method::OPTIONS {
+        return json_response(StatusCode::OK, "POST", json!({}));
+    }
+    if !admin_authorized(&headers, &remote) {
+        return admin_error(StatusCode::UNAUTHORIZED, "POST", "unauthorized");
+    }
+    if method != Method::POST {
+        return admin_error(StatusCode::METHOD_NOT_ALLOWED, "POST", "method not allowed");
+    }
+    let form = parse_form(body, query, content_type).await.unwrap_or_default();
     if method == Method::OPTIONS {
         return json_response(StatusCode::OK, "POST", json!({}));
     }
@@ -386,11 +395,20 @@ async fn handle_password_action(request: Request<Body>, action: &'static str) ->
 }
 
 async fn handle_update_password(request: Request<Body>) -> Response<Body> {
-    let parsed = match parse_request(request).await {
-        Ok(parsed) => parsed,
-        Err(response) => return response,
+    let (method, headers, remote, query, content_type, body) = split_request(request);
+    if method == Method::OPTIONS {
+        return json_response(StatusCode::OK, "POST", json!({}));
+    }
+    if !admin_authorized(&headers, &remote) {
+        return admin_error(StatusCode::UNAUTHORIZED, "POST", "unauthorized");
+    }
+    if method != Method::POST {
+        return admin_error(StatusCode::METHOD_NOT_ALLOWED, "POST", "method not allowed");
+    }
+    let form = match parse_form(body, query, content_type).await {
+        Ok(form) => form,
+        Err(()) => return admin_error(StatusCode::BAD_REQUEST, "POST", "invalid form data"),
     };
-    let (method, headers, remote, form) = parsed;
     if method == Method::OPTIONS {
         return json_response(StatusCode::OK, "POST", json!({}));
     }
@@ -430,11 +448,17 @@ async fn handle_update_password(request: Request<Body>) -> Response<Body> {
 }
 
 async fn handle_unbind_device(request: Request<Body>) -> Response<Body> {
-    let parsed = match parse_request(request).await {
-        Ok(parsed) => parsed,
-        Err(response) => return response,
-    };
-    let (method, headers, remote, form) = parsed;
+    let (method, headers, remote, query, content_type, body) = split_request(request);
+    if method == Method::OPTIONS {
+        return json_response(StatusCode::OK, "POST", json!({}));
+    }
+    if !admin_authorized(&headers, &remote) {
+        return admin_error(StatusCode::UNAUTHORIZED, "POST", "unauthorized");
+    }
+    if method != Method::POST {
+        return admin_error(StatusCode::METHOD_NOT_ALLOWED, "POST", "method not allowed");
+    }
+    let form = parse_form(body, query, content_type).await.unwrap_or_default();
     if method == Method::OPTIONS {
         return json_response(StatusCode::OK, "POST", json!({}));
     }
