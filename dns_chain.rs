@@ -264,33 +264,69 @@ pub fn setup_global_resolver(argument: &str, network_dns: &[String]) -> Arc<DnsC
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn fallback_parsing_filters_and_deduplicates() {
-        assert_eq!(parse_dns_fallback("10.0.0.1,127.0.0.1,8.8.8.8:5353"),
-            vec!["10.0.0.1:53", "8.8.8.8:5353"]);
+        assert_eq!(
+            parse_dns_fallback(" 10.0.0.1, 2a00:1fa0::1,127.0.0.1, fe80::1, 10.0.0.1, [2a00::2]:53, 8.8.8.8:5353, junk"),
+            vec![
+                "10.0.0.1:53",
+                "[2a00:1fa0::1]:53",
+                "[2a00::2]:53",
+                "8.8.8.8:5353",
+            ]
+        );
     }
+
     #[test]
-    fn upstream_order_matches_presets() {
+    fn upstream_order_matches_all_source_presets() {
         let network = vec!["10.0.0.1:53".to_owned()];
-        let ups = build_dns_upstreams("operator", &network);
-        assert_eq!(ups[0].addr, network[0]);
-        assert!(ups[1].backup);
-        let ups = build_dns_upstreams("cloudflare", &network);
-        assert_eq!(ups[0].addr, "1.1.1.1:53");
-        assert!(ups.last().unwrap().backup);
+
+        let upstreams = build_dns_upstreams("operator", &network);
+        assert!(upstreams.len() >= 2);
+        assert_eq!(upstreams[0].addr, "10.0.0.1:53");
+        assert!(upstreams[0].network);
+        assert!(!upstreams[0].backup);
+        assert!(upstreams[1].backup);
+
+        let upstreams = build_dns_upstreams("operator", &[]);
+        assert!(!upstreams.is_empty());
+        assert!(!upstreams[0].backup);
+
+        let upstreams = build_dns_upstreams("cloudflare", &network);
+        assert_eq!(upstreams[0].addr, "1.1.1.1:53");
+        assert!(!upstreams[0].backup);
+        let last = upstreams.last().unwrap();
+        assert!(last.backup && last.network);
+        assert_eq!(last.addr, "10.0.0.1:53");
+
+        let upstreams = build_dns_upstreams("doh-yandex", &network);
+        assert_eq!(upstreams[0].kind, "doh");
+        let last = upstreams.last().unwrap();
+        assert_eq!(last.kind, "udp");
+        assert!(last.backup);
+
+        let upstreams = build_dns_upstreams("yandex", &[]);
+        assert_eq!(upstreams.len(), 2);
     }
+
     #[test]
-    fn reply_validation_accepts_nxdomain() {
-        let q = [0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
-        let mut r = q;
-        r[2] = 0x81;
-        r[3] = 0x83;
-        assert!(validate_dns_reply(&q, &r).is_ok());
-        r[3] = 0x82;
-        assert!(validate_dns_reply(&q, &r).is_err());
+    fn reply_validation_rejects_another_query_and_accepts_nxdomain() {
+        let query = [0xAB, 0xCD, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        let mut reply = query;
+        reply[2] = 0x81;
+
+        assert!(validate_dns_reply(&query, &reply).is_ok());
+
+        let mut wrong_id = reply;
+        wrong_id[1] ^= 0xFF;
+        assert!(validate_dns_reply(&query, &wrong_id).is_err());
+
+        let mut nxdomain = reply;
+        nxdomain[3] = 0x83;
+        assert!(validate_dns_reply(&query, &nxdomain).is_ok());
     }
 }
-
 
 static GLOBAL_DNS_CHAIN: OnceLock<Arc<DnsChain>> = OnceLock::new();
 static DNS_QUERY_ID: AtomicU16 = AtomicU16::new(1);
