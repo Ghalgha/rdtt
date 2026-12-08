@@ -6,6 +6,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use std::future::Future;
 use std::io;
+use std::fs::File;
+use std::io::BufReader;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -14,6 +16,7 @@ use axum::Router;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::{Instant, Sleep};
+use tokio_rustls::TlsAcceptor;
 use hyper_util::service::TowerToHyperService;
 use tokio_util::sync::CancellationToken;
 
@@ -364,16 +367,68 @@ async fn serve_admin_api(
     key: &str,
     cancellation: CancellationToken,
 ) -> Result<(), String> {
-    let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(certificate, key)
-        .await
+    let cert_file = File::open(certificate)
         .map_err(|error| format!("admin TLS certificate: {error}"))?;
+    let mut cert_reader = BufReader::new(cert_file);
+    let certificates = rustls_pemfile::certs(&mut cert_reader)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("admin TLS certificate: {error}"))?;
+    let key_file = File::open(key)
+        .map_err(|error| format!("admin TLS key: {error}"))?;
+    let mut key_reader = BufReader::new(key_file);
+    let private_key = rustls_pemfile::private_key(&mut key_reader)
+        .map_err(|error| format!("admin TLS key: {error}"))?
+        .ok_or_else(|| "admin TLS key: no private key found".to_string())?;
+    let mut tls_config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certificates, private_key)
+        .map_err(|error| format!("admin TLS certificate: {error}"))?;
+    tls_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let acceptor = TlsAcceptor::from(Arc::new(tls_config));
+    let listener = tokio::net::TcpListener::bind(address).await
+        .map_err(|error| format!("admin HTTPS listen {address}: {error}"))?;
     let app: Router = rdtt::admin_api::register_admin_api_routes();
-    tokio::select! {
-        _ = cancellation.cancelled() => Ok(()),
-        result = axum_server::bind_rustls(address, config)
-            .serve(app.into_make_service_with_connect_info::<SocketAddr>()) => {
-                result.map_err(|error| error.to_string())
+
+    loop {
+        let (stream, remote) = tokio::select! {
+            _ = cancellation.cancelled() => return Ok(()),
+            accepted = listener.accept() => accepted
+                .map_err(|error| format!("admin HTTPS accept: {error}"))?,
+        };
+        let app = app.clone();
+        let acceptor = acceptor.clone();
+        let cancellation = cancellation.clone();
+        tokio::spawn(async move {
+            let timed_stream = TimedTcpStream::new(stream);
+            let tls_stream = tokio::select! {
+                _ = cancellation.cancelled() => return,
+                result = acceptor.accept(timed_stream) => match result {
+                    Ok(stream) => stream,
+                    Err(error) => {
+                        eprintln!("[ADMIN API] [ERR] TLS handshake: {error}");
+                        return;
+                    }
+                }
+            };
+            let service = app.layer(axum::Extension(ConnectInfo(remote)));
+            let mut builder = hyper::server::conn::http1::Builder::new();
+            builder
+                .timer(TokioTimer::new())
+                .header_read_timeout(Duration::from_secs(5))
+                .max_header_size(16 * 1024)
+                .keep_alive(true);
+            tokio::select! {
+                _ = cancellation.cancelled() => {},
+                result = builder.serve_connection(
+                    TokioIo::new(tls_stream),
+                    TowerToHyperService::new(service),
+                ) => {
+                    if let Err(error) = result {
+                        eprintln!("[ADMIN API] [ERR] connection: {error}");
+                    }
+                }
             }
+        });
     }
 }
 
