@@ -1122,11 +1122,24 @@ pub async fn run_client_diagnostics(
     let mut credentials = match get_turn_credentials(cancellation.clone(), link, stream_id).await {
         Ok(credentials) => credentials,
         Err(error) => {
-            reporter.step("turn", "TURN-сервер VK", "fail", &format!("VK не выдал доступ к TURN: {}", client_diag_short_error(&error)));
+            let short = client_diag_short_error(&error);
+            let (code, title, text) = if crate::vk_account::get_vk_auth_mode() == crate::vk_account::VK_AUTH_MODE_TEAMS {
+                ("vk_creds", "VK Teams не выдал доступ к TURN",
+                 "Приложение не смогло само создать звонок. Проверьте интернет и DNS и повторите через минуту. Если не проходит, в настройках туннеля переключитесь на «Ссылки VK».")
+            } else if crate::vk_anon_disabled::is_vk_anon_disabled_error(Some(&error)) {
+                ("vk_anon_disabled", "VK отключил анонимный вход",
+                 "Ссылка рабочая, но VK больше не пускает в звонки без аккаунта. Включите «Вход через аккаунт VK» в настройках туннеля и войдите в VK.")
+            } else if error.contains("kind=call_unavailable") || error.contains("CallUnavailableError") {
+                ("vk_call_invalid", "Ссылка на звонок VK не работает",
+                 "VK отвечает, что звонка нет или ссылка недействительна: звонок завершён или хеш устарел. Обновите VK-хеши или возьмите новую ссылку у администратора.")
+            } else {
+                ("vk_creds", "VK не выдал доступ к TURN",
+                 "Не удалось получить TURN-креды по ссылке на звонок. Проверьте VK-хеши (вкладка «Хеши») или решите капчу и подключитесь снова.")
+            };
+            reporter.step("turn", "TURN-сервер VK", "fail", &format!("{title}: {short}"));
             let verdict = client_diag_verdict(
-                "vk_creds", "error", "VK не выдал доступ к TURN",
-                "Не удалось получить TURN-креды по ссылке на звонок. Проверьте VK-хеши (вкладка «Хеши») или решите капчу и подключитесь снова.",
-                Vec::new(), client_diag_with_fact(&facts, "error", client_diag_short_error(&error)),
+                code, "error", title, text, Vec::new(),
+                client_diag_with_fact(&facts, "error", short),
             );
             client_diag_emit_verdict(&reporter, &verdict);
             return verdict;
@@ -1158,7 +1171,7 @@ pub async fn run_client_diagnostics(
             }
             _ = tokio::time::sleep(Duration::from_millis(1500)) => {}
         }
-        if let Ok(fresh) = fetch_turn_credentials(cancellation.clone(), link.to_owned(), stream_id).await {
+        if let Ok(fresh) = fetch_turn_credentials(cancellation.clone(), link.to_owned(), 990).await {
             credentials = fresh;
         }
         relay_result = open(credentials.clone(), params.clone(), peer, keys.clone(), transport.clone()).await;
