@@ -351,7 +351,7 @@ async fn handle_socks5_connection(
             let mut address = [0u8; 16];
             stream.read_exact(&mut address).await?;
             stream.read_exact(&mut [0u8; 2]).await?;
-            stream.write_all(&[5, 8, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+            stream.write_all(&[5, 2, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
             return Ok(());
         }
         _ => {
@@ -366,7 +366,7 @@ async fn handle_socks5_connection(
     let address = match host.parse::<IpAddr>() {
         Ok(IpAddr::V4(address)) => IpAddr::V4(address),
         Ok(IpAddr::V6(_)) => {
-            stream.write_all(&[5, 8, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+            stream.write_all(&[5, 2, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
             return Ok(());
         }
         Err(_) => match engine.resolve(&host).await {
