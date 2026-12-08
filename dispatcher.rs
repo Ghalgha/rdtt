@@ -17,6 +17,7 @@ const RETURN_CH_BUF: usize = 512;
 pub trait PacketConn: Send + Sync {
     fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)>;
     fn send_to(&self, buffer: &[u8], address: SocketAddr) -> io::Result<usize>;
+    fn set_read_timeout(&self, _timeout: Option<Duration>) -> io::Result<()> { Ok(()) }
     #[cfg(unix)]
     fn as_raw_fd(&self) -> RawFd;
 }
@@ -28,6 +29,10 @@ impl PacketConn for UdpSocket {
 
     fn send_to(&self, buffer: &[u8], address: SocketAddr) -> io::Result<usize> {
         UdpSocket::send_to(self, buffer, address)
+    }
+
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        UdpSocket::set_read_timeout(self, timeout)
     }
 
     #[cfg(unix)]
