@@ -524,3 +524,47 @@ pub async fn fetch_teams_credentials(
 
     Err(last_error.unwrap_or_else(|| "VK Teams: credential request failed".to_owned()))
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn teams_expiry_uses_server_clock_and_margin() {
+        let server_now = DateTime::parse_from_rfc2822("Tue, 01 Jan 2030 12:00:00 GMT")
+            .unwrap()
+            .with_timezone(&Utc);
+        let device_now = server_now - ChronoDuration::days(1);
+        let expiry = teams_expiry("1893528000:user", &server_now.to_rfc2822(), device_now);
+        assert_eq!(
+            expiry - device_now,
+            ChronoDuration::hours(8) - TEAMS_EXPIRY_MARGIN
+        );
+    }
+
+    #[test]
+    fn teams_error_summary_does_not_expose_tokens() {
+        let response = json!({
+            "error_code": 4,
+            "error_msg": "Rate limit",
+            "secret_token": "LEAK"
+        });
+        let summary = teams_error_summary(&response);
+        assert!(summary.contains("Rate limit"));
+        assert!(!summary.contains("LEAK"));
+    }
+
+    #[tokio::test]
+    async fn teams_wait_stops_during_rate_limit_lockout_and_budget_exhaustion() {
+        let mut locked = TeamsRuntimeState {
+            locked_until: Some(Instant::now() + Duration::from_secs(60)),
+            ..TeamsRuntimeState::default()
+        };
+        assert!(teams_wait(&mut locked, 1).await.is_err());
+
+        let mut exhausted = TeamsRuntimeState::default();
+        exhausted.recent = (0..TEAMS_BUDGET).map(|_| Instant::now()).collect();
+        assert!(teams_wait(&mut exhausted, 1).await.is_err());
+    }
+}
