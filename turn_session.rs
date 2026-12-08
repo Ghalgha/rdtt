@@ -99,6 +99,13 @@ impl Read for TurnObfsConn {
     }
 }
 
+impl crate::protocol::ProtocolConn for TurnObfsConn {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.set_read_deadline(timeout.map(|duration| Instant::now() + duration));
+        Ok(())
+    }
+}
+
 impl Write for TurnObfsConn {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         let wrapped = {
