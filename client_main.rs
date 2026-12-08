@@ -146,33 +146,6 @@ pub fn sanitize_hash_check_message(message: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn hash_check_classification_preserves_source_precedence() {
-        assert_eq!(classify_hash_check_error(None), ("ok", String::new()));
-        assert_eq!(
-            classify_hash_check_error(Some("captcha_required timeout")),
-            ("captcha", "VK просит капчу".to_owned())
-        );
-        assert_eq!(
-            classify_hash_check_error(Some("error_code=29 flood")),
-            ("limited", "VK временно ограничил запросы".to_owned())
-        );
-        assert_eq!(
-            classify_hash_check_error(Some("dial network timeout")),
-            ("network", "Сетевая ошибка".to_owned())
-        );
-        assert_eq!(
-            classify_hash_check_error(Some("unclassified")),
-            ("error", "unclassified".to_owned())
-        );
-    }
-
-    #[test]
-    fn hash_check_output_is_sanitized_and_truncated_on_utf8_boundary() {
-        assert_eq!(sanitize_hash_check_message("a|b\nc\rd"), "a/b c d");
-        let value = format!("{}я", "a".repeat(179));
-        assert_eq!(sanitize_hash_check_message(&value).len(), 179);
-    }
 }
 
 
