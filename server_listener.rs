@@ -225,6 +225,17 @@ impl WrappedUdpListener {
             .map_err(|_| io::Error::new(io::ErrorKind::UnexpectedEof, "wrapped UDP listener closed"))
     }
 
+    pub fn accept_direct_connection(
+        &self,
+    ) -> io::Result<(Arc<dyn crate::server_connections::BidirectionalConnection>, SocketAddr)> {
+        let (packet_connection, remote) = self.accept()?;
+        let direct = Arc::new(crate::server_connections::DirectConnection::new(
+            packet_connection,
+            remote,
+        ));
+        Ok((direct, remote))
+    }
+
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.socket.local_addr()
     }
