@@ -174,3 +174,73 @@ mod tests {
         assert_eq!(sanitize_hash_check_message(&value).len(), 179);
     }
 }
+
+
+/// Fetches TURN credentials using the authentication mode selected by the
+/// client command line. The returned structure is the shared cache value used
+/// by WorkerGroup and RunSession.
+pub async fn fetch_turn_credentials(
+    link: String,
+    stream_id: i64,
+) -> Result<TurnCredentials, String> {
+    use chrono::{Duration as ChronoDuration, Utc};
+
+    let (username, password, server_addrs, expires_at) =
+        match crate::vk_account::get_vk_auth_mode().as_str() {
+            crate::vk_account::VK_AUTH_MODE_TEAMS => {
+                let credentials = crate::creds_teams::fetch_teams_credentials(&link, stream_id).await?;
+                return Ok(credentials);
+            }
+            "account" => {
+                let account_link = link.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    crate::vk_account::fetch_account_vk_creds(&account_link, stream_id)
+                })
+                .await
+                .map_err(|error| format!("VK account credential task: {error}"))??;
+                (
+                    result.0,
+                    result.1,
+                    result.2,
+                    Utc::now() + ChronoDuration::from_std(crate::vk_account::ACCOUNT_CREDS_LIFETIME)
+                        .unwrap_or_else(|_| ChronoDuration::minutes(9)),
+                )
+            }
+            _ => {
+                let (username, password, urls) = crate::credentials::fetch_serialized(
+                    &CancellationToken::new(),
+                    || async {
+                        crate::vk_calls::get_vk_creds_via_vk_calls_path(&link, stream_id)
+                            .await
+                            .map_err(|error| error.to_string())
+                    },
+                )
+                .await?;
+                (
+                    username,
+                    password,
+                    urls,
+                    Utc::now() + ChronoDuration::from_std(crate::credentials::CREDENTIAL_LIFETIME)
+                        .unwrap_or_else(|_| ChronoDuration::minutes(10)),
+                )
+            }
+        };
+
+    let server_addrs = crate::turn_endpoint::turn_urls_to_addresses(&server_addrs);
+    if username.is_empty() || password.is_empty() || server_addrs.is_empty() {
+        return Err("VK returned incomplete TURN credentials".to_owned());
+    }
+    Ok(TurnCredentials {
+        username,
+        password,
+        server_addrs,
+        expires_at,
+        link,
+    })
+}
+
+/// Parses the comma/semicolon/whitespace separated VK hash list using the
+/// same normalization and de-duplication rules as the Go client.
+pub fn parse_hashes(raw: &str) -> Vec<String> {
+    crate::group::parse_hashes(raw)
+}
