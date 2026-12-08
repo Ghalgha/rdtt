@@ -2,6 +2,8 @@ use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, UdpSocket};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -195,6 +197,25 @@ impl Dispatcher {
             }
 
             let tun_file = self.tun_file.lock().unwrap().clone();
+            #[cfg(unix)]
+            {
+                let fd = if let Some(file) = tun_file.as_ref() {
+                    file.as_raw_fd()
+                } else if let Some(socket) = self.local_conn.as_ref() {
+                    socket.as_raw_fd()
+                } else {
+                    return;
+                };
+                match wait_readable(fd, &self.cancelled) {
+                    Ok(true) => {}
+                    Ok(false) => return,
+                    Err(error) => {
+                        self.log_read_error("poll", &error);
+                        thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                }
+            }
             let (count, source) = if let Some(file) = tun_file.as_ref() {
                 match (&**file).read(&mut buffer) {
                     Ok(count) => (count, None),
@@ -410,6 +431,29 @@ fn try_send(sender: &Sender<Vec<u8>>, packet: &[u8]) -> bool {
         Ok(()) => true,
         Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => false,
     }
+}
+
+#[cfg(unix)]
+fn wait_readable(fd: std::os::fd::RawFd, cancelled: &AtomicBool) -> io::Result<bool> {
+    while !cancelled.load(Ordering::SeqCst) {
+        let mut descriptor = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let result = unsafe { libc::poll(&mut descriptor, 1, 100) };
+        if result > 0 {
+            return Ok(true);
+        }
+        if result == 0 {
+            continue;
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok(false)
 }
 
 fn unix_millis() -> i64 {
