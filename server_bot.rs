@@ -129,3 +129,80 @@ pub async fn send_telegram_file(
         Err(error) => eprintln!("[BOT] Error sending file to Telegram: {error}"),
     }
 }
+
+
+struct Diagnostics;
+
+impl crate::bot_links::ServerDiagnostics for Diagnostics {
+    fn port(&self, listener: &str) -> i32 {
+        crate::server_netdiag::server_diag().port(listener)
+    }
+
+    fn token(&self) -> String {
+        crate::server_netdiag::server_diag().token()
+    }
+}
+
+pub async fn send_password_list(
+    token: &str,
+    admin_id: i64,
+    running: &crate::wireguard::RunningWireGuard,
+) {
+    let _ = crate::wireguard_auth::cleanup_expired_passwords_with_wg(running);
+    let db = crate::server_runtime::runtime().db.lock().unwrap();
+
+    let mut text = "🔐 *Пароли:*\n\n".to_owned();
+    text += &format!("🔒 Главный: `{}` (владелец)\n\n", db.main_password);
+
+    let mut inline_keyboard: Vec<Vec<Value>> = vec![vec![json!({
+        "text": "🔗 Ссылка на главный пароль",
+        "callback_data": "mainlink"
+    })]];
+
+    if db.passwords.is_empty() {
+        text += "_Нет сгенерированных паролей._\n";
+    } else {
+        text += &format!(
+            "_Активно: {}/{}_\n\n",
+            db.passwords.len(),
+            crate::server_db::MAX_GENERATED_PASSWORDS
+        );
+        let mut index = 0;
+        for (password, entry) in &db.passwords {
+            index += 1;
+            let label = crate::server_db::password_entry_label(Some(entry), password, index);
+            let status = if !entry.device_id.is_empty()
+                || entry.device_ids.as_ref().is_some_and(|ids| !ids.is_empty())
+            {
+                "🔗"
+            } else {
+                "🟢"
+            };
+            let expiry = if entry.expires_at > 0 {
+                let remaining = entry.expires_at - crate::server_db::unix_now();
+                if remaining > 0 {
+                    format!("{}d", remaining / 86400 + 1)
+                } else {
+                    "❌".to_owned()
+                }
+            } else {
+                "♾".to_owned()
+            };
+            text += &format!("{status} *{label}* ({expiry})\n");
+            inline_keyboard.push(vec![json!({
+                "text": format!("🔍 {label}"),
+                "callback_data": format!("viewpass_{password}")
+            })]);
+        }
+    }
+
+    text += "\n🟢 = свободен | 🔗 = привязан";
+    drop(db);
+    send_telegram(
+        token,
+        admin_id,
+        &text,
+        Some(json!({"inline_keyboard": inline_keyboard})),
+    )
+    .await;
+}
