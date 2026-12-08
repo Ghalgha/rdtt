@@ -162,7 +162,9 @@ pub async fn fetch_turn_credentials(
     let (username, password, server_addrs, expires_at) =
         match crate::vk_account::get_vk_auth_mode().as_str() {
             crate::vk_account::VK_AUTH_MODE_TEAMS => {
-                return crate::creds_teams::fetch_teams_credentials(&link, stream_id).await;
+                return crate::creds_teams::fetch_teams_credentials(
+                    cancellation, &link, stream_id,
+                ).await;
             }
             "account" => {
                 let account_link = link.clone();
