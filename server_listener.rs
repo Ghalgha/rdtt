@@ -10,11 +10,16 @@ use crate::credential_connections::CredentialConnection;
 use crate::server_obfs::WrapPacketSession;
 use crate::wrap_key_store::WrapKeyStore;
 
+enum IncomingMessage {
+    Packet(Vec<u8>),
+    DeadlineChanged,
+}
+
 pub struct WrappedPacketConnection {
     socket: Mutex<Option<Arc<UdpSocket>>>,
     session: Mutex<WrapPacketSession>,
-    incoming: Mutex<mpsc::Receiver<Vec<u8>>>,
-    incoming_tx: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+    incoming: Mutex<mpsc::Receiver<IncomingMessage>>,
+    incoming_tx: Mutex<Option<mpsc::Sender<IncomingMessage>>>,
     incoming_size: AtomicUsize,
     keys: &'static WrapKeyStore,
     listener: String,
@@ -30,8 +35,8 @@ impl WrappedPacketConnection {
     fn new(
         socket: Arc<UdpSocket>,
         session: WrapPacketSession,
-        incoming: mpsc::Receiver<Vec<u8>>,
-        incoming_tx: mpsc::Sender<Vec<u8>>,
+        incoming: mpsc::Receiver<IncomingMessage>,
+        incoming_tx: mpsc::Sender<IncomingMessage>,
         keys: &'static WrapKeyStore,
         listener: String,
         peers: Weak<Mutex<HashMap<SocketAddr, Arc<WrappedPacketConnection>>>>,
@@ -62,29 +67,43 @@ impl WrappedPacketConnection {
 
 impl crate::server_connections::PacketConnection for WrappedPacketConnection {
     fn read_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-        let packet = {
-            let receiver = self.incoming.lock().unwrap();
+        let packet = loop {
             let deadline = *self.read_deadline.lock().unwrap();
-            match deadline {
-                Some(deadline) => {
-                    let timeout = deadline.saturating_duration_since(Instant::now());
-                    receiver.recv_timeout(timeout).map_err(|error| match error {
-                        mpsc::RecvTimeoutError::Timeout => io::Error::new(
-                            io::ErrorKind::TimedOut,
-                            "packet read deadline",
-                        ),
-                        mpsc::RecvTimeoutError::Disconnected => io::Error::new(
-                            io::ErrorKind::UnexpectedEof,
-                            "packet connection closed",
-                        ),
-                    })?
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "packet read deadline",
+                ));
+            }
+            let message = {
+                let receiver = self.incoming.lock().unwrap();
+                match deadline {
+                    Some(deadline) => {
+                        let timeout = deadline.saturating_duration_since(Instant::now());
+                        receiver.recv_timeout(timeout).map_err(|error| match error {
+                            mpsc::RecvTimeoutError::Timeout => io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "packet read deadline",
+                            ),
+                            mpsc::RecvTimeoutError::Disconnected => io::Error::new(
+                                io::ErrorKind::UnexpectedEof,
+                                "packet connection closed",
+                            ),
+                        })?
+                    }
+                    None => receiver.recv().map_err(|_| {
+                        io::Error::new(io::ErrorKind::UnexpectedEof, "packet connection closed")
+                    })?,
                 }
-                None => receiver.recv().map_err(|_| {
-                    io::Error::new(io::ErrorKind::UnexpectedEof, "packet connection closed")
-                })?,
+            };
+            match message {
+                IncomingMessage::Packet(packet) => {
+                    self.incoming_size.fetch_sub(packet.len() + 2, Ordering::AcqRel);
+                    break packet;
+                }
+                IncomingMessage::DeadlineChanged => continue,
             }
         };
-        self.incoming_size.fetch_sub(packet.len() + 2, Ordering::AcqRel);
 
         // The original Go wrapper reads the wire datagram into a temporary
         // buffer of len(p)+128 before attempting to unwrap it.
@@ -182,11 +201,13 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
         let deadline = deadline.map(|value| Instant::now() + value);
         *self.read_deadline.lock().unwrap() = deadline;
         *self.write_deadline.lock().unwrap() = deadline;
+        self.notify_deadline_changed();
         Ok(())
     }
 
     fn set_read_deadline(&self, deadline: Option<Duration>) -> io::Result<()> {
         *self.read_deadline.lock().unwrap() = deadline.map(|value| Instant::now() + value);
+        self.notify_deadline_changed();
         Ok(())
     }
 
@@ -203,6 +224,14 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
             if let Some(peers) = self.peers.upgrade() {
                 peers.lock().unwrap().remove(&self.remote);
             }
+        }
+    }
+}
+
+impl WrappedPacketConnection {
+    fn notify_deadline_changed(&self) {
+        if let Some(sender) = self.incoming_tx.lock().unwrap().as_ref() {
+            let _ = sender.send(IncomingMessage::DeadlineChanged);
         }
     }
 }
@@ -291,7 +320,7 @@ impl WrappedUdpListener {
                                     Ordering::Acquire,
                                 ) {
                                     Ok(_) => {
-                                        if sender.send(packet).is_err() {
+                                        if sender.send(IncomingMessage::Packet(packet)).is_err() {
                                             peer.incoming_size.fetch_sub(packet_size, Ordering::AcqRel);
                                         }
                                         break;
@@ -321,7 +350,7 @@ impl WrappedUdpListener {
 
                     let packet_size = packet.len() + 2;
                     connection.incoming_size.store(packet_size, Ordering::Release);
-                    if packet_tx.send(packet).is_err() {
+                    if packet_tx.send(IncomingMessage::Packet(packet)).is_err() {
                         continue;
                     }
                     let mut peer_map = thread_peers.lock().unwrap();
