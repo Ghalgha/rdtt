@@ -8,18 +8,21 @@ static PUBLIC_IP: OnceLock<Mutex<String>> = OnceLock::new();
 static TELEGRAM_CLIENT: OnceLock<Client> = OnceLock::new();
 
 fn telegram_client() -> &'static Client {
-    TELEGRAM_CLIENT.get_or_init(|| {
-        Client::builder()
-            .timeout(Duration::from_secs(10))
-            .build()
-            .expect("Telegram HTTP client")
-    })
+    TELEGRAM_CLIENT.get_or_init(|| Client::builder().build().expect("Telegram HTTP client"))
+}
+
+fn telegram_file_client() -> Client {
+    Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .expect("Telegram file HTTP client")
 }
 
 pub async fn get_public_ip() -> String {
     let cache = PUBLIC_IP.get_or_init(|| Mutex::new(String::new()));
-    if let Some(value) = cache.lock().unwrap().strip_prefix("").filter(|value| !value.is_empty()) {
-        return value.to_owned();
+    let cached = cache.lock().unwrap().clone();
+    if !cached.is_empty() {
+        return cached;
     }
 
     let client = Client::builder()
@@ -101,7 +104,7 @@ pub async fn send_telegram_file(
     body.extend_from_slice(format!("\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n--{boundary}--\r\n").as_bytes());
 
     let url = format!("https://api.telegram.org/bot{token}/sendDocument");
-    match telegram_client()
+    match telegram_file_client()
         .post(url)
         .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
         .body(body)
