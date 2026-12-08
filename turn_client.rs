@@ -379,6 +379,7 @@ struct TurnRelayInner {
     bindings: Mutex<BindingManager>,
     read_tx: mpsc::SyncSender<(Vec<u8>, SocketAddr)>,
     read_rx: Mutex<mpsc::Receiver<(Vec<u8>, SocketAddr)>>,
+    read_deadline: Mutex<Option<Instant>>,
     closed: AtomicBool,
 }
 
@@ -390,7 +391,8 @@ impl TurnRelayInner {
             client, server_addr, relayed_addr, username, password, realm,
             nonce: Mutex::new(nonce), lifetime: Mutex::new(lifetime),
             permissions: Mutex::new(HashMap::new()), bindings: Mutex::new(BindingManager::new()),
-            read_tx, read_rx: Mutex::new(read_rx), closed: AtomicBool::new(false),
+            read_tx, read_rx: Mutex::new(read_rx), read_deadline: Mutex::new(None),
+            closed: AtomicBool::new(false),
         }
     }
 
@@ -657,11 +659,18 @@ impl TurnRelay {
 
     pub fn read_from(&self, buffer: &mut [u8], timeout: Option<Duration>) -> Result<(usize, SocketAddr), TurnError> {
         let receiver = self.inner.read_rx.lock().unwrap_or_else(|e| e.into_inner());
-        let deadline = timeout.map(|duration| Instant::now() + duration);
+        let timeout_deadline = timeout.map(|duration| Instant::now() + duration);
         loop {
             if self.inner.closed.load(Ordering::Acquire) {
                 return Err(TurnError::Closed);
             }
+            let configured_deadline = *self.inner.read_deadline.lock().unwrap_or_else(|e| e.into_inner());
+            let deadline = match (timeout_deadline, configured_deadline) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
             let wait = deadline.map(|end| end.saturating_duration_since(Instant::now()).min(Duration::from_millis(100)))
                 .unwrap_or(Duration::from_millis(100));
             match receiver.recv_timeout(wait) {
@@ -688,6 +697,16 @@ impl TurnRelay {
     pub fn create_permission(&self, peer: SocketAddr) -> Result<(), TurnError> {
         self.inner.create_permissions(&[peer])
     }
+
+    pub fn set_deadline(&self, deadline: Option<Instant>) {
+        *self.inner.read_deadline.lock().unwrap_or_else(|e| e.into_inner()) = deadline;
+    }
+
+    pub fn set_read_deadline(&self, deadline: Option<Instant>) {
+        self.set_deadline(deadline);
+    }
+
+    pub fn set_write_deadline(&self, _deadline: Option<Instant>) {}
 
     pub fn close(&self) -> Result<(), TurnError> { self.inner.close() }
 }
