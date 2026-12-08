@@ -337,6 +337,7 @@ async fn handle_callback(
             }
             crate::server_runtime::server_wrap_keys().remove_password(password);
             let _ = crate::server_runtime::save_db_locked(&db);
+            drop(db);
         }
         send_telegram(token, admin_id, &format!("⏸ Пароль `{password}` деактивирован"), None).await;
     } else if let Some(password) = data.strip_prefix("react_") {
@@ -382,6 +383,7 @@ async fn handle_callback(
             }
             let _ = crate::server_runtime::save_db_locked(&db);
         }
+        drop(db);
         send_telegram(token, admin_id, &format!("✅ Все устройства отвязаны от пароля `{password}`"), None).await;
     } else if let Some(password) = data.strip_prefix("delpass_") {
         let mut db = crate::server_runtime::runtime().db.lock().unwrap();
@@ -398,6 +400,7 @@ async fn handle_callback(
         crate::credential_connections::disconnect_credential_connections(password);
         crate::server_runtime::server_wrap_keys().remove_password(password);
         let _ = crate::server_runtime::save_db_locked(&db);
+        drop(db);
         send_telegram(token, admin_id, &format!("✅ Пароль `{password}` и его устройства удалены"), None).await;
     } else if let Some(device_id) = data.strip_prefix("deldev_") {
         let mut db = crate::server_runtime::runtime().db.lock().unwrap();
@@ -411,6 +414,7 @@ async fn handle_callback(
             }
             let _ = crate::server_runtime::save_db_locked(&db);
         }
+        drop(db);
         send_telegram(token, admin_id, &format!("✅ Устройство `{device_id}` удалено"), None).await;
     } else if data == "backlist" {
         send_password_list(token, admin_id, running).await;
