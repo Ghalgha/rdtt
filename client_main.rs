@@ -1658,3 +1658,29 @@ mod diagnostic_watchdog_tests {
         }
     }
 }
+
+
+#[cfg(test)]
+mod diagnostic_verdict_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn password_statuses_match_diagnostic_verdicts() {
+        let facts = BTreeMap::from([("turn".to_owned(), "turn.example:3478".to_owned())]);
+        for (status, code) in [
+            ("unknown", "password_unknown"),
+            ("expired", "password_expired"),
+            ("deactivated", "password_deactivated"),
+            ("device_limit", "device_limit"),
+        ] {
+            let verdict = client_diag_password_verdict(status, &facts).unwrap();
+            assert_eq!(verdict.code, code);
+            assert_eq!(verdict.severity, "error");
+            assert_eq!(verdict.facts, facts);
+        }
+        assert!(client_diag_password_verdict("ok", &facts).is_none());
+        assert!(client_diag_password_verdict("no_password", &facts).is_none());
+        assert!(client_diag_password_verdict("other", &facts).is_none());
+    }
+}
