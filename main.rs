@@ -148,13 +148,15 @@ async fn run() -> Result<(), String> {
         "socks" => "socks",
         _ => "vpn",
     };
-    if active_mode == "socks" && args.boolean("socks-auth", false)? {
-        let username = args.get("socks-user", "");
-        let socks_password = args.get("socks-pass", "");
-        if username.is_empty() || socks_password.is_empty() {
+    let socks_mode = active_mode == "socks";
+    let socks_auth = args.boolean("socks-auth", false)?;
+    let socks_user = args.get("socks-user", "");
+    let socks_password = args.get("socks-pass", "");
+    if socks_mode && socks_auth {
+        if socks_user.is_empty() || socks_password.is_empty() {
             return Err("[SOCKS] Для авторизации нужны логин и пароль".to_owned());
         }
-        if username.as_bytes().len() > 255 || socks_password.as_bytes().len() > 255 {
+        if socks_user.as_bytes().len() > 255 || socks_password.as_bytes().len() > 255 {
             return Err("[SOCKS] Логин и пароль должны быть не длиннее 255 байт".to_owned());
         }
     }
@@ -269,10 +271,6 @@ async fn run() -> Result<(), String> {
         std::process::exit(1);
     }
 
-    if active_mode == "socks" {
-        return Err(format!("SOCKS5 userspace WireGuard/netstack on {socks_addr} is not yet ported"));
-    }
-
     let listen_addr = args.get("listen", "127.0.0.1:9000");
     let local_port = listen_addr.rsplit_once(':').map(|(_, port)| port.to_owned())
         .filter(|port| !port.is_empty()).unwrap_or_else(|| "9000".to_owned());
@@ -355,6 +353,7 @@ async fn run() -> Result<(), String> {
     let (config_tx, mut config_rx) = mpsc::channel::<String>(1);
     let config_dispatcher = Arc::clone(&dispatcher);
     let config_cancellation = cancellation.clone();
+    let socks_cancellation = config_cancellation.clone();
     let tun_fd_sock = args.get("tun-fd-sock", "");
     let config_task = tokio::spawn(async move {
         let Some(config) = config_rx.recv().await else { return };
@@ -401,6 +400,19 @@ async fn run() -> Result<(), String> {
             eprintln!("[КОНФИГ] Ошибка сохранения: {error}");
         } else {
             eprintln!("[КОНФИГ] Сохранён в wg-turn.conf");
+        }
+
+        if socks_mode {
+            if let Err(error) = rdtt::socks_wg::run_socks5_server(
+                &config,
+                &socks_addr,
+                socks_auth,
+                &socks_user,
+                &socks_password,
+                socks_cancellation,
+            ).await {
+                eprintln!("[SOCKS] Сервер остановлен: {error}");
+            }
         }
     });
 
