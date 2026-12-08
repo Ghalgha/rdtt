@@ -342,7 +342,7 @@ impl WrappedUdpListener {
         self.accepting.store(false, Ordering::Release);
         if let Ok(receiver) = self.accept_rx.lock() {
             while let Ok((connection, _)) = receiver.try_recv() {
-                connection.close();
+                <WrappedPacketConnection as crate::server_connections::PacketConnection>::close(&connection);
             }
         }
         if let Some(socket) = self.socket.as_ref() {
@@ -355,8 +355,8 @@ impl WrappedUdpListener {
         // Pion's listener close does not close already accepted packet
         // connections. The receive loop exits after the final peer closes.
         // Dropping the handle detaches that loop when active peers remain.
-        self.thread.take();
-        self.socket.take();
+        drop(self.thread.take());
+        drop(self.socket.take());
     }
 }
 
