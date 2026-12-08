@@ -317,7 +317,6 @@ impl AsyncWrite for TimedTcpStream {
         let result = Pin::new(&mut self.stream).poll_write(cx, buffer);
         if matches!(result, Poll::Ready(Ok(n)) if n > 0) {
             self.reset_read_deadline();
-            self.request_read_active = false;
         }
         result
     }
@@ -327,8 +326,9 @@ impl AsyncWrite for TimedTcpStream {
             return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "HTTP write timeout")));
         }
         let result = Pin::new(&mut self.stream).poll_flush(cx);
-        if result.is_ready() {
+        if matches!(result, Poll::Ready(Ok(()))) {
             self.reset_read_deadline();
+            self.request_read_active = false;
         }
         result
     }
