@@ -7,7 +7,7 @@ use rdtt::{
     turn_endpoint::{self, TurnParams},
 };
 use std::collections::BTreeMap;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::SocketAddr;
 use std::sync::atomic::AtomicI32;
 use std::sync::{Arc, mpsc as std_mpsc};
 use std::time::Duration;
@@ -85,8 +85,14 @@ fn usage() {
 }
 
 fn resolve_peer(value: &str) -> Result<SocketAddr, String> {
-    value.to_socket_addrs().map_err(|error| error.to_string())?
-        .next().ok_or_else(|| format!("peer address did not resolve: {value}"))
+    let (host, port) = turn_endpoint::split_host_port_default(value, "")
+        .map_err(|error| format!("peer address: {error}"))?;
+    let port = port.parse::<u16>()
+        .map_err(|error| format!("peer port: {error}"))?;
+    rdtt::dns_chain::resolve_host_port(&host, port)
+        .map_err(|error| error.to_string())?
+        .into_iter().next()
+        .ok_or_else(|| format!("peer address did not resolve: {value}"))
 }
 
 fn normalize_obfs(value: &str) -> String {
