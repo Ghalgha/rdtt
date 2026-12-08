@@ -27,11 +27,9 @@ pub fn normalize_doh_endpoint(raw: &str) -> Option<String> {
     if raw.is_empty() || !raw.to_ascii_lowercase().starts_with("https://") { return None; }
     let mut url = Url::parse(raw).ok()?;
     if url.scheme() != "https" || url.host_str().is_none() { return None; }
-    let path = url.path().trim().to_owned();
+    let path = url.path();
     if path.is_empty() || path == "/" {
         url.set_path("/dns-query");
-    } else {
-        url.set_path(&path);
     }
     url.set_query(None);
     url.set_fragment(None);
