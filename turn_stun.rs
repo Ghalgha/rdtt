@@ -92,6 +92,19 @@ impl Message {
         self.add(kind, value.as_bytes());
     }
 
+    pub fn add_text(&mut self, kind: u16, value: &str) -> Result<(), StunError> {
+        let maximum = match kind {
+            ATTR_USERNAME => 513,
+            ATTR_REALM | ATTR_NONCE => 763,
+            _ => return Err(StunError::InvalidAttribute("unsupported text attribute")),
+        };
+        if value.len() > maximum {
+            return Err(StunError::InvalidAttribute("text attribute exceeds maximum length"));
+        }
+        self.add_string(kind, value);
+        Ok(())
+    }
+
     pub fn add_u32(&mut self, kind: u16, value: u32) {
         self.add(kind, value.to_be_bytes());
     }
