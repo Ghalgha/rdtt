@@ -126,3 +126,29 @@ pub fn handle_auth(
     let _ = server_runtime::save_db_locked(db);
     AuthResult::Authorized
 }
+
+pub async fn handle_get_config_with_wg(
+    running: &crate::wireguard::RunningWireGuard,
+    device_id: &str,
+    password: &str,
+    client_port: &str,
+    dns: &str,
+) -> GetConfigResult {
+    let result = {
+        let mut db = server_runtime::runtime().db.lock().unwrap();
+        handle_get_config(
+            &mut db,
+            device_id,
+            password,
+            client_port,
+            dns,
+            &running.keys.server_public,
+        )
+    };
+
+    if let GetConfigResult::Config { device, .. } = &result {
+        let _ = crate::wireguard::upsert_peer(running, device).await;
+    }
+
+    result
+}
