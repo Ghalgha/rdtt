@@ -4,6 +4,30 @@ use std::net::SocketAddr;
 use std::time::Duration;
 use crate::wireguard_auth::{self, AuthResult, GetConfigResult};
 
+impl<T: PacketConnection> PacketConnection for std::sync::Arc<T> {
+    fn read_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        (**self).read_from(buffer)
+    }
+    fn write_to(&self, buffer: &[u8], address: SocketAddr) -> io::Result<usize> {
+        (**self).write_to(buffer, address)
+    }
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        (**self).local_addr()
+    }
+    fn set_deadline(&self, deadline: Option<Duration>) -> io::Result<()> {
+        (**self).set_deadline(deadline)
+    }
+    fn set_read_deadline(&self, deadline: Option<Duration>) -> io::Result<()> {
+        (**self).set_read_deadline(deadline)
+    }
+    fn set_write_deadline(&self, deadline: Option<Duration>) -> io::Result<()> {
+        (**self).set_write_deadline(deadline)
+    }
+    fn close(&self) {
+        (**self).close()
+    }
+}
+
 pub trait PacketConnection: Send + Sync {
     fn read_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)>;
     fn write_to(&self, buffer: &[u8], address: SocketAddr) -> io::Result<usize>;
