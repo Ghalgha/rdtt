@@ -330,3 +330,122 @@ pub async fn run_ping(
     let _ = session.close();
     result
 }
+
+
+#[derive(Clone, Debug)]
+pub struct ClientDiagReply {
+    pub nonce: String,
+    pub status: String,
+    pub listener: String,
+    pub proto: i32,
+    pub ports: Option<std::collections::BTreeMap<String, i32>>,
+}
+
+pub const CLIENT_DIAG_LARGE_SIZE: usize = 1100;
+pub const CLIENT_DIAG_PROBE_WINDOW: Duration = Duration::from_millis(3500);
+
+/// Decodes the dk= diagnostic token from the server link.
+pub fn parse_diag_token(token: &str) -> Result<Option<Vec<u8>>, String> {
+    use base64::Engine as _;
+    let token = token.trim().trim_end_matches('=');
+    if token.is_empty() {
+        return Ok(None);
+    }
+    let secret = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(token)
+        .map_err(|error| format!("ключ диагностики: {error}"))?;
+    if secret.len() != 32 {
+        return Err(format!("ключ диагностики: длина {} вместо 32", secret.len()));
+    }
+    Ok(Some(secret))
+}
+
+/// Derives the diagnostic packet key using the server's shared HKDF contract.
+pub fn derive_client_diag_key(secret: &[u8]) -> Result<[u8; crate::WRAP_KEY_LEN], String> {
+    crate::server_netdiag::derive_diag_key(secret)
+}
+
+/// Builds the QWDTT diagnostic request, padded to the requested packet size.
+pub fn build_client_diag_request(
+    nonce: &str,
+    pass_id: &str,
+    device: &str,
+    size: usize,
+    reply_size: usize,
+) -> Vec<u8> {
+    let request = crate::server_netdiag::DiagRequest {
+        nonce: nonce.to_owned(),
+        time: chrono::Utc::now().timestamp(),
+        pass_id: pass_id.to_owned(),
+        device: device.to_owned(),
+        reply_size: reply_size as i64,
+        pad: String::new(),
+    };
+    let mut body = serde_json::to_vec(&request).unwrap_or_default();
+    let mut output = [crate::server_netdiag::DIAG_REQUEST_MAGIC.as_bytes(), body.as_slice()].concat();
+    let needed = size.saturating_sub(output.len() + 9);
+    if needed > 0 {
+        let padded = crate::server_netdiag::DiagRequest {
+            pad: "0".repeat(needed),
+            ..request
+        };
+        body = serde_json::to_vec(&padded).unwrap_or_default();
+        output = [crate::server_netdiag::DIAG_REQUEST_MAGIC.as_bytes(), body.as_slice()].concat();
+    }
+    output
+}
+
+/// Parses a diagnostic response and verifies its protocol magic.
+pub fn parse_client_diag_reply(plain: &[u8]) -> Option<ClientDiagReply> {
+    let magic = crate::server_netdiag::DIAG_REPLY_MAGIC.as_bytes();
+    if plain.len() <= magic.len() || !plain.starts_with(magic) {
+        return None;
+    }
+    let reply: crate::server_netdiag::DiagReply =
+        serde_json::from_slice(&plain[magic.len()..]).ok()?;
+    if reply.nonce.is_empty() {
+        return None;
+    }
+    Some(ClientDiagReply {
+        nonce: reply.nonce,
+        status: reply.status,
+        listener: reply.listener,
+        proto: reply.proto,
+        ports: reply.ports,
+    })
+}
+
+/// Parses the supported dtls/direct/raw diagnostic listener ports.
+pub fn parse_client_diag_ports(value: &str) -> std::collections::BTreeMap<String, u16> {
+    let mut ports = std::collections::BTreeMap::new();
+    for item in value.split(',') {
+        let Some((name, raw_port)) = item.trim().split_once('=') else {
+            continue;
+        };
+        let name = name.trim().to_ascii_lowercase();
+        if !matches!(name.as_str(), "dtls" | "direct" | "raw") {
+            continue;
+        }
+        if let Ok(port) = raw_port.trim().parse::<u16>() {
+            if port > 0 {
+                ports.insert(name, port);
+            }
+        }
+    }
+    ports
+}
+
+/// Extracts a STUN Binding response transaction ID, including error responses.
+pub fn client_stun_response_txid(packet: &[u8]) -> Option<[u8; 12]> {
+    if packet.len() < 20 || packet[0] & 0xC0 != 0 {
+        return None;
+    }
+    let kind = u16::from_be_bytes([packet[0], packet[1]]);
+    if kind != 0x0101 && kind != 0x0111 {
+        return None;
+    }
+    if u32::from_be_bytes(packet[4..8].try_into().ok()?) != crate::turn_stun::MAGIC_COOKIE {
+        return None;
+    }
+    packet[8..20].try_into().ok()
+}
