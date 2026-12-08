@@ -167,6 +167,9 @@ impl WrappedUdpListener {
                 let mut plain = vec![0u8; 1600];
 
                 while !thread_stop.load(Ordering::Acquire) {
+                    while let Ok(remote) = close_rx.try_recv() {
+                        peers.remove(&remote);
+                    }
                     let (count, remote) = match thread_socket.recv_from(&mut wire) {
                         Ok(value) => value,
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock
