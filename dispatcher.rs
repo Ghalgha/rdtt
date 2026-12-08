@@ -286,23 +286,28 @@ impl Dispatcher {
                 state.chunk_start_time = now;
             }
 
-            if tun_file.is_some() && state.pinner.send(&state.workers, &packet, now) {
-                self.tun_sent_count.fetch_add(1, Ordering::SeqCst);
-                drop(state);
-                put_pkt_buf(packet);
-                continue;
-            }
+            let packet = if tun_file.is_some() {
+                match state.pinner.send(&state.workers, packet, now) {
+                    Ok(()) => {
+                        self.tun_sent_count.fetch_add(1, Ordering::SeqCst);
+                        drop(state);
+                        continue;
+                    }
+                    Err(packet) => packet,
+                }
+            } else {
+                packet
+            };
 
             if packet_size <= PRIO_THRESHOLD {
                 let index = state.rr_index % worker_count;
-                let mut sent = try_send(&state.workers[index].prio_ch, &packet);
-                if !sent {
-                    for offset in 1..worker_count {
-                        let alternative = (index + offset) % worker_count;
-                        if try_send(&state.workers[alternative].prio_ch, &packet) {
-                            sent = true;
-                            break;
-                        }
+                let mut pending = packet;
+                let mut sent = false;
+                for offset in 0..worker_count {
+                    let alternative = (index + offset) % worker_count;
+                    match state.workers[alternative].prio_ch.try_send(pending) {
+                        Ok(()) => { sent = true; break; }
+                        Err(TrySendError::Full(returned)) | Err(TrySendError::Disconnected(returned)) => pending = returned,
                     }
                 }
                 if sent {
@@ -310,9 +315,9 @@ impl Dispatcher {
                         self.tun_sent_count.fetch_add(1, Ordering::SeqCst);
                     }
                     drop(state);
-                    put_pkt_buf(packet);
                     continue;
                 }
+                let packet = pending;
             }
 
             let chunk = chunk_size_for(packet_size);
@@ -325,24 +330,28 @@ impl Dispatcher {
             }
 
             let index = state.rr_index % worker_count;
-            let mut sent = try_send(&state.workers[index].send_ch, &packet);
-            if sent {
-                state.rr_count += 1;
-                if state.rr_count >= chunk {
-                    state.rr_index = (index + 1) % worker_count;
-                    state.rr_count = 0;
-                    state.chunk_start_time = now;
-                }
-            } else {
-                for offset in 1..worker_count {
-                    let alternative = (index + offset) % worker_count;
-                    if try_send(&state.workers[alternative].send_ch, &packet) {
+            let mut pending = packet;
+            let mut sent = false;
+            for offset in 0..worker_count {
+                let alternative = (index + offset) % worker_count;
+                match state.workers[alternative].send_ch.try_send(pending) {
+                    Ok(()) => {
                         sent = true;
-                        state.rr_index = alternative;
-                        state.rr_count = 1;
-                        state.chunk_start_time = now;
+                        if offset == 0 {
+                            state.rr_count += 1;
+                            if state.rr_count >= chunk {
+                                state.rr_index = (index + 1) % worker_count;
+                                state.rr_count = 0;
+                                state.chunk_start_time = now;
+                            }
+                        } else {
+                            state.rr_index = alternative;
+                            state.rr_count = 1;
+                            state.chunk_start_time = now;
+                        }
                         break;
                     }
+                    Err(TrySendError::Full(returned)) | Err(TrySendError::Disconnected(returned)) => pending = returned,
                 }
             }
 
@@ -351,6 +360,7 @@ impl Dispatcher {
                     self.tun_sent_count.fetch_add(1, Ordering::SeqCst);
                 }
             } else {
+                put_pkt_buf(pending);
                 state.rr_index = (index + 1) % worker_count;
                 state.rr_count = 0;
                 if tun_file.is_some() {
@@ -423,13 +433,6 @@ impl Dispatcher {
             self.stats.total_bytes_down.fetch_add(packet.len() as i64, Ordering::SeqCst);
             put_pkt_buf(packet);
         }
-    }
-}
-
-fn try_send(sender: &Sender<Vec<u8>>, packet: &[u8]) -> bool {
-    match sender.try_send(packet.to_vec()) {
-        Ok(()) => true,
-        Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => false,
     }
 }
 
