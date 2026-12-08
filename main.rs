@@ -375,7 +375,7 @@ async fn run() -> Result<(), String> {
                     if config_cancellation.is_cancelled() { return; }
                     let path = tun_fd_sock.clone();
                     let _ = std::fs::remove_file(&path);
-                    let result = tokio::task::spawn_blocking(move || rdtt::tun_fd::recv_tun_fd(&path)).await;
+                    let result = tokio::task::spawn_blocking(move || rdtt::tun_fd::recv_tun_fd_timeout(&path, Duration::from_millis(200))).await;
                     match result {
                         Ok(Ok(file)) => {
                             config_dispatcher.attach_tun(Arc::new(file));
@@ -459,9 +459,9 @@ async fn run() -> Result<(), String> {
     }
 
     while groups.join_next().await.is_some() {}
-    drop(config_tx);
-    let _ = config_task.await;
     cancellation.cancel();
+    drop(config_tx);
+    let _ = tokio::time::timeout(Duration::from_secs(1), config_task).await;
     dispatcher.shutdown();
     let _ = stats_thread.join();
     eprintln!("[КЛИЕНТ] Все воркеры завершены");
