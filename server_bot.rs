@@ -444,12 +444,8 @@ async fn telegram_updates(
     let url = format!("https://api.telegram.org/bot{token}/getUpdates?timeout=60&offset={offset}");
     let mut response = client.get(url).send().await.map_err(|error| error.to_string())?;
     let mut bytes = Vec::new();
-    while bytes.len() < 4 * 1024 * 1024 {
-        match response.chunk().await {
-            Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
-            Ok(None) => break,
-            Err(error) => return Err(error.to_string()),
-        }
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        bytes.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&bytes).map_err(|error| error.to_string())
 }
