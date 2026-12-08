@@ -7,6 +7,7 @@ pub mod turn_tcp_conn;
 pub mod turn_stun;
 pub mod turn_transaction;
 pub mod turn_client;
+pub mod turn_session;
 
 pub const WRAP_KEY_LEN: usize = 32;
 pub mod server_keys;
