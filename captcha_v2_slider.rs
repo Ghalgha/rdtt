@@ -206,6 +206,10 @@ pub fn parse_slider_puzzle_v2(
     }
     let (size, swaps, attempts) = split_slider_steps_v2(&steps)?;
     use base64::Engine;
+    let raw_image: Vec<u8> = raw_image
+        .bytes()
+        .filter(|byte| *byte != b'\r' && *byte != b'\n')
+        .collect();
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(raw_image)
         .map_err(|e| SliderError(format!("decode slider image: {e}")))?;
