@@ -199,6 +199,24 @@ impl WrapPacketSession {
             .map_err(|error| format!("obfs wrap: {error}"))
     }
 
+    pub fn answer_diag_request(
+        &self,
+        listener: &str,
+        raw: &[u8],
+        payload: &[u8],
+        address: &str,
+    ) -> Option<Vec<u8>> {
+        let request = crate::server_netdiag::parse_diag_request(payload)?;
+        crate::server_netdiag::server_diag().answer_diag_probe(
+            listener,
+            raw,
+            &request,
+            &self.key,
+            &self.key_id,
+            address,
+        )
+    }
+
     pub fn key_id(&self) -> &str {
         &self.key_id
     }
