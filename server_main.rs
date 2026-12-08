@@ -7,6 +7,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use std::future::poll_fn;
 use std::io;
+use std::error::Error;
 use std::fs::File;
 use std::io::BufReader;
 use std::pin::Pin;
@@ -256,6 +257,7 @@ struct TimedTcpStream {
     read_deadline: Pin<Box<Sleep>>,
     request_read_deadline: Pin<Box<Sleep>>,
     request_read_active: bool,
+    request_read_timeout_enabled: bool,
 }
 
 impl TimedTcpStream {
@@ -265,7 +267,13 @@ impl TimedTcpStream {
             read_deadline: Box::pin(tokio::time::sleep(Duration::from_secs(30))),
             request_read_deadline: Box::pin(tokio::time::sleep(Duration::from_secs(10))),
             request_read_active: false,
+            request_read_timeout_enabled: true,
         }
+    }
+
+    fn disable_request_read_timeout(&mut self) {
+        self.request_read_timeout_enabled = false;
+        self.request_read_active = false;
     }
 
     fn reset_read_deadline(&mut self) {
@@ -287,14 +295,14 @@ impl AsyncRead for TimedTcpStream {
         if self.read_deadline.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "HTTP idle timeout")));
         }
-        if self.request_read_active && self.request_read_deadline.as_mut().poll(cx).is_ready() {
+        if self.request_read_timeout_enabled && self.request_read_active && self.request_read_deadline.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "HTTP request read timeout")));
         }
         let before = buffer.filled().len();
         let result = Pin::new(&mut self.stream).poll_read(cx, buffer);
         if result.is_ready() && buffer.filled().len() > before {
             self.reset_read_deadline();
-            if !self.request_read_active {
+            if self.request_read_timeout_enabled && !self.request_read_active {
                 self.reset_request_read_deadline();
                 self.request_read_active = true;
             }
@@ -451,6 +459,8 @@ struct H2RecvBody {
     stream: h2::RecvStream,
     data_done: bool,
     trailers_done: bool,
+    read_timed_out: bool,
+    read_deadline: Pin<Box<Sleep>>,
 }
 
 impl H2RecvBody {
@@ -459,19 +469,31 @@ impl H2RecvBody {
             stream,
             data_done: false,
             trailers_done: false,
+            read_timed_out: false,
+            read_deadline: Box::pin(tokio::time::sleep(Duration::from_secs(10))),
         }
     }
 }
 
 impl http_body::Body for H2RecvBody {
     type Data = Bytes;
-    type Error = h2::Error;
+    type Error = Box<dyn Error + Send + Sync>;
 
     fn poll_frame(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.as_mut().get_mut();
+        if this.read_timed_out || (this.data_done && this.trailers_done) {
+            return Poll::Ready(None);
+        }
+        if this.read_deadline.as_mut().poll(cx).is_ready() {
+            this.read_timed_out = true;
+            return Poll::Ready(Some(Err(Box::new(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "HTTP/2 request read timeout",
+            )))));
+        }
         if !this.data_done {
             match this.stream.poll_data(cx) {
                 Poll::Pending => return Poll::Pending,
@@ -497,7 +519,7 @@ impl http_body::Body for H2RecvBody {
                 }
                 Poll::Ready(Err(error)) => {
                     this.trailers_done = true;
-                    Poll::Ready(Some(Err(error)))
+                    Poll::Ready(Some(Err(Box::new(error))))
                 }
             }
         } else {
@@ -506,7 +528,7 @@ impl http_body::Body for H2RecvBody {
     }
 
     fn is_end_stream(&self) -> bool {
-        self.trailers_done || self.stream.is_end_stream()
+        self.read_timed_out || self.trailers_done || self.stream.is_end_stream()
     }
 }
 
@@ -698,6 +720,7 @@ async fn serve_admin_api(
             };
             let is_h2 = tls_stream.get_ref().1.alpn_protocol() == Some(b"h2".as_slice());
             if is_h2 {
+                tls_stream.get_mut().0.disable_request_read_timeout();
                 tokio::select! {
                     _ = cancellation.cancelled() => {},
                     result = serve_admin_h2(tls_stream, app, remote, cancellation.clone()) => {
