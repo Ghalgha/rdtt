@@ -1,10 +1,11 @@
 use std::collections::HashMap;
+use bytes::Bytes;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use std::future::Future;
+use std::future::{poll_fn, Future};
 use std::io;
 use std::fs::File;
 use std::io::BufReader;
@@ -17,10 +18,8 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, Response};
 use http_body::Frame;
-use std::error::Error;
 use tower::Service;
-use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use hyper_util::server::conn::auto::Builder as AutoConnectionBuilder;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::{Instant, Sleep};
 use tokio_rustls::TlsAcceptor;
@@ -409,94 +408,6 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for HttpWriteTimeoutStream<S> {
     }
 }
 
-struct Http2WriteTimeoutService<S> {
-    inner: S,
-}
-
-impl<S> Http2WriteTimeoutService<S> {
-    fn new(inner: S) -> Self {
-        Self { inner }
-    }
-}
-
-struct Http2WriteTimeoutBody<B> {
-    body: Pin<Box<B>>,
-    deadline: Instant,
-    timer: Pin<Box<Sleep>>,
-}
-
-impl<B> http_body::Body for Http2WriteTimeoutBody<B>
-where
-    B: http_body::Body + Send + 'static,
-    B::Data: Send,
-    B::Error: Error + Send + Sync + 'static,
-{
-    type Data = B::Data;
-    type Error = Box<dyn Error + Send + Sync>;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        if Instant::now() >= self.deadline {
-            return Poll::Ready(Some(Err(Box::new(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "HTTP/2 stream write timeout",
-            )))));
-        }
-        match self.body.as_mut().poll_frame(cx) {
-            Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(Box::new(error)))),
-            Poll::Ready(Some(Ok(frame))) => Poll::Ready(Some(Ok(frame))),
-            Poll::Ready(None) => Poll::Ready(None),
-            Poll::Pending => match self.timer.as_mut().poll(cx) {
-                Poll::Ready(()) => Poll::Ready(Some(Err(Box::new(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "HTTP/2 stream write timeout",
-                ))))),
-                Poll::Pending => Poll::Pending,
-            }
-        }
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.body.is_end_stream()
-    }
-
-    fn size_hint(&self) -> http_body::SizeHint {
-        self.body.size_hint()
-    }
-}
-
-impl<S> Service<Request<Body>> for Http2WriteTimeoutService<S>
-where
-    S: Service<Request<Body>, Response = Response<Body>> + Send + 'static,
-    S::Future: Send + 'static,
-    S::Error: Error + Send + Sync + 'static,
-{
-    type Response = Response<Http2WriteTimeoutBody<Body>>;
-    type Error = Box<dyn Error + Send + Sync>;
-    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
-
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.inner.poll_ready(cx).map_err(|error| Box::new(error) as Self::Error)
-    }
-
-    fn call(&mut self, request: Request<Body>) -> Self::Future {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let future = self.inner.call(request);
-        Box::pin(async move {
-            let response = tokio::time::timeout_at(deadline, future).await
-                .map_err(|_| Box::new(io::Error::new(io::ErrorKind::TimedOut, "HTTP/2 stream write timeout")) as Self::Error)?
-                .map_err(|error| Box::new(error) as Self::Error)?;
-            Ok(response.map(|body| Http2WriteTimeoutBody {
-                body: Box::pin(body),
-                deadline,
-                timer: Box::pin(tokio::time::sleep_until(deadline)),
-            }))
-        })
-    }
-}
-
 async fn serve_profile_api(
     address: SocketAddr,
     cancellation: CancellationToken,
@@ -533,6 +444,197 @@ async fn serve_profile_api(
                 }
             }
         });
+    }
+}
+
+struct H2RecvBody {
+    stream: h2::RecvStream,
+    data_done: bool,
+    trailers_done: bool,
+}
+
+impl H2RecvBody {
+    fn new(stream: h2::RecvStream) -> Self {
+        Self {
+            stream,
+            data_done: false,
+            trailers_done: false,
+        }
+    }
+}
+
+impl http_body::Body for H2RecvBody {
+    type Data = Bytes;
+    type Error = h2::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let this = self.as_mut().get_mut();
+        if !this.data_done {
+            match this.stream.poll_data(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Some(Ok(data))) => {
+                    let _ = this.stream.flow_control().release_capacity(data.len());
+                    return Poll::Ready(Some(Ok(Frame::data(data))));
+                }
+                Poll::Ready(Some(Err(error))) => return Poll::Ready(Some(Err(error))),
+                Poll::Ready(None) => this.data_done = true,
+            }
+        }
+
+        if !this.trailers_done {
+            match this.stream.poll_trailers(cx) {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(Ok(Some(trailers))) => {
+                    this.trailers_done = true;
+                    Poll::Ready(Some(Ok(Frame::trailers(trailers))))
+                }
+                Poll::Ready(Ok(None)) => {
+                    this.trailers_done = true;
+                    Poll::Ready(None)
+                }
+                Poll::Ready(Err(error)) => {
+                    this.trailers_done = true;
+                    Poll::Ready(Some(Err(error)))
+                }
+            }
+        } else {
+            Poll::Ready(None)
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.trailers_done || self.stream.is_end_stream()
+    }
+}
+
+async fn send_h2_data(
+    stream: &mut h2::SendStream<Bytes>,
+    mut data: Bytes,
+) -> Result<(), String> {
+    while !data.is_empty() {
+        stream.reserve_capacity(data.len());
+        let capacity = poll_fn(|cx| stream.poll_capacity(cx)).await
+            .ok_or_else(|| "HTTP/2 send stream closed".to_string())?
+            .map_err(|error| error.to_string())?;
+        if capacity == 0 {
+            continue;
+        }
+        let length = capacity.min(data.len());
+        stream.send_data(data.split_to(length), false)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+async fn send_h2_response_body(
+    body: Body,
+    stream: &mut h2::SendStream<Bytes>,
+) -> Result<(), String> {
+    let mut body = Box::pin(body);
+    loop {
+        match poll_fn(|cx| body.as_mut().poll_frame(cx)).await {
+            None => {
+                stream.send_data(Bytes::new(), true)
+                    .map_err(|error| error.to_string())?;
+                return Ok(());
+            }
+            Some(Err(error)) => return Err(error.to_string()),
+            Some(Ok(frame)) => match frame.into_data() {
+                Ok(data) => send_h2_data(stream, data).await?,
+                Err(frame) => match frame.into_trailers() {
+                    Ok(trailers) => {
+                        stream.send_trailers(trailers)
+                            .map_err(|error| error.to_string())?;
+                        return Ok(());
+                    }
+                    Err(_) => {}
+                },
+            },
+        }
+    }
+}
+
+async fn handle_admin_h2_stream(
+    request: http::Request<h2::RecvStream>,
+    mut respond: h2::server::SendResponse<Bytes>,
+    app: Router,
+    remote: SocketAddr,
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (parts, request_body) = request.into_parts();
+    let mut request = Request::from_parts(parts, Body::new(H2RecvBody::new(request_body)));
+    request.extensions_mut().insert(ConnectInfo(remote));
+
+    let mut service = app;
+    let response = tokio::time::timeout_at(deadline, async {
+        poll_fn(|cx| service.poll_ready(cx)).await?;
+        service.call(request).await
+    }).await;
+
+    let response = match response {
+        Ok(Ok(response)) => response,
+        _ => {
+            respond.send_reset(h2::Reason::INTERNAL_ERROR);
+            return;
+        }
+    };
+
+    if Instant::now() >= deadline {
+        respond.send_reset(h2::Reason::INTERNAL_ERROR);
+        return;
+    }
+
+    let (parts, body) = response.into_parts();
+    let end_stream = body.is_end_stream();
+    let response = Response::from_parts(parts, ());
+    let mut send_stream = match respond.send_response(response, end_stream) {
+        Ok(stream) => stream,
+        Err(_) => return,
+    };
+
+    if end_stream {
+        return;
+    }
+
+    if tokio::time::timeout_at(
+        deadline,
+        send_h2_response_body(body, &mut send_stream),
+    ).await.is_err_or(|result| result.is_err()) {
+        send_stream.send_reset(h2::Reason::INTERNAL_ERROR);
+    }
+}
+
+async fn serve_admin_h2<T>(
+    io: T,
+    app: Router,
+    remote: SocketAddr,
+    cancellation: CancellationToken,
+) -> Result<(), String>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let mut builder = h2::server::Builder::new();
+    builder.max_header_list_size(16 * 1024);
+    let mut connection = builder.handshake(io).await
+        .map_err(|error| format!("HTTP/2 handshake: {error}"))?;
+
+    loop {
+        tokio::select! {
+            _ = cancellation.cancelled() => return Ok(()),
+            accepted = connection.accept() => match accepted {
+                Some(Ok((request, respond))) => {
+                    let app = app.clone();
+                    tokio::spawn(async move {
+                        handle_admin_h2_stream(request, respond, app, remote).await;
+                    });
+                }
+                Some(Err(error)) => return Err(format!("HTTP/2 connection: {error}")),
+                None => return Ok(()),
+            }
+        }
     }
 }
 
@@ -593,23 +695,33 @@ async fn serve_admin_api(
                     }
                 }
             };
-            let service = app.layer(axum::Extension(ConnectInfo(remote)));
-            let service = Http2WriteTimeoutService::new(service);
-            let mut builder = AutoConnectionBuilder::new(TokioExecutor::new());
-            builder.http1()
-                .timer(TokioTimer::new())
-                .header_read_timeout(Duration::from_secs(5))
-                .max_header_size(16 * 1024)
-                .keep_alive(true);
-            builder.http2().timer(TokioTimer::new());
-            tokio::select! {
-                _ = cancellation.cancelled() => {},
-                result = builder.serve_connection_with_upgrades(
-                    TokioIo::new(HttpWriteTimeoutStream::new(tls_stream)),
-                    TowerToHyperService::new(service),
-                ) => {
-                    if let Err(error) = result {
-                        eprintln!("[ADMIN API] [ERR] connection: {error}");
+            let is_h2 = tls_stream.get_ref().1.alpn_protocol() == Some(b"h2".as_slice());
+            if is_h2 {
+                tokio::select! {
+                    _ = cancellation.cancelled() => {},
+                    result = serve_admin_h2(tls_stream, app, remote, cancellation.clone()) => {
+                        if let Err(error) = result {
+                            eprintln!("[ADMIN API] [ERR] connection: {error}");
+                        }
+                    }
+                }
+            } else {
+                let service = app.layer(axum::Extension(ConnectInfo(remote)));
+                let mut builder = hyper::server::conn::http1::Builder::new();
+                builder
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(Duration::from_secs(5))
+                    .max_headers(100)
+                    .keep_alive(true);
+                tokio::select! {
+                    _ = cancellation.cancelled() => {},
+                    result = builder.serve_connection(
+                        TokioIo::new(HttpWriteTimeoutStream::new(tls_stream)),
+                        TowerToHyperService::new(service),
+                    ) => {
+                        if let Err(error) = result {
+                            eprintln!("[ADMIN API] [ERR] connection: {error}");
+                        }
                     }
                 }
             }
