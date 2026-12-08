@@ -1,7 +1,7 @@
 use std::io::{self, Read, Write};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rand::RngCore;
@@ -364,7 +364,7 @@ where
                 let size = match reader_conn.read_packet(&mut buffer) {
                     Ok(size) => size,
                     Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
-                    Err(error) if reader_cancel.is_cancelled() => return,
+                    Err(_error) if reader_cancel.is_cancelled() => return,
                     Err(error) => {
                         report_session_error(&reader_error, &reader_cancel, format!("transport reader: {error}"));
                         return;
