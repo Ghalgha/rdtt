@@ -1,10 +1,13 @@
+use std::io::{self, Read, Write};
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 
 use crate::creds_teams_store::TurnCredentials;
+use crate::obfs::{self, ObfsConfig, ReplayWindow};
+use crate::rtp_streams::{ObfsState, obfs_has_extension, obfs_peer_accepts_dual};
 use crate::turn_client::{TurnClient, TurnError, TurnRelay};
 use crate::turn_endpoint::{allocate_turn_relay, TurnParams};
 
@@ -29,8 +32,99 @@ impl std::error::Error for TurnSessionError {}
 
 pub struct TurnSession {
     client: Arc<TurnClient>,
-    relay: TurnRelay,
+    relay: Arc<TurnRelay>,
 }
+
+
+pub struct TurnObfsConn {
+    relay: Arc<TurnRelay>,
+    peer: SocketAddr,
+    key: Vec<u8>,
+    config: ObfsConfig,
+    write_state: Mutex<ObfsState>,
+    replay: ReplayWindow,
+}
+
+impl TurnObfsConn {
+    pub fn local_addr(&self) -> SocketAddr {
+        self.relay.local_addr()
+    }
+
+    pub fn remote_addr(&self) -> SocketAddr {
+        self.peer
+    }
+
+    pub fn set_deadline(&self, deadline: Option<Instant>) {
+        self.relay.set_read_deadline(deadline);
+    }
+
+    pub fn set_read_deadline(&self, deadline: Option<Instant>) {
+        self.relay.set_read_deadline(deadline);
+    }
+
+    pub fn set_write_deadline(&self, _deadline: Option<Instant>) {}
+}
+
+impl Read for TurnObfsConn {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        let mut wire = vec![0u8; buffer.len() + 128];
+        loop {
+            let (size, _) = self.relay.read_from(&mut wire, None).map_err(turn_io_error)?;
+            let packet = &wire[..size];
+            if !obfs::is_rtp_packet(packet) {
+                continue;
+            }
+            let plaintext_size = match obfs::unwrap_packet(&self.key, packet, buffer) {
+                Ok(size) => size,
+                Err(_) => continue,
+            };
+            if !self.replay.accept(&self.key, packet) {
+                continue;
+            }
+            if obfs_has_extension(packet) {
+                let mut state = self.write_state.lock().unwrap_or_else(|e| e.into_inner());
+                state.enable_extension();
+                if self.config.unified
+                    && obfs_peer_accepts_dual(packet)
+                    && state.enable_dual(&self.key, self.config.ssrc)
+                {
+                    // The Go path enables the paired audio/video stream here.
+                }
+            }
+            return Ok(plaintext_size);
+        }
+    }
+}
+
+impl Write for TurnObfsConn {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let wrapped = {
+            let mut state = self.write_state.lock().unwrap_or_else(|e| e.into_inner());
+            obfs::wrap_packet(&self.key, buffer, &self.config, &mut state)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+        };
+        self.relay.write_to(&wrapped, self.peer).map_err(turn_io_error)?;
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn turn_io_error(error: TurnError) -> io::Error {
+    let kind = match &error {
+        TurnError::ReadTimeout => io::ErrorKind::TimedOut,
+        TurnError::Closed => io::ErrorKind::BrokenPipe,
+        TurnError::Io(inner) => inner.kind(),
+        _ => io::ErrorKind::InvalidData,
+    };
+    io::Error::new(kind, error.to_string())
+}
+
 
 impl TurnSession {
     pub async fn connect<F, Fut>(
@@ -82,7 +176,7 @@ impl TurnSession {
 
         Ok(Self {
             client: allocation.0,
-            relay: allocation.1,
+            relay: Arc::new(allocation.1),
         })
     }
 
@@ -92,6 +186,28 @@ impl TurnSession {
 
     pub fn relay(&self) -> &TurnRelay {
         &self.relay
+    }
+
+    pub fn obfs_direct_conn(
+        &self,
+        key: Vec<u8>,
+        mode: &str,
+        peer: SocketAddr,
+    ) -> Result<TurnObfsConn, String> {
+        if key.len() != crate::WRAP_KEY_LEN {
+            return Err(format!("obfs: key must be {} bytes", crate::WRAP_KEY_LEN));
+        }
+        let config = obfs::new_obfs_config(mode)?;
+        let mut write_state = ObfsState::new().map_err(|error| error.to_string())?;
+        write_state.offer_extension();
+        Ok(TurnObfsConn {
+            relay: Arc::clone(&self.relay),
+            peer,
+            key,
+            config,
+            write_state: Mutex::new(write_state),
+            replay: ReplayWindow::default(),
+        })
     }
 
     pub fn start_binding_keepalive(
