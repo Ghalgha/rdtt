@@ -180,6 +180,7 @@ mod tests {
 /// client command line. The returned structure is the shared cache value used
 /// by WorkerGroup and RunSession.
 pub async fn fetch_turn_credentials(
+    cancellation: CancellationToken,
     link: String,
     stream_id: i64,
 ) -> Result<TurnCredentials, String> {
@@ -188,8 +189,7 @@ pub async fn fetch_turn_credentials(
     let (username, password, server_addrs, expires_at) =
         match crate::vk_account::get_vk_auth_mode().as_str() {
             crate::vk_account::VK_AUTH_MODE_TEAMS => {
-                let credentials = crate::creds_teams::fetch_teams_credentials(&link, stream_id).await?;
-                return Ok(credentials);
+                return crate::creds_teams::fetch_teams_credentials(&link, stream_id).await;
             }
             "account" => {
                 let account_link = link.clone();
@@ -208,7 +208,7 @@ pub async fn fetch_turn_credentials(
             }
             _ => {
                 let (username, password, urls) = crate::credentials::fetch_serialized(
-                    &CancellationToken::new(),
+                    &cancellation,
                     || async {
                         crate::vk_calls::get_vk_creds_via_vk_calls_path(&link, stream_id)
                             .await
@@ -245,20 +245,22 @@ pub fn parse_hashes(raw: &str) -> Vec<String> {
     crate::group::parse_hashes(raw)
 }
 
-
 /// Returns cached TURN credentials or fetches and stores a fresh set.
 pub async fn get_turn_credentials(
-    cancellation: &CancellationToken,
+    cancellation: CancellationToken,
     link: &str,
     stream_id: i64,
 ) -> Result<TurnCredentials, String> {
-    let owned_link = link.to_owned();
+    let fetch_cancellation = cancellation.clone();
     crate::credentials::get_or_refresh_credentials(
-        cancellation,
+        &cancellation,
         stream_id,
         link,
-        move |requested_link, requested_stream| async move {
-            fetch_turn_credentials(cancellation, requested_link, requested_stream).await
+        move |requested_link, requested_stream| {
+            let cancellation = fetch_cancellation.clone();
+            async move {
+                fetch_turn_credentials(cancellation, requested_link, requested_stream).await
+            }
         },
     )
     .await
