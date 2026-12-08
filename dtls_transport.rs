@@ -147,27 +147,30 @@ impl DtlsIo {
 
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         if pending.is_empty() {
-            let deadline = *self.read_deadline.lock().unwrap_or_else(|e| e.into_inner());
             let mut incoming = self.incoming.lock().unwrap_or_else(|e| e.into_inner());
-            let message = match deadline {
-                Some(deadline) => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        return Err(io::Error::new(io::ErrorKind::TimedOut, "DTLS read timeout"));
-                    }
-                    match incoming.recv_timeout(remaining) {
-                        Ok(message) => message,
-                        Err(RecvTimeoutError::Timeout) => {
+            let message = loop {
+                let deadline = *self.read_deadline.lock().unwrap_or_else(|e| e.into_inner());
+                let timeout = match deadline {
+                    Some(deadline) => {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
                             return Err(io::Error::new(io::ErrorKind::TimedOut, "DTLS read timeout"));
                         }
-                        Err(RecvTimeoutError::Disconnected) => {
-                            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "DTLS connection closed"));
+                        remaining.min(RECEIVE_POLL)
+                    }
+                    None => RECEIVE_POLL,
+                };
+                match incoming.recv_timeout(timeout) {
+                    Ok(message) => break message,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                            return Err(io::Error::new(io::ErrorKind::TimedOut, "DTLS read timeout"));
                         }
                     }
+                    Err(RecvTimeoutError::Disconnected) => {
+                        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "DTLS connection closed"));
+                    }
                 }
-                None => incoming.recv().map_err(|_| {
-                    io::Error::new(io::ErrorKind::UnexpectedEof, "DTLS connection closed")
-                })?,
             };
             match message {
                 Ok(data) => pending.extend(data),
