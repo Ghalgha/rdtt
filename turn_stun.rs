@@ -25,6 +25,7 @@ pub const ATTR_REQUESTED_TRANSPORT: u16 = 0x0019;
 pub const ATTR_DONT_FRAGMENT: u16 = 0x001a;
 pub const ATTR_RESERVATION_TOKEN: u16 = 0x0022;
 pub const ATTR_XOR_MAPPED_ADDRESS: u16 = 0x0020;
+pub const ATTR_CONNECTION_ID: u16 = 0x002a;
 pub const ATTR_FINGERPRINT: u16 = 0x8028;
 
 pub const METHOD_BINDING: u16 = 0x001;
@@ -159,6 +160,9 @@ impl Message {
     }
 
     pub fn add_long_term_integrity(&mut self, username: &str, realm: &str, password: &str) -> Result<(), StunError> {
+        if self.attributes.iter().any(|a| a.kind == ATTR_FINGERPRINT) {
+            return Err(StunError::InvalidAttribute("FINGERPRINT precedes MESSAGE-INTEGRITY"));
+        }
         let key = long_term_key(username, realm, password);
         let mut raw = self.encode()?;
         let final_len = raw.len() + 24;
@@ -268,6 +272,65 @@ pub fn decode_xor_address(value: &[u8], transaction_id: &[u8; 12]) -> Result<Soc
     }
 }
 
+
+pub fn requested_transport(protocol: u8) -> [u8; 4] {
+    [protocol, 0, 0, 0]
+}
+
+pub fn requested_address_family(ipv6: bool) -> [u8; 4] {
+    [if ipv6 { 2 } else { 1 }, 0, 0, 0]
+}
+
+pub fn even_port(reserve_next_port: bool) -> [u8; 1] {
+    [if reserve_next_port { 0x80 } else { 0 }]
+}
+
+pub fn channel_number(channel: u16) -> [u8; 4] {
+    let mut value = [0u8; 4];
+    value[..2].copy_from_slice(&channel.to_be_bytes());
+    value
+}
+
+pub fn decode_channel_number(value: &[u8]) -> Result<u16, StunError> {
+    if value.len() != 4 { return Err(StunError::InvalidAttribute("CHANNEL-NUMBER length")); }
+    let channel = u16::from_be_bytes([value[0], value[1]]);
+    if !(0x4000..=0x7fff).contains(&channel) {
+        return Err(StunError::InvalidAttribute("CHANNEL-NUMBER range"));
+    }
+    Ok(channel)
+}
+
+pub fn encode_error_code(code: u16, reason: &str) -> Result<Vec<u8>, StunError> {
+    if !(300..=699).contains(&code) { return Err(StunError::InvalidAttribute("ERROR-CODE value")); }
+    let mut value = vec![0, 0, ((code / 100) & 0x07) as u8, (code % 100) as u8];
+    value.extend_from_slice(reason.as_bytes());
+    Ok(value)
+}
+
+pub fn decode_error_code(value: &[u8]) -> Result<(u16, String), StunError> {
+    if value.len() < 4 || value[0] != 0 || value[1] != 0 || value[2] & 0xf8 != 0 {
+        return Err(StunError::InvalidAttribute("ERROR-CODE format"));
+    }
+    let code = (value[2] as u16) * 100 + value[3] as u16;
+    let reason = String::from_utf8(value[4..].to_vec())
+        .map_err(|_| StunError::InvalidAttribute("ERROR-CODE reason"))?;
+    Ok((code, reason))
+}
+
+pub fn decode_requested_transport(value: &[u8]) -> Result<u8, StunError> {
+    if value.len() != 4 || value[1..] != [0, 0, 0] {
+        return Err(StunError::InvalidAttribute("REQUESTED-TRANSPORT format"));
+    }
+    Ok(value[0])
+}
+
+pub fn decode_requested_address_family(value: &[u8]) -> Result<u8, StunError> {
+    if value.len() != 4 || value[1..] != [0, 0, 0] || !matches!(value[0], 1 | 2) {
+        return Err(StunError::InvalidAttribute("REQUESTED-ADDRESS-FAMILY format"));
+    }
+    Ok(value[0])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,6 +363,17 @@ mod tests {
             let id = [0x42; 12];
             assert_eq!(decode_xor_address(&encode_xor_address(addr, &id), &id).unwrap(), addr);
         }
+    }
+
+    #[test]
+    fn turn_attribute_wire_formats() {
+        assert_eq!(requested_transport(17), [17, 0, 0, 0]);
+        assert_eq!(requested_address_family(true), [2, 0, 0, 0]);
+        assert_eq!(even_port(true), [0x80]);
+        assert_eq!(decode_channel_number(&channel_number(0x4001)).unwrap(), 0x4001);
+        assert_eq!(decode_error_code(&encode_error_code(438, "Stale Nonce").unwrap()).unwrap(), (438, "Stale Nonce".into()));
+        assert_eq!(decode_requested_transport(&[17, 0, 0, 0]).unwrap(), 17);
+        assert_eq!(decode_requested_address_family(&[2, 0, 0, 0]).unwrap(), 2);
     }
 
     #[test]
