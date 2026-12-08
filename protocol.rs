@@ -38,7 +38,7 @@ pub fn send_auth<C: ProtocolConn>(conn: &mut C, device_id: &str, password: &str)
 
 pub fn request_raw_config<C: ProtocolConn>(
     conn: &mut C, device_id: &str, password: &str
-) -> Result<(String, String, i64), String> {
+) -> Result<(String, String, isize), String> {
     let payload = format!("GETCONF_RAW:{device_id}|{password}");
     conn.write_all(payload.as_bytes()).map_err(|e| format!("отправка GETCONF_RAW: {e}"))?;
     conn.set_read_timeout(Some(Duration::from_secs(45)))
@@ -67,7 +67,7 @@ pub fn request_raw_config<C: ProtocolConn>(
     if parts.next().is_some() {
         return Err(format!("некорректный формат RAWCONF: {response:?}"));
     }
-    let mtu = mtu_text.trim().parse::<i64>()
+    let mtu = mtu_text.trim().parse::<isize>()
         .map_err(|_| format!("некорректный MTU в RAWCONF: {mtu_text:?}"))?;
     Ok((ip, dns, mtu))
 }
