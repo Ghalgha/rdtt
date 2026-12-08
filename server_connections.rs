@@ -485,4 +485,37 @@ mod tests {
             device_id: "device-1".into(), password: "secret".into(),
         });
     }
+
+    #[test]
+    fn ready_packet_replies_then_waits_for_tunnel_data() {
+        assert_eq!(
+            handle_post_config_packet("device-1", "secret", b"READY"),
+            ConnectionAction::ReplyAndAwaitPacket {
+                reply: b"READY_OK".to_vec(),
+                device_id: "device-1".into(),
+                password: "secret".into(),
+                timeout_secs: 600,
+            }
+        );
+    }
+
+    #[test]
+    fn first_tunnel_packet_is_preserved() {
+        assert_eq!(
+            handle_post_config_packet("device-1", "secret", &[1, 2, 3]),
+            ConnectionAction::Tunnel {
+                device_id: "device-1".into(),
+                password: "secret".into(),
+                first_packet: vec![1, 2, 3],
+            }
+        );
+    }
+
+    #[test]
+    fn unauthenticated_post_config_packet_closes() {
+        assert_eq!(
+            handle_post_config_packet("device-1", "", &[1]),
+            ConnectionAction::Close
+        );
+    }
 }
