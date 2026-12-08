@@ -430,3 +430,74 @@ mod dual_stream_tests {
         session.close();
     }
 }
+
+
+#[cfg(test)]
+mod released_client_compatibility_tests {
+    use super::*;
+    use crate::obfs::{new_obfs_config, new_obfs_state, wrap_packet};
+    use crate::rtp_streams::build_nonce;
+    use crate::wrap::derive_wrap_key;
+    use chacha20poly1305::{
+        ChaCha20Poly1305, Key, Nonce, Tag,
+        aead::{AeadInPlace, KeyInit},
+    };
+
+    fn released_client_unwrap(key: &[u8], wire: &[u8], dst: &mut [u8]) -> Result<usize, String> {
+        if wire.len() < 13 || wire[0] >> 6 != 2 {
+            return Err("invalid RTP packet".to_owned());
+        }
+        let header_len = if wire[0] & 0x10 != 0 { 24 } else { 12 };
+        if wire.len() < header_len + 1 {
+            return Err("short RTP extension".to_owned());
+        }
+        let mut payload_end = wire.len();
+        if wire[0] & 0x20 != 0 {
+            let padding = usize::from(wire[wire.len() - 1]);
+            if padding == 0 || padding > payload_end - header_len {
+                return Err("invalid RTP padding".to_owned());
+            }
+            payload_end -= padding;
+        }
+        let encrypted_len = payload_end - header_len;
+        if encrypted_len <= 16 {
+            return Err("missing encrypted payload".to_owned());
+        }
+        let plain_len = encrypted_len - 16;
+        if plain_len > dst.len() {
+            return Err("destination too small".to_owned());
+        }
+        let sequence = u16::from_be_bytes(wire[2..4].try_into().unwrap());
+        let timestamp = u32::from_be_bytes(wire[4..8].try_into().unwrap());
+        let ssrc = u32::from_be_bytes(wire[8..12].try_into().unwrap());
+        let nonce = build_nonce(ssrc, sequence, timestamp);
+        let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
+        let mut plain = wire[header_len..header_len + plain_len].to_vec();
+        cipher
+            .decrypt_in_place_detached(
+                Nonce::from_slice(&nonce),
+                &wire[..header_len],
+                &mut plain,
+                Tag::from_slice(&wire[header_len + plain_len..payload_end]),
+            )
+            .map_err(|error| error.to_string())?;
+        dst[..plain_len].copy_from_slice(&plain);
+        Ok(plain_len)
+    }
+
+    #[test]
+    fn extension_packets_remain_readable_by_released_clients() {
+        let key = derive_wrap_key("released-client").unwrap();
+        let config = new_obfs_config("video").unwrap();
+        let mut state = new_obfs_state().unwrap();
+        state.enable_extension();
+        let mut plain = vec![0u8; 2048];
+
+        for index in 0..1000 {
+            let payload = vec![index as u8; 1 + index % 1500];
+            let wire = wrap_packet(&key, &payload, &config, &mut state).unwrap();
+            let size = released_client_unwrap(&key, &wire, &mut plain).unwrap();
+            assert_eq!(&plain[..size], payload.as_slice(), "packet {index}");
+        }
+    }
+}
