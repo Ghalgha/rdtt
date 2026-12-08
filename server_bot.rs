@@ -318,13 +318,12 @@ async fn handle_callback(
     if let Some(password) = data.strip_prefix("deact_") {
         let entry = {
             let mut db = crate::server_runtime::runtime().db.lock().unwrap();
-            let Some(entry) = db.passwords.get_mut(password) else {
-                None
-            };
-            if let Some(entry) = entry {
+            if let Some(entry) = db.passwords.get_mut(password) {
                 entry.is_deactivated = true;
                 Some(entry.clone())
-            } else { None }
+            } else {
+                None
+            }
         };
         if let Some(entry) = entry {
             crate::credential_connections::disconnect_credential_connections(password);
