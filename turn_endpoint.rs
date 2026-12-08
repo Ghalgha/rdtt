@@ -156,7 +156,7 @@ pub fn connect_turn_client(
         .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "TURN address did not resolve"))?;
     let conn = dial_turn_conn(target, TURN_DIAL_TIMEOUT)?;
     let mut config = crate::turn_client::TurnClientConfig::new(server_addr, username, password);
-    config.requested_address_family = requested_address_family;
+    config.requested_address_family = requested_address_family.or(Some(if server_addr.is_ipv4() { 1 } else { 2 }));
     let client = crate::turn_client::TurnClient::new(conn, config);
     client.listen()?;
     Ok(client)
