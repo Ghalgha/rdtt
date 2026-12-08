@@ -75,6 +75,31 @@ mod tests {
         assert_eq!(account_worker_plan(0, 3, 2), (1, 3));
     }
 
+
+    #[test]
+    fn account_worker_plan_matches_all_source_cases() {
+        let cases = [
+            ("default 8 workers across 5 hashes", 40, 8, 5, 40, 8),
+            ("requested count exceeds quota", 162, 8, 5, 40, 8),
+            ("maximum 10 per hash", 60, 10, 6, 60, 10),
+            ("per-hash limit is capped at 10", 100, 15, 3, 30, 10),
+            ("legacy application without flag", 4, 0, 2, 4, 8),
+            ("one hash", 50, 8, 1, 8, 8),
+            ("fewer workers than group size", 3, 3, 1, 3, 3),
+            ("zero requested workers", 0, 8, 3, 1, 8),
+            ("no hashes", 20, 8, 0, 8, 8),
+            ("negative per-hash limit", 9, -1, 2, 9, 8),
+        ];
+
+        for (name, requested, per_hash, hashes, want_total, want_group_size) in cases {
+            let (total, group_size) = account_worker_plan(requested, per_hash, hashes);
+            assert_eq!((total, group_size), (want_total, want_group_size), "{name}");
+            let group_count = (total + group_size - 1) / group_size;
+            assert!(group_count <= hashes.max(1), "{name}: too many groups");
+            assert!(group_size <= ACCOUNT_MAX_WORKERS_PER_HASH, "{name}: group too large");
+        }
+    }
+
     #[test]
     fn retry_delays_follow_exponential_caps() {
         for streak in [1, 2, 3, 4, 5, 6, 20] {
