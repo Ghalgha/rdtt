@@ -59,3 +59,4 @@ pub mod wireguard;
 pub mod wireguard_auth;
 pub mod server_connections;
 pub mod server_listener;
+pub mod dtls_config;
