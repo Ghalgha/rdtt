@@ -1431,7 +1431,15 @@ pub async fn run_client_diagnostics(
     let mut stun_addresses = Vec::new();
     let stun_hosts = ["stun.l.google.com:19302", "stun.cloudflare.com:3478", "stun1.l.google.com:19302"];
     for host in stun_hosts {
-        if let Ok(addresses) = tokio::net::lookup_host(host).await {
+        let host = host.to_owned();
+        let resolved = tokio::task::spawn_blocking(move || {
+            let (hostname, port) = crate::turn_endpoint::split_host_port_default(&host, "3478")
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+            let port = port.parse::<u16>()
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+            crate::dns_chain::resolve_host_port(&hostname, port)
+        }).await;
+        if let Ok(Ok(addresses)) = resolved {
             if let Some(address) = addresses.into_iter().find(|address| address.is_ipv4() == family4) {
                 stun_addresses.push(address);
             }
