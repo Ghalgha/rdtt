@@ -231,7 +231,7 @@ pub fn persisted_peers(db: &crate::server_db::Database) -> Vec<Peer> {
         .collect()
 }
 
-pub async fn upsert_peer(
+pub fn upsert_peer(
     _running: &RunningWireGuard,
     client: &crate::server_db::ClientDevice,
 ) -> Result<(), String> {
@@ -245,7 +245,7 @@ pub async fn upsert_peer(
     )
 }
 
-pub async fn remove_peer(
+pub fn remove_peer(
     _running: &RunningWireGuard,
     client: &crate::server_db::ClientDevice,
 ) -> Result<(), String> {
@@ -271,17 +271,17 @@ pub async fn start_from_server_runtime(
     start_userspace_wg(listen_port, &keys.server_private, peers, keys).await
 }
 
-pub async fn sync_persisted_peers(
+pub fn sync_persisted_peers(
     running: &RunningWireGuard,
     db: &crate::server_db::Database,
 ) -> Result<(), String> {
     for client in db.devices.values() {
-        upsert_peer(running, client).await?;
+        upsert_peer(running, client)?;
     }
     Ok(())
 }
 
-pub async fn remove_peer_by_public_key(
+pub fn remove_peer_by_public_key(
     _running: &RunningWireGuard,
     public_key_base64: &str,
 ) -> Result<(), String> {
