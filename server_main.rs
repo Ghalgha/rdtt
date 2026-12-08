@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use std::future::poll_fn;
+use std::future::{poll_fn, Future};
 use std::io;
 use std::error::Error;
 use std::fs::File;
@@ -501,7 +501,7 @@ impl http_body::Body for H2RecvBody {
                     let _ = this.stream.flow_control().release_capacity(data.len());
                     return Poll::Ready(Some(Ok(Frame::data(data))));
                 }
-                Poll::Ready(Some(Err(error))) => return Poll::Ready(Some(Err(error))),
+                Poll::Ready(Some(Err(error))) => return Poll::Ready(Some(Err(Box::new(error)))),
                 Poll::Ready(None) => this.data_done = true,
             }
         }
