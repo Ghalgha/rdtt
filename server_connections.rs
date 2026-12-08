@@ -239,7 +239,7 @@ pub fn handle_direct_connection(
                     credential_registration = track_connection_after_auth(&connection, &action);
                 }
             }
-            ConnectionAction::Tunnel { device_id, password, first_packet } => {
+            ConnectionAction::Tunnel { device_id, first_packet, .. } => {
                 return relay_wireguard(connection, &first_packet, &device_id, wg_endpoint);
             }
             ConnectionAction::Close => return Ok(()),
