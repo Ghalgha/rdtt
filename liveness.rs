@@ -69,7 +69,7 @@ impl SessionLiveness {
 }
 
 pub struct LivenessPlanner {
-    liveness: SessionLiveness,
+    liveness: std::sync::Arc<SessionLiveness>,
     last_tick_ms: i64,
     next_keepalive_ms: i64,
     was_sleeping: bool,
@@ -85,6 +85,10 @@ pub struct LivenessStep {
 
 impl LivenessPlanner {
     pub fn new(liveness: SessionLiveness, now_ms: i64) -> Self {
+        Self::new_arc(std::sync::Arc::new(liveness), now_ms)
+    }
+
+    pub fn new_arc(liveness: std::sync::Arc<SessionLiveness>, now_ms: i64) -> Self {
         Self {
             liveness,
             last_tick_ms: now_ms,
@@ -94,7 +98,7 @@ impl LivenessPlanner {
     }
 
     pub fn liveness(&self) -> &SessionLiveness {
-        &self.liveness
+        self.liveness.as_ref()
     }
 
     pub fn step(&mut self, now_ms: i64, sleeping: bool) -> LivenessStep {
