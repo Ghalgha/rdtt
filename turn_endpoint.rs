@@ -172,6 +172,32 @@ pub fn connect_turn_client(
     Ok(client)
 }
 
+
+/// Selects the same per-session TURN endpoint as RunSession, opens its
+/// transport, starts STUN reception, and performs the authenticated Allocate.
+pub fn allocate_turn_relay(
+    params: &TurnParams,
+    credentials: &crate::creds_teams_store::TurnCredentials,
+    session_index: isize,
+    peer: SocketAddr,
+) -> Result<(Arc<crate::turn_client::TurnClient>, crate::turn_client::TurnRelay), crate::turn_client::TurnError> {
+    let target = select_turn_target(params, &credentials.server_addrs, session_index)
+        .map_err(crate::turn_client::TurnError::Protocol)?;
+    let server_addr = target.addr.as_str().to_socket_addrs()?.next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "TURN address did not resolve"))?;
+    let conn = dial_turn_conn_resolved(&target, server_addr, TURN_DIAL_TIMEOUT)?;
+    let mut config = crate::turn_client::TurnClientConfig::new(
+        server_addr,
+        credentials.username.clone(),
+        credentials.password.clone(),
+    );
+    config.requested_address_family = Some(if peer.is_ipv4() { 1 } else { 2 });
+    let client = crate::turn_client::TurnClient::new(conn, config);
+    client.listen()?;
+    let relay = client.allocate_udp()?;
+    Ok((client, relay))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
