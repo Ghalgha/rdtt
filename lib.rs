@@ -26,6 +26,7 @@ pub mod liveness;
 #[cfg(unix)]
 pub mod tun_fd;
 pub mod group;
+pub mod dispatcher;
 pub mod utilities;
 pub mod buffers;
 pub mod optimization;
