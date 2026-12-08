@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::thread;
 use std::time::Duration;
@@ -30,7 +30,7 @@ pub struct Transaction {
     pub to: SocketAddr,
     retries: Mutex<usize>,
     interval: Mutex<Duration>,
-    stopped: AtomicBool,
+    timer_generation: AtomicUsize,
     sender: Mutex<Option<mpsc::SyncSender<TransactionResult>>>,
     receiver: Mutex<Option<mpsc::Receiver<TransactionResult>>>,
 }
@@ -49,7 +49,7 @@ impl Transaction {
             to: config.to,
             retries: Mutex::new(0),
             interval: Mutex::new(config.interval),
-            stopped: AtomicBool::new(false),
+            timer_generation: AtomicUsize::new(0),
             sender: Mutex::new(sender),
             receiver: Mutex::new(receiver),
         })
@@ -62,10 +62,11 @@ impl Transaction {
         on_timeout: Arc<dyn Fn(String, usize) + Send + Sync + 'static>,
     ) {
         let transaction = Arc::clone(self);
+        let generation = transaction.timer_generation.fetch_add(1, Ordering::AcqRel) + 1;
         thread::spawn(move || {
             let interval = *transaction.interval.lock().unwrap_or_else(|e| e.into_inner());
             thread::sleep(interval);
-            if transaction.stopped.load(Ordering::Acquire) {
+            if transaction.timer_generation.load(Ordering::Acquire) != generation {
                 return;
             }
             let retries = {
@@ -77,14 +78,14 @@ impl Transaction {
                 let mut current = transaction.interval.lock().unwrap_or_else(|e| e.into_inner());
                 *current = (*current * 2).min(MAX_RETRANSMISSION_INTERVAL);
             }
-            if !transaction.stopped.load(Ordering::Acquire) {
+            if transaction.timer_generation.load(Ordering::Acquire) == generation {
                 on_timeout(transaction.key.clone(), retries);
             }
         });
     }
 
     pub fn stop_retransmission_timer(&self) {
-        self.stopped.store(true, Ordering::Release);
+        self.timer_generation.fetch_add(1, Ordering::AcqRel);
     }
 
     pub fn write_result(&self, result: TransactionResult) -> bool {
