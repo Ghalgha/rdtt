@@ -221,6 +221,16 @@ impl WrapPacketSession {
         self.selected
     }
 
+    pub(crate) fn close(&mut self) {
+        if !self.binding_id.is_empty() {
+            unbind_wrap_credential(&self.binding_id);
+            self.binding_id.clear();
+        }
+        zero_bytes(&mut self.key);
+        self.key_id.clear();
+        self.selected = false;
+    }
+
     pub fn key_id(&self) -> &str {
         &self.key_id
     }
