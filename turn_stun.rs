@@ -6,6 +6,10 @@ use md5::{Digest as Md5Digest, Md5};
 use sha1::Sha1;
 
 pub const MAGIC_COOKIE: u32 = 0x2112_A442;
+
+pub fn is_stun_message(data: &[u8]) -> bool {
+    data.len() >= HEADER_SIZE && u32::from_be_bytes([data[4], data[5], data[6], data[7]]) == MAGIC_COOKIE
+}
 pub const HEADER_SIZE: usize = 20;
 pub const TRANSACTION_ID_SIZE: usize = 12;
 pub const ATTR_MAPPED_ADDRESS: u16 = 0x0001;
