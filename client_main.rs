@@ -948,3 +948,485 @@ impl ClientDiagRelay {
         receiver.recv_timeout(Duration::from_secs(3)).ok()
     }
 }
+
+
+#[derive(Clone, Debug)]
+pub struct ClientDiagVerdict {
+    pub code: String,
+    pub severity: String,
+    pub title: String,
+    pub text: String,
+    pub actions: Vec<String>,
+    pub facts: std::collections::BTreeMap<String, String>,
+}
+
+fn client_diag_with_fact(
+    facts: &std::collections::BTreeMap<String, String>,
+    key: &str,
+    value: impl Into<String>,
+) -> std::collections::BTreeMap<String, String> {
+    let mut result = facts.clone();
+    result.insert(key.to_owned(), value.into());
+    result
+}
+
+fn client_diag_password_verdict(
+    status: &str,
+    facts: &std::collections::BTreeMap<String, String>,
+) -> Option<ClientDiagVerdict> {
+    let (code, title, text) = match status {
+        "ok" | "" | "no_password" => return None,
+        "unknown" => ("password_unknown", "Пароль не найден на сервере", "Сервер доступен, но такого пароля на нём нет: опечатка, пароль удалён или ссылка от другого сервера. Попросите у администратора новую ссылку."),
+        "expired" => ("password_expired", "Срок действия пароля истёк", "Сервер доступен, но срок действия пароля закончился. Продлите доступ у администратора."),
+        "deactivated" => ("password_deactivated", "Пароль отключён", "Сервер доступен, но администратор отключил этот пароль."),
+        "device_limit" => ("device_limit", "Достигнут лимит устройств", "Пароль действует, но к нему уже привязано максимальное число устройств. Отвяжите старое устройство или попросите увеличить лимит."),
+        _ => return None,
+    };
+    Some(ClientDiagVerdict {
+        code: code.to_owned(), severity: "error".to_owned(), title: title.to_owned(),
+        text: text.to_owned(), actions: Vec::new(), facts: facts.clone(),
+    })
+}
+
+fn client_diag_short_error(error: &str) -> String {
+    let mut end = error.len().min(140);
+    while !error.is_char_boundary(end) { end -= 1; }
+    if end < error.len() { format!("{}…", &error[..end]) } else { error.to_owned() }
+}
+
+fn client_diag_listener_title(name: &str) -> &str {
+    match name {
+        "dtls" => "WG (DTLS)",
+        "direct" => "Direct",
+        "raw" => "Raw",
+        _ => name,
+    }
+}
+
+fn client_diag_other_transport(transport: &str) -> &'static str {
+    if crate::turn_endpoint::normalize_turn_transport(transport) == crate::turn_endpoint::TURN_TRANSPORT_TCP {
+        crate::turn_endpoint::TURN_TRANSPORT_UDP
+    } else {
+        crate::turn_endpoint::TURN_TRANSPORT_TCP
+    }
+}
+
+fn client_diag_is_quota(error: &str) -> bool {
+    error.contains("Quota") || error.contains("486")
+}
+
+fn client_diag_raw_matches(
+    reply: &ClientDiagReply,
+    ports: &std::collections::BTreeMap<String, u16>,
+) -> bool {
+    reply.ports.as_ref()
+        .and_then(|values| values.get("raw"))
+        .is_some_and(|port| *port > 0 && ports.get("raw").is_some_and(|configured| i32::from(*configured) == *port))
+}
+
+fn client_diag_emit_verdict(reporter: &ClientDiagReporter, verdict: &ClientDiagVerdict) {
+    reporter.finish(
+        &verdict.code, &verdict.severity, &verdict.title, &verdict.text,
+        &verdict.actions, &verdict.facts,
+    );
+    eprintln!("[ДИАГ] Итог: {}. {}", verdict.title, verdict.text);
+}
+
+fn client_diag_verdict(
+    code: &str, severity: &str, title: &str, text: &str,
+    actions: Vec<String>, facts: std::collections::BTreeMap<String, String>,
+) -> ClientDiagVerdict {
+    ClientDiagVerdict {
+        code: code.to_owned(), severity: severity.to_owned(), title: title.to_owned(),
+        text: text.to_owned(), actions, facts,
+    }
+}
+
+/// Runs the Go client's TURN, server-port, password, MTU, STUN and alternate
+/// TURN diagnostics. The caller supplies the same connection parameters used
+/// by the active client session.
+pub async fn run_client_diagnostics(
+    cancellation: &CancellationToken,
+    params: crate::turn_endpoint::TurnParams,
+    peer: std::net::SocketAddr,
+    link: &str,
+    stream_id: i64,
+    password: &str,
+    diag_secret: Option<Vec<u8>>,
+    device_id: &str,
+    ports: std::collections::BTreeMap<String, u16>,
+    trigger: &str,
+    tunnel_receiving: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+) -> ClientDiagVerdict {
+    use std::collections::BTreeMap;
+    use std::net::{SocketAddr, ToSocketAddrs};
+    use std::time::Instant;
+
+    let listener = if params.raw_mode { "raw" } else if params.no_dtls { "direct" } else { "dtls" };
+    let reporter = ClientDiagReporter::new(listener, trigger);
+    let mut facts = BTreeMap::new();
+    facts.insert("mode".to_owned(), listener.to_owned());
+    facts.insert("server".to_owned(), peer.to_string());
+    facts.insert("dk".to_owned(), (diag_secret.as_ref().is_some_and(|key| key.len() == 32)).to_string());
+
+    let pass_key = match crate::wrap::derive_wrap_key(password) {
+        Ok(key) => key.to_vec(),
+        Err(_) => {
+            let verdict = client_diag_verdict(
+                "config", "error", "Не задан пароль подключения",
+                "Без пароля проверить сервер нельзя. Укажите пароль в «Секретах».",
+                Vec::new(), facts,
+            );
+            client_diag_emit_verdict(&reporter, &verdict);
+            return verdict;
+        }
+    };
+    let mut keys = vec![ClientDiagKey { name: "pass".to_owned(), key: pass_key }];
+    if let Some(secret) = diag_secret.as_deref().filter(|secret| secret.len() == 32) {
+        match derive_client_diag_key(secret) {
+            Ok(key) => keys.push(ClientDiagKey { name: "diag".to_owned(), key: key.to_vec() }),
+            Err(error) => {
+                let verdict = client_diag_verdict(
+                    "config", "error", "Не удалось подготовить диагностику",
+                    &error, Vec::new(), facts,
+                );
+                client_diag_emit_verdict(&reporter, &verdict);
+                return verdict;
+            }
+        }
+    }
+
+    reporter.step("turn", "TURN-сервер VK", "run", "Получаем relay…");
+    let mut credentials = match get_turn_credentials(cancellation.clone(), link, stream_id).await {
+        Ok(credentials) => credentials,
+        Err(error) => {
+            reporter.step("turn", "TURN-сервер VK", "fail", &format!("VK не выдал доступ к TURN: {}", client_diag_short_error(&error)));
+            let verdict = client_diag_verdict(
+                "vk_creds", "error", "VK не выдал доступ к TURN",
+                "Не удалось получить TURN-креды по ссылке на звонок. Проверьте VK-хеши (вкладка «Хеши») или решите капчу и подключитесь снова.",
+                Vec::new(), client_diag_with_fact(&facts, "error", client_diag_short_error(&error)),
+            );
+            client_diag_emit_verdict(&reporter, &verdict);
+            return verdict;
+        }
+    };
+
+    let transport = crate::turn_endpoint::normalize_turn_transport(&params.transport).to_owned();
+    let turn_started = Instant::now();
+    let open = |credentials: TurnCredentials, params: crate::turn_endpoint::TurnParams,
+                peer: SocketAddr, keys: Vec<ClientDiagKey>, transport: String| async move {
+        tokio::task::spawn_blocking(move || ClientDiagRelay::open(
+            &params, &credentials, peer, 0, &transport,
+            keys.into_iter().map(|key| (key.name, key.key)).collect(),
+        )).await.map_err(|error| error.to_string())?
+    };
+
+    let mut relay_result = open(credentials.clone(), params.clone(), peer, keys.clone(), transport.clone()).await;
+    for _ in 0..2 {
+        let Err(error) = &relay_result else { break };
+        if !client_diag_is_quota(error) { break; }
+        tokio::select! {
+            _ = cancellation.cancelled() => {
+                let verdict = client_diag_verdict("cancelled", "warn", "Проверка прервана", "", Vec::new(), facts);
+                client_diag_emit_verdict(&reporter, &verdict);
+                return verdict;
+            }
+            _ = tokio::time::sleep(Duration::from_millis(1500)) => {}
+        }
+        if let Ok(fresh) = fetch_turn_credentials(cancellation.clone(), link.to_owned(), stream_id).await {
+            credentials = fresh;
+        }
+        relay_result = open(credentials.clone(), params.clone(), peer, keys.clone(), transport.clone()).await;
+    }
+
+    let relay = match relay_result {
+        Ok(relay) => relay,
+        Err(first_error) => {
+            let alternate = client_diag_other_transport(&transport).to_owned();
+            reporter.step("turn", "TURN-сервер VK", "run", &format!("{} не прошёл, пробуем {}…", transport.to_uppercase(), alternate.to_uppercase()));
+            match open(credentials.clone(), params.clone(), peer, keys.clone(), alternate.clone()).await {
+                Ok(alt_relay) => {
+                    alt_relay.close();
+                    reporter.step("turn", "TURN-сервер VK", "warn", &format!("{} до VK не проходит, {} работает", transport.to_uppercase(), alternate.to_uppercase()));
+                    let verdict = client_diag_verdict(
+                        "turn_transport", "warn",
+                        &format!("{} до VK не проходит", transport.to_uppercase()),
+                        &format!("Сеть не пропускает {} до TURN-серверов VK, а {} проходит. Переключите транспорт TURN на {}.", transport.to_uppercase(), alternate.to_uppercase(), alternate.to_uppercase()),
+                        vec![format!("switch_{alternate}")],
+                        client_diag_with_fact(&facts, "error", client_diag_short_error(&first_error)),
+                    );
+                    client_diag_emit_verdict(&reporter, &verdict);
+                    return verdict;
+                }
+                Err(_) => {}
+            }
+            reporter.step("turn", "TURN-сервер VK", "fail", &format!("relay не выдан: {}", client_diag_short_error(&first_error)));
+            let quota = client_diag_is_quota(&first_error);
+            let verdict = if quota {
+                client_diag_verdict("turn_quota", "warn", "Квота TURN VK исчерпана",
+                    "VK временно не выдаёт новые relay на эти креды. Уменьшите число потоков или подождите пару минут.",
+                    Vec::new(), client_diag_with_fact(&facts, "error", client_diag_short_error(&first_error)))
+            } else {
+                client_diag_verdict("turn_unreachable", "error", "TURN-серверы VK недоступны",
+                    "Ни по UDP, ни по TCP не удалось получить relay VK. Проверьте интернет или смените сеть (Wi-Fi ↔ мобильная).",
+                    Vec::new(), client_diag_with_fact(&facts, "error", client_diag_short_error(&first_error)))
+            };
+            client_diag_emit_verdict(&reporter, &verdict);
+            return verdict;
+        }
+    };
+    facts.insert("turn".to_owned(), relay.relay.local_addr().to_string());
+    facts.insert("transport".to_owned(), transport.clone());
+    reporter.step("turn", "TURN-сервер VK", "ok", &format!("relay {}, {} мс", relay.relay.local_addr(), turn_started.elapsed().as_millis()));
+
+    let pass_id = client_wrap_key_id(password);
+    let target_name = client_diag_listener_title(listener);
+    reporter.step("server", "Ответ сервера через VK", "run", &format!("Проба на {target_name}, порт {}…", peer.port()));
+    let relay = Arc::new(relay);
+    let main_relay = Arc::clone(&relay);
+    let main_peer = peer;
+    let main_pass = pass_id.clone();
+    let main_device = device_id.to_owned();
+    let main = tokio::task::spawn_blocking(move || main_relay.probe_any_key(main_peer, &main_pass, &main_device, 0, 0)).await.ok().flatten();
+
+    let mut other_listeners: Vec<(String, u16)> = ports.iter()
+        .filter(|(_, port)| **port != peer.port())
+        .map(|(name, port)| (name.clone(), *port))
+        .collect();
+    other_listeners.sort_by_key(|(_, port)| *port);
+    let mut other_tasks = Vec::new();
+    for (name, port) in &other_listeners {
+        let relay = Arc::clone(&relay);
+        let target = SocketAddr::new(peer.ip(), *port);
+        let pass = pass_id.clone();
+        let device = device_id.to_owned();
+        let name = name.clone();
+        other_tasks.push(tokio::task::spawn_blocking(move || {
+            (name, *port, relay.probe_any_key(target, &pass, &device, 0, 0))
+        }));
+    }
+
+    if let Some(main) = main {
+        reporter.step("server", "Ответ сервера через VK", "ok", &format!("{target_name}, порт {} ответил за {} мс", peer.port(), main.rtt.as_millis()));
+        facts.insert("rtt_ms".to_owned(), main.rtt.as_millis().to_string());
+        facts.insert("reply_key".to_owned(), main.key.clone());
+        if let Some(verdict) = client_diag_password_verdict(&main.reply.status, &facts) {
+            reporter.step("password", "Пароль и устройство", "fail", &verdict.title);
+            relay.close();
+            client_diag_emit_verdict(&reporter, &verdict);
+            return verdict;
+        }
+        reporter.step("password", "Пароль и устройство", "ok",
+            if main.key == "pass" { "пароль верный, сервер его принял" } else { "пароль действует" });
+
+        reporter.step("mtu", "Крупные пакеты", "run", "Проверяем пакеты по 1100 байт…");
+        let up_relay = Arc::clone(&relay);
+        let up_peer = peer;
+        let up_pass = pass_id.clone();
+        let up_device = device_id.to_owned();
+        let up_task = tokio::task::spawn_blocking(move || up_relay.probe_any_key(up_peer, &up_pass, &up_device, CLIENT_DIAG_LARGE_SIZE, 0));
+        tokio::time::sleep(Duration::from_millis((keys.len() as u64) * 220)).await;
+        let down_relay = Arc::clone(&relay);
+        let down_peer = peer;
+        let down_pass = pass_id.clone();
+        let down_device = device_id.to_owned();
+        let down_task = tokio::task::spawn_blocking(move || down_relay.probe_any_key(down_peer, &down_pass, &down_device, 0, CLIENT_DIAG_LARGE_SIZE));
+        let up = up_task.await.ok().flatten().is_some();
+        let down = down_task.await.ok().flatten().is_some();
+        if up && down {
+            reporter.step("mtu", "Крупные пакеты", "ok", "1100 байт проходят в обе стороны");
+        } else {
+            let direction = if up { "от сервера к вам" } else if down { "от вас к серверу" } else { "в обе стороны" };
+            reporter.step("mtu", "Крупные пакеты", "fail", &format!("крупные пакеты не проходят {direction}"));
+            let actions = if listener == "dtls" && client_diag_raw_matches(&main.reply, &ports) { vec!["switch_raw".to_owned()] } else { Vec::new() };
+            let verdict = client_diag_verdict(
+                "mtu", "error", "Крупные пакеты не проходят",
+                &format!("Мелкие пакеты до сервера доходят, а пакеты около 1100 байт теряются {direction}. Из-за этого не завершается рукопожатие. Попробуйте режим Raw или другую сеть."),
+                actions, client_diag_with_fact(&facts, "mtu_dir", direction),
+            );
+            relay.close();
+            client_diag_emit_verdict(&reporter, &verdict);
+            return verdict;
+        }
+        let mut actions = vec!["reconnect".to_owned()];
+        if listener == "dtls" && client_diag_raw_matches(&main.reply, &ports) { actions.push("switch_raw".to_owned()); }
+        let verdict = client_diag_verdict("path_ok", "ok", "Путь до сервера в порядке",
+            "VK пропускает трафик, сервер отвечает, пароль действует, крупные пакеты проходят.",
+            actions, facts);
+        relay.close();
+        client_diag_emit_verdict(&reporter, &verdict);
+        return verdict;
+    }
+
+    reporter.step("server", "Ответ сервера через VK", "fail", &format!("{target_name}, порт {} не ответил", peer.port()));
+    let mut alive = Vec::new();
+    for task in other_tasks {
+        if let Ok((name, port, Some(result))) = task.await {
+            alive.push((name, port, result));
+        }
+    }
+    if !other_listeners.is_empty() {
+        if alive.is_empty() {
+            let names = other_listeners.iter().map(|(name, port)| format!("{} {port}", client_diag_listener_title(name))).collect::<Vec<_>>().join(", ");
+            reporter.step("ports", "Другие порты сервера", "fail", &format!("молчат: {names}"));
+        } else {
+            let names = alive.iter().map(|(name, port, _)| format!("{} {port}", client_diag_listener_title(name))).collect::<Vec<_>>().join(", ");
+            reporter.step("ports", "Другие порты сервера", "ok", &format!("отвечает: {names}"));
+        }
+    }
+
+    if alive.is_empty() && tunnel_receiving.as_ref().is_some_and(|check| check()) {
+        reporter.step("server", "Ответ сервера через VK", "skip", "сервер не отвечает на пробы, но данные по туннелю идут");
+        let verdict = client_diag_verdict("server_old", "warn", "Старая версия сервера — диагностика недоступна",
+            "Туннель работает, но на сервере старая версия wdtt-server: она не отвечает на диагностические пробы. Обновите сервер, чтобы проверка могла называть причины сбоев.",
+            Vec::new(), facts);
+        relay.close();
+        client_diag_emit_verdict(&reporter, &verdict);
+        return verdict;
+    }
+
+    if alive.is_empty() {
+        let legacy_peer = if listener == "dtls" { Some(peer) } else { ports.get("dtls").map(|port| SocketAddr::new(peer.ip(), *port)) };
+        if let Some(legacy_peer) = legacy_peer {
+            reporter.step("legacy", "Обычное подключение", "run", &format!("Пробуем обычное подключение (WG, порт {})…", legacy_peer.port()));
+            let mut legacy_params = params.clone();
+            legacy_params.no_dtls = false;
+            legacy_params.raw_mode = false;
+            let legacy_result = tokio::time::timeout(
+                Duration::from_secs(20),
+                run_ping(cancellation, legacy_params, legacy_peer, link, stream_id),
+            ).await;
+            match legacy_result {
+                Ok(Ok(rtt)) => {
+                    reporter.step("server", "Ответ сервера через VK", "skip", "на пробы не отвечает — старая версия сервера");
+                    if !other_listeners.is_empty() {
+                        reporter.step("ports", "Другие порты сервера", "skip", "старый сервер — проверить нельзя");
+                    }
+                    reporter.step("legacy", "Обычное подключение", "ok", &format!("подключение по WG работает, {rtt} мс"));
+                    let mut text = format!("Сервер работает: подключение по WG проходит за {rtt} мс, пароль верный. Но на нём старая версия wdtt-server — она не отвечает на диагностические пробы, поэтому подробная проверка недоступна. Обновите сервер, чтобы проверка могла называть причины сбоев.");
+                    if listener != "dtls" { text.push_str(&format!(" Если режим {} не подключается, переключитесь на WG.", client_diag_listener_title(listener))); }
+                    let mut legacy_facts = client_diag_with_fact(&facts, "rtt_ms", rtt.to_string());
+                    legacy_facts.insert("legacy".to_owned(), "true".to_owned());
+                    let verdict = client_diag_verdict("server_old", "warn", "Старая версия сервера — диагностика недоступна", &text, Vec::new(), legacy_facts);
+                    relay.close();
+                    client_diag_emit_verdict(&reporter, &verdict);
+                    return verdict;
+                }
+                _ => reporter.step("legacy", "Обычное подключение", "fail", "не подключилось"),
+            }
+        }
+    }
+
+    if let Some((name, port, result)) = alive.first() {
+        if let Some(verdict) = client_diag_password_verdict(&result.reply.status, &facts) {
+            reporter.step("password", "Пароль и устройство", "fail", &verdict.title);
+            relay.close();
+            client_diag_emit_verdict(&reporter, &verdict);
+            return verdict;
+        }
+        reporter.step("password", "Пароль и устройство", "ok", "пароль действует");
+        let actions = match name.as_str() {
+            "raw" if listener != "raw" => vec!["switch_raw".to_owned()],
+            "dtls" if listener != "dtls" => vec!["switch_wg".to_owned()],
+            _ => Vec::new(),
+        };
+        let verdict = client_diag_verdict(
+            "port_closed", "error", &format!("Порт {} не отвечает", peer.port()),
+            &format!("Сервер работает и отвечает на {} (порт {port}), но порт {} {} молчит: он закрыт файрволом, не включён на сервере или в настройках указан неверный порт.", client_diag_listener_title(name), target_name, peer.port()),
+            actions, client_diag_with_fact(&facts, "alive_port", format!("{name}={port}")),
+        );
+        relay.close();
+        client_diag_emit_verdict(&reporter, &verdict);
+        return verdict;
+    }
+
+    reporter.step("relay", "Выход VK в интернет", "run", "STUN-запрос через relay к публичным серверам…");
+    let family4 = peer.is_ipv4();
+    let mut stun_addresses = Vec::new();
+    let stun_hosts = ["stun.l.google.com:19302", "stun.cloudflare.com:3478", "stun1.l.google.com:19302"];
+    for host in stun_hosts {
+        if let Ok(addresses) = tokio::net::lookup_host(host).await {
+            if let Some(address) = addresses.into_iter().find(|address| address.is_ipv4() == family4) {
+                stun_addresses.push(address);
+            }
+        }
+    }
+    let stun_relay = Arc::clone(&relay);
+    let stun = tokio::task::spawn_blocking(move || stun_relay.stun_check(&stun_addresses)).await.ok().flatten();
+    let stun_ok = stun.is_some();
+    if let Some(who) = stun.as_deref() {
+        reporter.step("relay", "Выход VK в интернет", "ok", &format!("relay VK выпускает трафик (ответил {who})"));
+    } else if stun_addresses.is_empty() {
+        reporter.step("relay", "Выход VK в интернет", "skip", "не удалось найти адреса публичных STUN-серверов (DNS)");
+    } else {
+        reporter.step("relay", "Выход VK в интернет", "fail", "публичные STUN-серверы через relay не отвечают");
+    }
+
+    let mut alternate_index = None;
+    let host_entries = if params.hosts.is_empty() { &credentials.server_addrs } else { &params.hosts };
+    for index in 1..host_entries.len() {
+        if let Ok(target) = crate::turn_endpoint::select_turn_target(&params, &credentials.server_addrs, index as isize) {
+            let host = crate::turn_endpoint::split_host_port_default(&target.addr, "3478").ok().map(|v| v.0);
+            let active_host = crate::turn_endpoint::split_host_port_default(&relay.relay.local_addr().to_string(), "3478").ok().map(|v| v.0);
+            if host.is_some() && host != active_host { alternate_index = Some(index as isize); break; }
+        }
+    }
+    if let Some(index) = alternate_index {
+        reporter.step("altrelay", "Другой TURN-сервер VK", "run", "Пробуем через другой TURN-сервер…");
+        let alt_params = params.clone();
+        let alt_creds = credentials.clone();
+        let alt_peer = peer;
+        let alt_keys = keys.clone();
+        let alt_transport = transport.clone();
+        let alt = tokio::task::spawn_blocking(move || {
+            ClientDiagRelay::open(&alt_params, &alt_creds, alt_peer, index, &alt_transport,
+                alt_keys.into_iter().map(|key| (key.name, key.key)).collect())
+        }).await.ok().and_then(Result::ok);
+        if let Some(alt) = alt {
+            let alt_addr = alt.relay.local_addr().to_string();
+            let probe_relay = Arc::new(alt);
+            let p = Arc::clone(&probe_relay);
+            let pass = pass_id.clone();
+            let device = device_id.to_owned();
+            let result = tokio::task::spawn_blocking(move || p.probe_any_key(peer, &pass, &device, 0, 0)).await.ok().flatten();
+            probe_relay.close();
+            if let Some(result) = result {
+                reporter.step("altrelay", "Другой TURN-сервер VK", "ok", &format!("через {alt_addr} сервер ответил"));
+                if let Some(verdict) = client_diag_password_verdict(&result.reply.status, &facts) {
+                    relay.close();
+                    client_diag_emit_verdict(&reporter, &verdict);
+                    return verdict;
+                }
+                let good_host = crate::turn_endpoint::split_host_port_default(&alt_addr, "3478").ok().map(|v| v.0).unwrap_or(alt_addr);
+                let bad_host = facts.get("turn").cloned().unwrap_or_default();
+                let verdict = client_diag_verdict("bad_relay", "warn", "Сбоит отдельный TURN-сервер VK",
+                    &format!("Через {bad_host} сервер не отвечает, а через {good_host} отвечает. Обычно это временно: переподключитесь. Если повторяется — закрепите рабочий TURN-адрес."),
+                    vec!["reconnect".to_owned(), format!("use_turn:{good_host}")],
+                    client_diag_with_fact(&facts, "good_turn", good_host));
+                relay.close();
+                client_diag_emit_verdict(&reporter, &verdict);
+                return verdict;
+            }
+            reporter.step("altrelay", "Другой TURN-сервер VK", "fail", &format!("через {alt_addr} тоже нет ответа"));
+        } else {
+            reporter.step("altrelay", "Другой TURN-сервер VK", "skip", "второй relay не выдан");
+        }
+    }
+
+    let verdict = if !stun_ok && !stun_addresses.is_empty() {
+        client_diag_verdict("relay_blocked", "error", "VK не выпускает трафик",
+            "Relay VK выдан, но не пропускает трафик даже к публичным серверам. Это ограничение VK или сети, а не вашего сервера. Попробуйте позже, другую сеть или TCP.",
+            vec![format!("switch_{}", client_diag_other_transport(&transport))], facts)
+    } else if diag_secret.as_ref().is_some_and(|key| key.len() == 32) {
+        client_diag_verdict("server_unreachable", "error", "Сервер не отвечает",
+            &format!("VK пропускает трафик, но сервер {} молчит на всех портах. Сервер выключен, порт закрыт файрволом или VK не пропускает трафик к этому IP. Пароль тут ни при чём — с ключом сервера он ответил бы и на неверный.", peer.ip()),
+            Vec::new(), facts)
+    } else {
+        client_diag_verdict("no_reply", "error", "Сервер не отвечает",
+            &format!("VK пропускает трафик, но сервер {} не ответил. Возможные причины: неверный пароль, сервер выключен или устарел, порт закрыт, VK блокирует этот IP. Попросите у администратора новую ссылку — с ней причину можно назвать точно.", peer.ip()),
+            Vec::new(), facts)
+    };
+    relay.close();
+    client_diag_emit_verdict(&reporter, &verdict);
+    verdict
+}
