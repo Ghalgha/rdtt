@@ -60,7 +60,7 @@ fn is_stun_message(buffer: &[u8]) -> bool {
 }
 
 fn valid_channel_number(channel: u16) -> bool {
-    (0x4000..=0x4fff).contains(&channel)
+    (0x4000..=0x7fff).contains(&channel)
 }
 
 /// Returns the complete first TURN frame length, or the matching framing error.
@@ -171,6 +171,22 @@ mod tests {
         frame[0..2].copy_from_slice(&0x4001u16.to_be_bytes());
         frame[2..4].copy_from_slice(&5u16.to_be_bytes());
         assert_eq!(consume_single_turn_frame(&frame), Ok(frame.len()));
+    }
+
+    #[test]
+    fn accepts_full_pion_channel_number_range() {
+        for channel in [0x4000u16, 0x4fff, 0x5000, 0x7fff] {
+            let mut frame = vec![0u8; CHANNEL_DATA_HEADER_SIZE + 4];
+            frame[0..2].copy_from_slice(&channel.to_be_bytes());
+            assert_eq!(consume_single_turn_frame(&frame), Ok(frame.len()));
+        }
+    }
+
+    #[test]
+    fn rejects_channel_number_outside_pion_range() {
+        let mut frame = vec![0u8; CHANNEL_DATA_HEADER_SIZE + 4];
+        frame[0..2].copy_from_slice(&0x8000u16.to_be_bytes());
+        assert_eq!(consume_single_turn_frame(&frame), Err(INVALID_TURN_FRAME));
     }
 
     #[test]
