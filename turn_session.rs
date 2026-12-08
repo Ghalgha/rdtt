@@ -65,14 +65,14 @@ impl TurnObfsConn {
     pub fn set_write_deadline(&self, _deadline: Option<Instant>) {}
 }
 
-impl Read for TurnObfsConn {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+impl TurnObfsConn {
+    pub fn read_packet(&self, buffer: &mut [u8], timeout: Option<Duration>) -> io::Result<usize> {
         if buffer.is_empty() {
             return Ok(0);
         }
         let mut wire = vec![0u8; buffer.len() + 128];
         loop {
-            let (size, _) = self.relay.read_from(&mut wire, None).map_err(turn_io_error)?;
+            let (size, _) = self.relay.read_from(&mut wire, timeout).map_err(turn_io_error)?;
             let packet = &wire[..size];
             if !obfs::is_rtp_packet(packet) {
                 continue;
@@ -91,11 +91,27 @@ impl Read for TurnObfsConn {
                     && obfs_peer_accepts_dual(packet)
                     && state.enable_dual(&self.key, self.config.ssrc)
                 {
-                    // The Go path enables the paired audio/video stream here.
+                    eprintln!("[ПРЯМОЙ] RTP: голос и видео идут отдельными потоками");
                 }
             }
             return Ok(plaintext_size);
         }
+    }
+
+    pub fn write_packet(&self, buffer: &[u8]) -> io::Result<usize> {
+        let wrapped = {
+            let mut state = self.write_state.lock().unwrap_or_else(|e| e.into_inner());
+            obfs::wrap_packet(&self.key, buffer, &self.config, &mut state)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+        };
+        self.relay.write_to(&wrapped, self.peer).map_err(turn_io_error)?;
+        Ok(buffer.len())
+    }
+}
+
+impl Read for TurnObfsConn {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.read_packet(buffer, None)
     }
 }
 
@@ -108,13 +124,7 @@ impl crate::protocol::ProtocolConn for TurnObfsConn {
 
 impl Write for TurnObfsConn {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        let wrapped = {
-            let mut state = self.write_state.lock().unwrap_or_else(|e| e.into_inner());
-            obfs::wrap_packet(&self.key, buffer, &self.config, &mut state)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
-        };
-        self.relay.write_to(&wrapped, self.peer).map_err(turn_io_error)?;
-        Ok(buffer.len())
+        self.write_packet(buffer)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -141,7 +151,7 @@ impl TurnSession {
         link: &str,
         session_index: isize,
         peer: SocketAddr,
-        allocate_gate: Option<&mut tokio::sync::mpsc::Receiver<Instant>>,
+        allocate_gate: Option<Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Instant>>>>,
         fetch_credentials: F,
     ) -> Result<Self, TurnSessionError>
     where
@@ -171,6 +181,7 @@ impl TurnSession {
         .map_err(TurnSessionError::Turn)?;
 
         if let Some(gate) = allocate_gate {
+            let mut gate = gate.lock().await;
             tokio::select! {
                 _ = cancellation.cancelled() => {
                     client.close();
@@ -215,6 +226,10 @@ impl TurnSession {
 
     pub fn relay(&self) -> &TurnRelay {
         &self.relay
+    }
+
+    pub fn relay_arc(&self) -> Arc<TurnRelay> {
+        Arc::clone(&self.relay)
     }
 
     pub fn obfs_direct_conn(
