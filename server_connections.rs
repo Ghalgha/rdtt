@@ -161,6 +161,14 @@ impl<P: PacketConnection> BidirectionalConnection for DirectConnection<P> {
     fn close_connection(&self) {
         self.packet_conn.close();
     }
+
+    fn local_addr_string(&self) -> io::Result<String> {
+        self.packet_conn.local_addr().map(|address| address.to_string())
+    }
+
+    fn remote_addr_string(&self) -> String {
+        self.remote_addr.to_string()
+    }
 }
 
 struct ActiveConnectionGuard;
