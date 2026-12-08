@@ -73,6 +73,7 @@ pub struct TurnClient {
     conn: Arc<dyn PacketConn>,
     config: TurnClientConfig,
     transactions: TransactionMap,
+    transaction_lock: Mutex<()>,
     listening: AtomicBool,
     allocation_lock: Mutex<()>,
     relay: RwLock<Option<Weak<TurnRelayInner>>>,
@@ -84,6 +85,7 @@ impl TurnClient {
             conn,
             config,
             transactions: TransactionMap::new(),
+            transaction_lock: Mutex::new(()),
             listening: AtomicBool::new(false),
             allocation_lock: Mutex::new(()),
             relay: RwLock::new(None),
@@ -115,12 +117,13 @@ impl TurnClient {
     }
 
     pub fn close(&self) {
+        let _transaction_guard = self.transaction_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.transactions.close_and_delete_all();
         self.listening.store(false, Ordering::Release);
     }
 
     pub fn send_binding_request(self: &Arc<Self>) -> Result<SocketAddr, TurnError> {
-        let mut message = self.new_message(METHOD_BINDING, CLASS_REQUEST)?;
+        let message = self.new_message(METHOD_BINDING, CLASS_REQUEST)?;
         let result = self.perform_transaction(message, false)?;
         let response = Message::decode(result.message.as_deref().ok_or_else(|| TurnError::Transaction("missing STUN response".into()))?)?;
         let mapped = turn_stun::decode_xor_address(response.get(turn_stun::ATTR_XOR_MAPPED_ADDRESS)?, &response.transaction_id)?;
@@ -177,6 +180,7 @@ impl TurnClient {
     }
 
     fn on_retransmission_timeout(self: &Arc<Self>, key: &str, retries: usize) {
+        let _transaction_guard = self.transaction_lock.lock().unwrap_or_else(|e| e.into_inner());
         let Some(transaction) = self.transactions.find(key) else { return; };
         if retries >= MAX_RETRANSMISSIONS {
             self.transactions.delete(key);
@@ -216,9 +220,17 @@ impl TurnClient {
                 return Ok(true);
             }
             let key = Self::transaction_key(&message.transaction_id);
-            if let Some(transaction) = self.transactions.find(&key) {
-                transaction.stop_retransmission_timer();
-                self.transactions.delete(&key);
+            let transaction = {
+                let _transaction_guard = self.transaction_lock.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(transaction) = self.transactions.find(&key) {
+                    transaction.stop_retransmission_timer();
+                    self.transactions.delete(&key);
+                    Some(transaction)
+                } else {
+                    None
+                }
+            };
+            if let Some(transaction) = transaction {
                 transaction.write_result(TransactionResult {
                     message: Some(data.to_vec()),
                     from: Some(from),
