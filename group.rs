@@ -102,13 +102,13 @@ mod tests {
 
     #[test]
     fn retry_delays_follow_exponential_caps() {
-        for streak in [1, 2, 3, 4, 5, 6, 20] {
+        for streak in [0, 1, 2, 3, 4, 5, 6, 20] {
             let delay = quota_retry_delay(streak);
             let base = match streak { 1 => 2, 2 => 4, 3 => 8, 4 => 16, _ => 30 };
             assert!(delay >= Duration::from_secs(base));
             assert!(delay < Duration::from_secs(base) + Duration::from_secs(1));
         }
-        for attempt in [1, 2, 3, 4, 5, 20] {
+        for attempt in [0, 1, 2, 3, 5, 50] {
             let delay = worker_retry_delay(attempt);
             let base = match attempt { 1 => 500, 2 => 1000, 3 => 2000, 4 => 4000, _ => 8000 };
             assert!(delay >= Duration::from_millis(base));
