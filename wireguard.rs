@@ -353,10 +353,7 @@ pub fn sync_persisted_peers(
     Ok(())
 }
 
-pub fn remove_peer_by_public_key(
-    _running: &RunningWireGuard,
-    public_key_base64: &str,
-) -> Result<(), String> {
+pub fn remove_peer_by_public_key_uapi(public_key_base64: &str) -> Result<(), String> {
     if public_key_base64.is_empty() {
         return Ok(());
     }
