@@ -282,34 +282,41 @@ async fn handle_socks5_connection(
     password: &str,
     cancellation: CancellationToken,
 ) -> io::Result<()> {
-    let mut greeting = [0u8; 2];
-    stream.read_exact(&mut greeting).await?;
-    if greeting[0] != 5 {
+    // ServeConn: read the SOCKS version and negotiate authentication.
+    let mut version = [0u8; 1];
+    stream.read_exact(&mut version).await?;
+    if version[0] != 5 {
         return Ok(());
     }
-    let mut methods = vec![0u8; greeting[1] as usize];
+
+    let mut method_count = [0u8; 1];
+    stream.read_exact(&mut method_count).await?;
+    let mut methods = vec![0u8; method_count[0] as usize];
     stream.read_exact(&mut methods).await?;
 
-    let required_method = if auth_enabled { 2 } else { 0 };
-    if !methods.contains(&required_method) {
+    let available_method = if auth_enabled { 2 } else { 0 };
+    if !methods.contains(&available_method) {
         stream.write_all(&[5, 0xff]).await?;
         return Ok(());
     }
-    stream.write_all(&[5, required_method]).await?;
+    stream.write_all(&[5, available_method]).await?;
 
+    // UserPassAuthenticator (RFC 1929).
     if auth_enabled {
-        let mut auth_header = [0u8; 2];
-        stream.read_exact(&mut auth_header).await?;
-        if auth_header[0] != 1 {
-            stream.write_all(&[1, 1]).await?;
+        let mut header = [0u8; 2];
+        stream.read_exact(&mut header).await?;
+        if header[0] != 1 {
             return Ok(());
         }
-        let mut supplied_user = vec![0u8; auth_header[1] as usize];
+
+        let mut supplied_user = vec![0u8; header[1] as usize];
         stream.read_exact(&mut supplied_user).await?;
+
         let mut pass_len = [0u8; 1];
         stream.read_exact(&mut pass_len).await?;
         let mut supplied_pass = vec![0u8; pass_len[0] as usize];
         stream.read_exact(&mut supplied_pass).await?;
+
         if supplied_user != username.as_bytes() || supplied_pass != password.as_bytes() {
             stream.write_all(&[1, 1]).await?;
             return Ok(());
@@ -317,59 +324,30 @@ async fn handle_socks5_connection(
         stream.write_all(&[1, 0]).await?;
     }
 
-    let mut request = [0u8; 4];
+    // NewRequest: version, command and reserved byte. The Go implementation
+    // reads the reserved byte but does not validate its value.
+    let mut request = [0u8; 3];
     stream.read_exact(&mut request).await?;
-    if request[0] != 5 || request[2] != 0 {
-        stream.write_all(&[5, 1, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+    if request[0] != 5 {
         return Ok(());
     }
-    if request[1] != 1 {
-        stream.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-        return Ok(());
-    }
+    let command = request[1];
 
-    while !engine.is_up() {
-        tokio::select! {
-            _ = cancellation.cancelled() => return Ok(()),
-            _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
-        }
-    }
-
-    let host = match request[3] {
-        1 => {
-            let mut address = [0u8; 4];
-            stream.read_exact(&mut address).await?;
-            IpAddr::V4(Ipv4Addr::from(address)).to_string()
-        }
-        3 => {
-            let mut length = [0u8; 1];
-            stream.read_exact(&mut length).await?;
-            let mut name = vec![0u8; length[0] as usize];
-            stream.read_exact(&mut name).await?;
-            match String::from_utf8(name) {
-                Ok(name) => name,
-                Err(_) => {
-                    stream.write_all(&[5, 8, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-                    return Ok(());
-                }
-            }
-        }
-        4 => {
-            let mut address = [0u8; 16];
-            stream.read_exact(&mut address).await?;
-            stream.read_exact(&mut [0u8; 2]).await?;
+    // readAddrSpec.
+    let host = match read_socks5_address(&mut stream).await? {
+        Socks5Address::Ip(IpAddr::V4(address)) => address.to_string(),
+        Socks5Address::Ip(IpAddr::V6(address)) => {
+            // ipv4OnlyRule rejects an IP destination that is not IPv4.
             stream.write_all(&[5, 2, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
             return Ok(());
         }
-        _ => {
-            stream.write_all(&[5, 8, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-            return Ok(());
-        }
+        Socks5Address::Name(name) => name,
     };
     let mut port_bytes = [0u8; 2];
     stream.read_exact(&mut port_bytes).await?;
     let port = u16::from_be_bytes(port_bytes);
 
+    // handleRequest resolves FQDNs before switching on the command.
     let address = match host.parse::<IpAddr>() {
         Ok(IpAddr::V4(address)) => IpAddr::V4(address),
         Ok(IpAddr::V6(_)) => {
@@ -378,6 +356,8 @@ async fn handle_socks5_connection(
         }
         Err(_) => match engine.resolve(&host).await {
             Ok(IpAddr::V4(address)) => IpAddr::V4(address),
+            // netstackNameResolver returns an error when it cannot find an IPv4
+            // address; armon/go-socks5 answers hostUnreachable in that case.
             Ok(IpAddr::V6(_)) | Err(_) => {
                 stream.write_all(&[5, 4, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
                 return Ok(());
@@ -385,50 +365,117 @@ async fn handle_socks5_connection(
         },
     };
 
+    // The configured RuleSet is ipv4OnlyRule. BIND and UDP ASSOCIATE pass
+    // this IPv4 rule and are then rejected by armon/go-socks5 as unsupported.
+    if command != 1 {
+        if command == 2 || command == 3 {
+            stream.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+        } else {
+            stream.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+        }
+        return Ok(());
+    }
+
+    // Dial through the configured userspace network stack.
     let (to_tunnel, mut from_tunnel) = match engine
         .open_stream(SocketAddr::new(address, port))
         .await
     {
         Ok(stream) => stream,
-        Err(_) => {
-            stream.write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+        Err(error) => {
+            let message = error.to_string().to_ascii_lowercase();
+            let reply = if message.contains("refused") {
+                5 // connectionRefused
+            } else if message.contains("network is unreachable") {
+                3 // networkUnreachable
+            } else {
+                4 // hostUnreachable
+            };
+            stream.write_all(&[5, reply, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
             return Ok(());
         }
     };
 
+    // The stack API currently does not expose the connected socket's local
+    // endpoint. Keep the SOCKS reply in the IPv4 form used by armon/go-socks5.
     stream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+
     let (mut client_read, mut client_write) = stream.into_split();
 
+    // proxy(target, req.bufConn): client -> target.
     let mut upload = tokio::spawn(async move {
         let mut buffer = vec![0u8; 16384];
         loop {
-            let count = match client_read.read(&mut buffer).await {
-                Ok(0) | Err(_) => break,
-                Ok(count) => count,
-            };
-            if to_tunnel.send(buffer[..count].to_vec()).await.is_err() {
-                break;
+            let count = client_read.read(&mut buffer).await?;
+            if count == 0 {
+                return Ok::<(), io::Error>(());
             }
+            to_tunnel.send(buffer[..count].to_vec()).await
+                .map_err(|error| io::Error::new(io::ErrorKind::BrokenPipe, error))?;
         }
-    });
-    let mut download = tokio::spawn(async move {
-        while let Some(buffer) = from_tunnel.recv().await {
-            if client_write.write_all(&buffer).await.is_err() {
-                break;
-            }
-        }
-        let _ = client_write.shutdown().await;
     });
 
+    // proxy(conn, target): target -> client. EOF half-closes the client write side.
+    let mut download = tokio::spawn(async move {
+        while let Some(buffer) = from_tunnel.recv().await {
+            client_write.write_all(&buffer).await?;
+        }
+        client_write.shutdown().await
+    });
+
+    // armon/go-socks5 returns on the first non-nil copy error; a clean EOF
+    // half-closes that direction and waits for the other direction to finish.
     tokio::select! {
+        result = &mut upload => {
+            match result {
+                Ok(Ok(())) => { let _ = (&mut download).await; }
+                Ok(Err(_)) | Err(_) => download.abort(),
+            }
+        }
+        result = &mut download => {
+            match result {
+                Ok(Ok(())) => { let _ = (&mut upload).await; }
+                Ok(Err(_)) | Err(_) => upload.abort(),
+            }
+        }
         _ = cancellation.cancelled() => {
             upload.abort();
             download.abort();
         }
-        _ = async {
-            let _ = (&mut upload).await;
-            let _ = (&mut download).await;
-        } => {}
     }
+
     Ok(())
+}
+
+enum Socks5Address {
+    Ip(IpAddr),
+    Name(String),
+}
+
+async fn read_socks5_address(stream: &mut TcpStream) -> io::Result<Socks5Address> {
+    let mut address_type = [0u8; 1];
+    stream.read_exact(&mut address_type).await?;
+    match address_type[0] {
+        1 => {
+            let mut address = [0u8; 4];
+            stream.read_exact(&mut address).await?;
+            Ok(Socks5Address::Ip(IpAddr::V4(Ipv4Addr::from(address))))
+        }
+        4 => {
+            let mut address = [0u8; 16];
+            stream.read_exact(&mut address).await?;
+            Ok(Socks5Address::Ip(IpAddr::V6(std::net::Ipv6Addr::from(address))))
+        }
+        3 => {
+            let mut length = [0u8; 1];
+            stream.read_exact(&mut length).await?;
+            let mut name = vec![0u8; length[0] as usize];
+            stream.read_exact(&mut name).await?;
+            Ok(Socks5Address::Name(String::from_utf8_lossy(&name).into_owned()))
+        }
+        _ => {
+            // armon/go-socks5 sends addrTypeNotSupported for an unknown ATYP.
+            Err(io::Error::new(io::ErrorKind::InvalidData, "unrecognized address type"))
+        }
+    }
 }
