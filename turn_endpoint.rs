@@ -1,5 +1,5 @@
 use std::io;
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -105,6 +105,16 @@ pub fn select_turn_target(tp: &TurnParams, entries: &[String], idx: isize) -> Re
 }
 
 
+fn resolve_turn_address(value: &str) -> io::Result<SocketAddr> {
+    let (host, port) = split_host_port_default(value, DEFAULT_TURN_PORT)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    let port = port.parse::<u16>()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    let addresses = crate::dns_chain::resolve_host_port(&host, port)?;
+    addresses.into_iter().next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "TURN address did not resolve"))
+}
+
 pub const TURN_DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct ConnectedUdpPacketConn {
@@ -152,8 +162,7 @@ fn dial_turn_conn_resolved(
 }
 
 pub fn dial_turn_conn(target: &TurnTarget, timeout: Duration) -> io::Result<Arc<dyn PacketConn>> {
-    let address = target.addr.as_str().to_socket_addrs()?.next()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "TURN address did not resolve"))?;
+    let address = resolve_turn_address(&target.addr)?;
     dial_turn_conn_resolved(target, address, timeout)
 }
 
@@ -172,8 +181,7 @@ pub fn connect_turn_client_for_peer(
 ) -> Result<Arc<crate::turn_client::TurnClient>, crate::turn_client::TurnError> {
     let target = select_turn_target(params, &credentials.server_addrs, session_index)
         .map_err(crate::turn_client::TurnError::Protocol)?;
-    let server_addr = target.addr.as_str().to_socket_addrs()?.next()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "TURN address did not resolve"))?;
+    let server_addr = resolve_turn_address(&target.addr)?;
     let conn = dial_turn_conn_resolved(&target, server_addr, TURN_DIAL_TIMEOUT)?;
     let mut config = crate::turn_client::TurnClientConfig::new(
         server_addr,
