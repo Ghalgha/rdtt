@@ -343,3 +343,91 @@ mod tests {
         assert!(!connection_credential_matches(Some("local"), Some("remote"), "test"));
     }
 }
+
+
+#[cfg(test)]
+mod dual_stream_tests {
+    use super::*;
+    use crate::obfs::{new_obfs_config, new_obfs_state, wrap_packet};
+    use crate::rtp_streams::obfs_partner_ssrc;
+    use crate::wrap::derive_wrap_key;
+
+    #[test]
+    fn server_mirrors_dual_stream_client_and_splits_large_downloads() {
+        let key = derive_wrap_key("dual-stream-server-test").unwrap();
+        let mut client_config = new_obfs_config("audio").unwrap();
+        let mut client_state = new_obfs_state().unwrap();
+        client_state.offer_extension();
+        let first = wrap_packet(&key, b"hello", &client_config, &mut client_state).unwrap();
+
+        let local = "127.0.0.1:56000";
+        let remote = "127.0.0.1:40000";
+        let mut session = WrapPacketSession::default();
+        session
+            .read_first_packet(
+                key.to_vec(),
+                "pass:dual".to_owned(),
+                &first,
+                5,
+                local,
+                remote,
+            )
+            .unwrap();
+
+        let announcement = session.write_packet(b"welcome").unwrap();
+        assert!(crate::rtp_streams::obfs_peer_accepts_dual(&announcement));
+
+        client_state.enable_extension();
+        assert!(client_state.enable_dual(&key, client_config.ssrc));
+        let client_packet = wrap_packet(&key, b"small", &client_config, &mut client_state).unwrap();
+        let keys = WrapKeyStore::new();
+        keys.set_passwords("dual-stream-server-test", &[]).unwrap();
+        let mut plain = [0u8; 2048];
+        session
+            .read_packet(&keys, &client_packet, &mut plain, local, remote)
+            .unwrap();
+
+        let server_audio_ssrc = session.config.as_ref().unwrap().ssrc;
+        let small = session.write_packet(b"small reply").unwrap();
+        assert_eq!(u32::from_be_bytes(small[8..12].try_into().unwrap()), server_audio_ssrc);
+        assert_eq!(small[1] & 0x7f, 111);
+
+        let large = session.write_packet(&vec![0x5a; 1200]).unwrap();
+        assert_eq!(
+            u32::from_be_bytes(large[8..12].try_into().unwrap()),
+            obfs_partner_ssrc(&key, server_audio_ssrc)
+        );
+        assert_eq!(large[1] & 0x7f, 96);
+        session.close();
+        client_config.ssrc = client_config.ssrc.wrapping_add(1);
+    }
+
+    #[test]
+    fn server_stays_single_stream_for_a_single_stream_client() {
+        let key = derive_wrap_key("single-stream-server-test").unwrap();
+        let config = new_obfs_config("audio").unwrap();
+        let mut client_state = new_obfs_state().unwrap();
+        let first = wrap_packet(&key, b"hello", &config, &mut client_state).unwrap();
+
+        let mut session = WrapPacketSession::default();
+        session
+            .read_first_packet(
+                key.to_vec(),
+                "pass:single".to_owned(),
+                &first,
+                5,
+                "127.0.0.1:56000",
+                "127.0.0.1:40001",
+            )
+            .unwrap();
+        let audio_ssrc = session.config.as_ref().unwrap().ssrc;
+
+        for size in [20usize, 1200] {
+            let reply = session.write_packet(&vec![0x5a; size]).unwrap();
+            assert_eq!(reply[0] & 0x10, 0);
+            assert_eq!(reply[1] & 0x7f, 111);
+            assert_eq!(u32::from_be_bytes(reply[8..12].try_into().unwrap()), audio_ssrc);
+        }
+        session.close();
+    }
+}
