@@ -165,3 +165,60 @@ pub fn unbind_devices_with_wg(
     }
     removed
 }
+
+pub fn cleanup_expired_passwords_with_wg(
+    running: &crate::wireguard::RunningWireGuard,
+) -> Result<usize, String> {
+    use crate::server_db;
+    use crate::server_runtime;
+    use std::time::Duration;
+
+    let mut db = server_runtime::runtime().db.lock().unwrap();
+    let expired: Vec<String> = db.passwords.iter()
+        .filter(|(_, entry)| server_db::is_password_expired(Some(entry), server_db::unix_now()))
+        .map(|(password, _)| password.clone())
+        .collect();
+
+    let mut removed = 0;
+    for password in expired {
+        crate::credential_connections::disconnect_credential_connections(&password);
+        let device_ids = db.passwords.get(&password).map(|entry| {
+            let ids = entry.device_ids.clone().unwrap_or_default();
+            if ids.is_empty() && !entry.device_id.is_empty() && entry.device_id != "multi" {
+                vec![entry.device_id.clone()]
+            } else {
+                ids
+            }
+        }).unwrap_or_default();
+
+        for device_id in device_ids {
+            if let Some(device) = db.devices.remove(&device_id) {
+                let _ = crate::wireguard::remove_peer_by_public_key(running, &device.pub_key);
+            }
+        }
+
+        db.passwords.remove(&password);
+        server_runtime::server_wrap_keys().remove_password(&password);
+        removed += 1;
+    }
+
+    if removed > 0 {
+        server_runtime::save_db_locked(&db)?;
+    }
+    let _ = Duration::from_secs(3600);
+    Ok(removed)
+}
+
+pub async fn expired_password_janitor(running: &crate::wireguard::RunningWireGuard) {
+    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3600));
+    loop {
+        ticker.tick().await;
+        match cleanup_expired_passwords_with_wg(running) {
+            Ok(removed) if removed > 0 => {
+                eprintln!("[DB] Удалено истёкших паролей: {removed}");
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!("[DB] Ошибка очистки истёкших паролей: {error}"),
+        }
+    }
+}
