@@ -29,45 +29,42 @@ fn json_response(status: StatusCode, value: Value) -> Response<Body> {
     response
 }
 
-async fn parse_request(request: Request<Body>) -> Result<(Method, HashMap<String, String>, String), Response<Body>> {
+fn split_request(request: Request<Body>) -> (Method, Option<String>, Option<String>, String, Body) {
     let (parts, body) = request.into_parts();
-    let remote = parts.extensions.get::<ConnectInfo<SocketAddr>>()
-        .map(|info| info.0.to_string()).unwrap_or_default();
+    let remote = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0.to_string()).unwrap_or_default();
+    let content_type = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    (parts.method, parts.uri.query().map(str::to_owned), content_type, remote, body)
+}
+async fn parse_form(body: Body, query: Option<String>, content_type: Option<String>) -> Result<HashMap<String, String>, ()> {
     let mut form = HashMap::new();
-    if let Some(query) = parts.uri.query() {
-        for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
-            form.insert(key.into_owned(), value.into_owned());
+    if let Some(q) = query {
+        for (k,v) in url::form_urlencoded::parse(q.as_bytes()) {
+            form.entry(k.into_owned()).or_insert_with(||v.into_owned());
         }
     }
+    let encoded = content_type.as_deref().is_some_and(|v| v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"));
+    if !encoded { return Ok(form); }
     let mut body = Box::pin(body);
     let mut bytes = BytesMut::new();
     loop {
         let frame = match std::future::poll_fn(|cx| body.as_mut().poll_frame(cx)).await {
             Some(Ok(frame)) => frame,
-            Some(Err(_)) => return Err(error_response(StatusCode::BAD_REQUEST, "invalid form data")),
+            Some(Err(_)) => return Err(()),
             None => break,
         };
         if let Ok(data) = frame.into_data() {
-            if bytes.len() + data.len() > 64 * 1024 {
-                return Err(error_response(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"));
-            }
+            if bytes.len() + data.len() > 64 * 1024 { return Err(()); }
             bytes.extend_from_slice(&data);
         }
     }
-    let bytes = bytes.freeze();
-    if !bytes.is_empty() {
-        for (key, value) in url::form_urlencoded::parse(&bytes) {
-            form.insert(key.into_owned(), value.into_owned());
-        }
+    for (k,v) in url::form_urlencoded::parse(&bytes) {
+        form.entry(k.into_owned()).or_insert_with(||v.into_owned());
     }
-    Ok((parts.method, form, remote))
+    Ok(form)
 }
 
 async fn handle_challenge(request: Request<Body>) -> Response<Body> {
-    let (method, _, remote) = match parse_request(request).await {
-        Ok(parsed) => parsed,
-        Err(response) => return response,
-    };
+    let (method, _, _, remote, _body) = split_request(request);
     if method != Method::POST {
         return error_response(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
     }
@@ -92,13 +89,11 @@ fn authenticate(form: &HashMap<String, String>, action: &str) -> Option<(String,
 }
 
 async fn handle_status(request: Request<Body>) -> Response<Body> {
-    let (method, form, _) = match parse_request(request).await {
-        Ok(parsed) => parsed,
-        Err(response) => return response,
-    };
+    let (method, query, content_type, _remote, body) = split_request(request);
     if method != Method::POST {
         return json_response(StatusCode::METHOD_NOT_ALLOWED, json!({"error":"Method not allowed"}));
     }
+    let form = parse_form(body, query, content_type).await.unwrap_or_default();
     let Some((password, device_id)) = authenticate(&form, "status") else {
         return error_response(StatusCode::UNAUTHORIZED, "Unauthorized");
     };
@@ -123,13 +118,11 @@ async fn handle_status(request: Request<Body>) -> Response<Body> {
 }
 
 async fn handle_unbind(request: Request<Body>) -> Response<Body> {
-    let (method, form) = match parse_request(request).await {
-        Ok(parsed) => parsed,
-        Err(response) => return response,
-    };
+    let (method, query, content_type, _remote, body) = split_request(request);
     if method != Method::POST {
         return json_response(StatusCode::METHOD_NOT_ALLOWED, json!({"error":"Method not allowed"}));
     }
+    let form = parse_form(body, query, content_type).await.unwrap_or_default();
     let Some((password, device_id)) = authenticate(&form, "unbind") else {
         return json_response(StatusCode::UNAUTHORIZED, json!({"error":"Unauthorized"}));
     };
