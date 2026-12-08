@@ -15,6 +15,7 @@ pub const WRAP_KEY_LEN: usize = 32;
 pub mod server_keys;
 pub mod admin_api;
 pub mod server_bot;
+pub mod server_dtls;
 pub mod server_core;
 pub mod socks_wg;
 pub mod socks_netstack;
