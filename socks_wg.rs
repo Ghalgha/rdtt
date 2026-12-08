@@ -15,7 +15,9 @@ pub struct WgQuickConfig {
 }
 
 fn base64_key_to_hex(value: &str) -> Result<String, String> {
-    let raw = STANDARD.decode(value.trim()).map_err(|e| e.to_string())?;
+    // encoding/base64 in Go ignores CR and LF inside the encoded value.
+    let normalized = value.trim().replace(['\\r', '\\n'], "");
+    let raw = STANDARD.decode(normalized).map_err(|e| e.to_string())?;
     if raw.len() != 32 {
         return Err(format!("wireguard key must be 32 bytes, got {}", raw.len()));
     }
