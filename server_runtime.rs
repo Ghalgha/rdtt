@@ -261,3 +261,62 @@ pub fn flush_raw_device_traffic_locked() {
         db.devices.insert(device_id, device);
     }
 }
+
+
+pub fn reload_db_with_wg(running: &crate::wireguard::RunningWireGuard) -> Result<(), String> {
+    let path = runtime().db_file.lock().unwrap()
+        .clone()
+        .ok_or_else(|| "database is not initialized".to_string())?;
+    let mut db = runtime().db.lock().unwrap();
+    let old_devices = db.devices.clone();
+    let main_password = db.main_password.clone();
+    let admin_id = db.admin_id.clone();
+    let bot_token = db.bot_token.clone();
+
+    let mut next = server_db::load_database(&path)?;
+    next.main_password = main_password;
+    next.admin_id = admin_id;
+    next.bot_token = bot_token;
+
+    let expired: Vec<String> = next.passwords.iter()
+        .filter(|(_, entry)| server_db::is_password_expired(Some(entry), server_db::unix_now()))
+        .map(|(password, _)| password.clone())
+        .collect();
+    for password in expired {
+        crate::credential_connections::disconnect_credential_connections(&password);
+        let mut ids = next.passwords.get(&password)
+            .and_then(|entry| entry.device_ids.clone()).unwrap_or_default();
+        if ids.is_empty() {
+            if let Some(entry) = next.passwords.get(&password) {
+                if !entry.device_id.is_empty() && entry.device_id != "multi" {
+                    ids.push(entry.device_id.clone());
+                }
+            }
+        }
+        for id in ids {
+            if let Some(device) = next.devices.remove(&id) {
+                let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
+            }
+        }
+        next.passwords.remove(&password);
+        server_wrap_keys().remove_password(&password);
+    }
+
+    for (device_id, device) in &old_devices {
+        if !next.devices.contains_key(device_id) {
+            let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
+        }
+    }
+    for device in next.devices.values() {
+        crate::wireguard::upsert_peer(running, device)?;
+    }
+
+    let now = server_db::unix_now();
+    let passwords: Vec<String> = next.passwords.iter()
+        .filter(|(_, entry)| !server_db::is_password_expired(Some(entry), now) && !entry.is_deactivated)
+        .map(|(password, _)| password.clone())
+        .collect();
+    server_wrap_keys().set_passwords(&next.main_password, &passwords)?;
+    *db = next;
+    Ok(())
+}
