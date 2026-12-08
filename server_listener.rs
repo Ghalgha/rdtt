@@ -84,45 +84,42 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
         };
 
         let mut session = self.session.lock().unwrap();
-        let was_selected = session.is_selected();
-        let mut first_packet_authenticated = false;
-        if !was_selected {
-            if let Ok((mut key, key_id, size)) = self.keys.unwrap(&packet, buffer) {
-                first_packet_authenticated = true;
-                if let Some(request) =
-                    crate::server_netdiag::parse_diag_request(&buffer[..size])
-                {
-                    if let Some(reply) = crate::server_netdiag::server_diag().answer_diag_probe(
-                        &self.listener,
-                        &packet,
-                        &request,
-                        &key,
-                        &key_id,
-                        &self.remote.to_string(),
-                    ) {
-                        if let Some(socket) = self.socket.lock().unwrap().as_ref() {
-                            let _ = socket.send_to(&reply, self.remote);
+        if !session.is_selected() {
+            match self.keys.unwrap(&packet, buffer) {
+                Ok((mut key, key_id, size)) => {
+                    if let Some(request) =
+                        crate::server_netdiag::parse_diag_request(&buffer[..size])
+                    {
+                        if let Some(reply) = crate::server_netdiag::server_diag().answer_diag_probe(
+                            &self.listener,
+                            &packet,
+                            &request,
+                            &key,
+                            &key_id,
+                            &self.remote.to_string(),
+                        ) {
+                            if let Some(socket) = self.socket.lock().unwrap().as_ref() {
+                                let _ = socket.send_to(&reply, self.remote);
+                            }
                         }
+                        crate::wrap_key_store::zero_bytes(&mut key);
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "diagnostic probe",
+                        ));
                     }
-                    crate::wrap_key_store::zero_bytes(&mut key);
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "diagnostic probe",
-                    ));
+
+                    let size = session.read_first_packet(
+                        key,
+                        key_id,
+                        &packet,
+                        size,
+                        &self.local.to_string(),
+                        &self.remote.to_string(),
+                    ).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                    return Ok((size, self.remote));
                 }
-                crate::wrap_key_store::zero_bytes(&mut key);
-            }
-        }
-        let size = match session.read_packet(
-            self.keys,
-            &packet,
-            buffer,
-            &self.local.to_string(),
-            &self.remote.to_string(),
-        ) {
-            Ok(size) => size,
-            Err(error) => {
-                if !was_selected && !first_packet_authenticated {
+                Err(error) => {
                     match crate::server_netdiag::server_diag().try_diag_key(
                         &self.listener,
                         &packet,
@@ -141,32 +138,19 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
                             }
                         }
                     }
-                }
-                return Err(io::Error::new(io::ErrorKind::InvalidData, error));
-            }
-        };
-
-        if let Some(request) =
-            crate::server_netdiag::parse_diag_request(&buffer[..size])
-        {
-            if let Some(reply) = session.answer_diag_request(
-                &self.listener,
-                &packet,
-                &buffer[..size],
-                &self.remote.to_string(),
-            ) {
-                if let Some(socket) = self.socket.lock().unwrap().as_ref() {
-                    let _ = socket.send_to(&reply, self.remote);
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, error));
                 }
             }
-            let _ = request;
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "diagnostic probe",
-            ));
         }
 
-        Ok((size, self.remote))
+        let size = session.read_packet(
+            self.keys,
+            &packet,
+            buffer,
+            &self.local.to_string(),
+            &self.remote.to_string(),
+        ).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+
     }
 
     fn write_to(&self, buffer: &[u8], address: SocketAddr) -> io::Result<usize> {
