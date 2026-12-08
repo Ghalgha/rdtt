@@ -43,6 +43,9 @@ tokio-util = { version = "0.7", features = ["rt"] }
 tower-http = { version = "0.6", features = ["timeout"] }
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["service", "tokio"] }
+rustls = "0.23"
+rustls-pemfile = "2"
+tokio-rustls = "0.26"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 wreq = { version = "5", features = ["json"] }
