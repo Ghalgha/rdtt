@@ -125,7 +125,12 @@ where
             Ok(Err(error)) => classify_hash_check_error(Some(error.as_str())),
             Err(_) => classify_hash_check_error(Some("timeout")),
         };
-        println!("HASH_CHECK|{number}|{hash}|{status}|{}", sanitize_hash_check_message(&message));
+        let prefix = format!("HASH_CHECK|{number}|{hash}|{status}|");
+        let sanitized = sanitize_hash_check_message(&message);
+        let mut stdout = std::io::stdout().lock();
+        let _ = std::io::Write::write_all(&mut stdout, prefix.as_bytes());
+        let _ = std::io::Write::write_all(&mut stdout, &sanitized);
+        let _ = std::io::Write::write_all(&mut stdout, b"\\n");
     }
 }
 
