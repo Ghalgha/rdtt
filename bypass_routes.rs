@@ -486,7 +486,11 @@ fn normalize_ipv4_servers(raw: &str) -> Vec<String> {
     let mut output = Vec::new();
     for item in raw.split(|c| c == ',' || c == ' ' || c == '\n' || c == ';') {
         let value = item.trim();
-        if value.parse::<Ipv4Addr>().is_ok() && !output.iter().any(|entry| entry == value) {
+        let parts: Vec<&str> = value.split('.').collect();
+        let matches_ipv4_shape = parts.len() == 4 && parts.iter().all(|part| {
+            !part.is_empty() && part.len() <= 3 && part.bytes().all(|byte| byte.is_ascii_digit())
+        });
+        if matches_ipv4_shape && !output.iter().any(|entry| entry == value) {
             output.push(value.to_owned());
         }
     }
