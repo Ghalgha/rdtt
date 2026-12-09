@@ -380,7 +380,9 @@ impl FakeTurnServer {
                                 _ => {}
                             }
                         }
-                        if authenticated {
+                        if authenticated
+                            && !(request.method == METHOD_CHANNEL_BIND && response.class == CLASS_ERROR)
+                        {
                             let _ = response.add_long_term_integrity(USER, REALM, PASS);
                         }
                         let _ = response.add_fingerprint();
