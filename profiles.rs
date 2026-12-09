@@ -1,6 +1,7 @@
 use rand::{Rng, thread_rng};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use chrono::Local;
 
 pub const PROFILE_FILE: &str = "vk_profile.json";
 pub const CAPTCHA_BROWSER_FP_FILE: &str = "captcha_browser_fp";
@@ -109,7 +110,8 @@ pub fn rotate_captcha_profile() -> Result<SavedProfile, String> {
     fs::write(CAPTCHA_BROWSER_FP_FILE, browser_fp.as_bytes())
         .map_err(|error| error.to_string())?;
     eprintln!(
-        "[КАПЧА] Новый профиль капчи (отпечаток {}…)",
+        "{} [КАПЧА] Новый профиль капчи (отпечаток {}…)",
+        Local::now().format("%Y/%m/%d %H:%M:%S"),
         &browser_fp[..8]
     );
     Ok(saved)
