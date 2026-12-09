@@ -387,29 +387,30 @@ pub fn parse_authorize_response(location: &str, successful: bool, body: &str) ->
         return AuthorizeHop::default();
     }
 
-    let href = body.find("location.href").and_then(|start| {
-        let rest = &body[start + "location.href".len()..];
-        let equals = rest.find('=')?;
-        let rest = rest[equals + 1..].trim_start();
-        let quote = rest.chars().next()?;
-        if quote != '"' && quote != '\'' { return None; }
-        let value = &rest[quote.len_utf8()..];
-        let end = value.find(quote)?;
-        Some(value[..end].to_owned())
-    }).unwrap_or_default();
+    static HREF: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let href_regex = HREF.get_or_init(|| {
+        regex::Regex::new(r#"location\.href\s*=\s*["']([^"']+)["']"#).unwrap()
+    });
+    let href = href_regex
+        .captures(body)
+        .and_then(|captures| captures.get(1))
+        .map(|value| value.as_str())
+        .unwrap_or_default();
 
-    if let Some(token) = extract_access_token(&href) {
+    if let Some(token) = extract_access_token(href) {
         return AuthorizeHop { token: Some(token), next_url: None };
     }
 
-    let marker = "https://login.vk.com/?act=grant_access";
-    let next = body.find(marker).map(|start| {
-        let tail = &body[start..];
-        let end = tail.find(|ch: char| ch == '"' || ch == '\'' || ch.is_whitespace() || ch == '<')
-            .unwrap_or(tail.len());
-        tail[..end].replace("&amp;", "&")
-    }).filter(|value| !value.is_empty());
-    AuthorizeHop { token: None, next_url: next }
+    static GRANT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let grant_regex = GRANT.get_or_init(|| {
+        regex::Regex::new(r#"(https://login\.vk\.com/\?act=grant_access[^"'\\s<]+)"#).unwrap()
+    });
+    let next_url = grant_regex
+        .captures(body)
+        .and_then(|captures| captures.get(1))
+        .map(|value| value.as_str().replace("&amp;", "&"));
+
+    AuthorizeHop { token: None, next_url }
 }
 
 #[cfg(test)]
