@@ -1,0 +1,195 @@
+use base64::Engine;
+use serde_json::Value;
+use uuid::Uuid;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportedConnectionProfile {
+    pub id: String,
+    pub name: String,
+    pub peer: String,
+    pub vk_hashes: String,
+    pub workers_per_hash: i32,
+    pub listen_port: i32,
+    pub password: String,
+    pub traffic_mb: f64,
+    pub group_id: String,
+    pub use_global_hashes: bool,
+    pub diag_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParsedRemoteSubscription {
+    pub profiles: Vec<ImportedConnectionProfile>,
+    pub subscription_name: Option<String>,
+    pub description: String,
+    pub traffic_used_mb: f64,
+    pub traffic_limit_mb: f64,
+    pub updated_at: String,
+    pub version: i32,
+}
+
+impl ParsedRemoteSubscription {
+    fn single(profile: ImportedConnectionProfile) -> Self {
+        Self {
+            subscription_name: Some(profile.name.clone()),
+            profiles: vec![profile],
+            description: String::new(),
+            traffic_used_mb: 0.0,
+            traffic_limit_mb: 0.0,
+            updated_at: String::new(),
+            version: 0,
+        }
+    }
+}
+
+fn opt_string(value: Option<&Value>, default: &str) -> String {
+    match value {
+        None | Some(Value::Null) => default.to_owned(),
+        Some(Value::String(value)) => value.clone(),
+        Some(value) => value.to_string(),
+    }
+}
+
+fn opt_i32(value: Option<&Value>, default: i32) -> i32 {
+    value.and_then(|v| {
+        v.as_i64().and_then(|n| i32::try_from(n).ok())
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+    }).unwrap_or(default)
+}
+
+fn opt_f64(value: Option<&Value>, default: f64) -> f64 {
+    value.and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+        .unwrap_or(default)
+}
+
+fn parse_profile_object(object: &Value) -> Option<ImportedConnectionProfile> {
+    let name = opt_string(object.get("name"), "Imported");
+    let peer = opt_string(object.get("peer"), "");
+    if peer.trim().is_empty() {
+        return None;
+    }
+    let hashes = opt_string(object.get("hashes"), &opt_string(object.get("vkHashes"), ""));
+    let workers = opt_i32(object.get("workers"), opt_i32(object.get("workersPerHash"), 9));
+    let port = opt_i32(object.get("port"), opt_i32(object.get("listenPort"), 9000));
+    let password = opt_string(object.get("password"), &opt_string(object.get("pass"), ""));
+    let traffic = opt_f64(object.get("trafficMb"), opt_f64(object.get("trafficUsedMb"), 0.0));
+    Some(ImportedConnectionProfile {
+        id: Uuid::new_v4().to_string(),
+        name,
+        peer,
+        vk_hashes: hashes.clone(),
+        workers_per_hash: workers,
+        listen_port: port,
+        password,
+        traffic_mb: traffic.max(0.0),
+        group_id: String::new(),
+        use_global_hashes: hashes.trim().is_empty(),
+        diag_key: opt_string(object.get("diagKey"), &opt_string(object.get("dk"), "")).trim().to_owned(),
+    })
+}
+
+fn parse_profile_array(array: &[Value]) -> Vec<ImportedConnectionProfile> {
+    array.iter().filter_map(parse_profile_object).collect()
+}
+
+fn parse_qwdtt_uri(raw: &str) -> Option<ImportedConnectionProfile> {
+    let normalized = raw.replacen("qwdtt:config", "qwdtt://config", 1);
+    let uri = url::Url::parse(&normalized).ok()?;
+    let param = |name: &str| uri.query_pairs().find(|(key, _)| key == name).map(|(_, value)| value.into_owned());
+    let name = param("name").unwrap_or_else(|| "QR Профиль".to_owned());
+    let peer = param("peer")?;
+    let hashes = param("hashes").unwrap_or_default();
+    let workers = param("workers").and_then(|v| v.parse().ok()).unwrap_or(9);
+    let port = param("port").and_then(|v| v.parse().ok()).unwrap_or(9000);
+    let password = param("pass").or_else(|| param("password")).unwrap_or_default();
+    Some(ImportedConnectionProfile {
+        id: Uuid::new_v4().to_string(),
+        name,
+        peer,
+        vk_hashes: hashes.clone(),
+        workers_per_hash: workers,
+        listen_port: port,
+        password,
+        traffic_mb: 0.0,
+        group_id: String::new(),
+        use_global_hashes: hashes.trim().is_empty(),
+        diag_key: param("dk").unwrap_or_default().trim().to_owned(),
+    })
+}
+
+/// Parses the same JSON, Base64 and qwdtt URI formats as the Android SubscriptionImport parser.
+pub fn parse_payload(raw_text: &str) -> Option<ParsedRemoteSubscription> {
+    let trimmed = raw_text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let mut json_text = trimmed.to_owned();
+    if !trimmed.starts_with('[') && !trimmed.starts_with('{') && !trimmed.starts_with("qwdtt:") {
+        let compact: String = trimmed.chars().filter(|ch| !ch.is_ascii_whitespace()).collect();
+        let decoded = base64::engine::general_purpose::STANDARD.decode(&compact)
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(&compact));
+        if let Ok(bytes) = decoded {
+            if let Ok(text) = String::from_utf8(bytes) {
+                json_text = text.trim().to_owned();
+            }
+        }
+    }
+
+    if json_text.starts_with("qwdtt://config") || json_text.starts_with("qwdtt:config") {
+        return parse_qwdtt_uri(&json_text).map(ParsedRemoteSubscription::single);
+    }
+
+    let mut description = String::new();
+    let mut traffic_used = 0.0;
+    let mut traffic_limit = 0.0;
+    let mut updated_at = String::new();
+    let mut version = 0;
+    let mut suggested_name: Option<String> = None;
+
+    if json_text.starts_with('{') {
+        if let Ok(root) = serde_json::from_str::<Value>(&json_text) {
+            suggested_name = {
+                let name = opt_string(root.get("subscriptionName"), &opt_string(root.get("groupName"), ""));
+                if name.is_empty() { None } else { Some(name) }
+            };
+            description = opt_string(root.get("description"), &opt_string(root.get("info"), ""));
+            traffic_used = opt_f64(root.get("trafficUsedMb"), opt_f64(root.get("trafficMb"), 0.0));
+            traffic_limit = opt_f64(root.get("trafficLimitMb"), opt_f64(root.get("trafficLimit"), 0.0));
+            updated_at = opt_string(root.get("updatedAt"), &opt_string(root.get("updated"), ""));
+            version = opt_i32(root.get("version"), 0);
+            let array = root.get("profiles").and_then(Value::as_array)
+                .or_else(|| root.get("servers").and_then(Value::as_array));
+            if let Some(array) = array {
+                let profiles = parse_profile_array(array);
+                if !profiles.is_empty() {
+                    return Some(ParsedRemoteSubscription {
+                        profiles, subscription_name: suggested_name, description,
+                        traffic_used_mb: traffic_used, traffic_limit_mb: traffic_limit,
+                        updated_at, version,
+                    });
+                }
+            }
+        }
+    }
+
+    if json_text.starts_with('[') {
+        if let Ok(array) = serde_json::from_str::<Vec<Value>>(&json_text) {
+            if let Some(first) = array.first() {
+                let group_name = opt_string(first.get("groupName"), "");
+                if !group_name.trim().is_empty() {
+                    suggested_name = Some(group_name);
+                }
+            }
+            let profiles = parse_profile_array(&array);
+            if !profiles.is_empty() {
+                return Some(ParsedRemoteSubscription {
+                    profiles, subscription_name: suggested_name, description,
+                    traffic_used_mb: traffic_used, traffic_limit_mb: traffic_limit,
+                    updated_at, version,
+                });
+            }
+        }
+    }
+    None
+}
