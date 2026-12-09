@@ -62,7 +62,7 @@ impl DatagramIo for TurnObfsConn {
 }
 
 enum DtlsCommand {
-    Write(Vec<u8>),
+    Write(Vec<u8>, Sender<Result<(), String>>),
     Close,
 }
 
@@ -71,6 +71,7 @@ pub struct DtlsIo {
     incoming: Mutex<Receiver<Result<Vec<u8>, String>>>,
     pending: Mutex<VecDeque<u8>>,
     read_deadline: Mutex<Option<Instant>>,
+    write_deadline: Mutex<Option<Instant>>,
     closed: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -116,6 +117,7 @@ impl DtlsIo {
             incoming: Mutex::new(incoming),
             pending: Mutex::new(VecDeque::new()),
             read_deadline: Mutex::new(None),
+            write_deadline: Mutex::new(None),
             closed: AtomicBool::new(false),
             thread: Mutex::new(Some(driver)),
         });
@@ -189,14 +191,33 @@ impl DtlsIo {
         if self.closed.load(Ordering::Acquire) {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "DTLS connection closed"));
         }
+        let deadline = *self.write_deadline.lock().unwrap_or_else(|e| e.into_inner());
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "DTLS write timeout"));
+        }
+        let (result_tx, result_rx) = mpsc::channel();
         self.commands
-            .send(DtlsCommand::Write(buffer.to_vec()))
+            .send(DtlsCommand::Write(buffer.to_vec(), result_tx))
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "DTLS driver stopped"))?;
+        let result = match deadline {
+            Some(deadline) => result_rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|error| match error {
+                    RecvTimeoutError::Timeout => io::Error::new(io::ErrorKind::TimedOut, "DTLS write timeout"),
+                    RecvTimeoutError::Disconnected => io::Error::new(io::ErrorKind::BrokenPipe, "DTLS driver stopped"),
+                })?,
+            None => result_rx.recv()
+                .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "DTLS driver stopped"))?,
+        };
+        result.map_err(|error| io::Error::new(io::ErrorKind::Other, error))?;
         Ok(buffer.len())
     }
 
     pub fn set_read_deadline(&self, deadline: Option<Instant>) {
         *self.read_deadline.lock().unwrap_or_else(|e| e.into_inner()) = deadline;
+    }
+
+    pub fn set_write_deadline(&self, deadline: Option<Instant>) {
+        *self.write_deadline.lock().unwrap_or_else(|e| e.into_inner()) = deadline;
     }
 
     pub fn close(&self) {
@@ -275,16 +296,24 @@ fn drive_dtls(
 
     loop {
         match command_rx.try_recv() {
-            Ok(DtlsCommand::Write(data)) => {
-                if let Err(error) = endpoint.write(Instant::now(), peer, &data) {
-                    let message = error.to_string();
-                    if !handshake_complete {
-                        if let Some(sender) = handshake_tx.take() {
-                            let _ = sender.send(Err(message.clone()));
-                        }
+            Ok(DtlsCommand::Write(data, result_tx)) => {
+                let result = endpoint.write(Instant::now(), peer, &data)
+                    .and_then(|_| flush_transmits(&mut endpoint, &*transport, peer));
+                match result {
+                    Ok(()) => {
+                        let _ = result_tx.send(Ok(()));
                     }
-                    let _ = incoming_tx.send(Err(message));
-                    break;
+                    Err(error) => {
+                        let message = error.to_string();
+                        let _ = result_tx.send(Err(message.clone()));
+                        if !handshake_complete {
+                            if let Some(sender) = handshake_tx.take() {
+                                let _ = sender.send(Err(message.clone()));
+                            }
+                        }
+                        let _ = incoming_tx.send(Err(message));
+                        break;
+                    }
                 }
             }
             Ok(DtlsCommand::Close) => {
