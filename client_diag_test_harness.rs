@@ -119,15 +119,18 @@ pub struct FakeTurnServer {
 impl FakeTurnServer {
     pub fn start(bind: SocketAddr, denied_peer_ips: Vec<std::net::IpAddr>) -> io::Result<Self> {
         use crate::turn_stun::*;
+        struct Allocation {
+            expires_at: Instant,
+            relay: UdpSocket,
+            permissions: std::collections::HashMap<std::net::IpAddr, Instant>,
+            channels: std::collections::HashMap<u16, (SocketAddr, Instant)>,
+            channels_by_peer: std::collections::HashMap<SocketAddr, (u16, Instant)>,
+        }
+
         let socket = Arc::new(UdpSocket::bind(bind)?);
         socket.set_read_timeout(Some(Duration::from_millis(50)))?;
-        let relay = UdpSocket::bind(if bind.is_ipv4() { "127.0.0.1:0" } else { "[::1]:0" })?;
-        relay.set_read_timeout(Some(Duration::from_millis(50)))?;
-        let relay_addr = relay.local_addr()?;
-        let relay = Arc::new(relay);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_socket = Arc::clone(&socket);
-        let worker_relay = Arc::clone(&relay);
         let worker_stop = Arc::clone(&stop);
         let channel_data_packets = Arc::new(AtomicUsize::new(0));
         let worker_channel_data_packets = Arc::clone(&channel_data_packets);
@@ -137,49 +140,45 @@ impl FakeTurnServer {
             const REALM: &str = "test";
             const NONCE: &str = "rdtt-test-nonce";
             const ALLOCATION_LIFETIME: Duration = Duration::from_secs(10 * 60);
-            let mut allocation: Option<(SocketAddr, Instant)> = None;
             const PERMISSION_LIFETIME: Duration = Duration::from_secs(5 * 60);
             const CHANNEL_BIND_LIFETIME: Duration = Duration::from_secs(10 * 60);
-            let mut permissions = std::collections::HashMap::<std::net::IpAddr, Instant>::new();
-            let mut channels = std::collections::HashMap::<u16, (SocketAddr, Instant)>::new();
-            let mut channels_by_peer = std::collections::HashMap::<SocketAddr, (u16, Instant)>::new();
+            let mut allocations = std::collections::HashMap::<SocketAddr, Allocation>::new();
             let mut input = [0u8; 65536];
             let mut relay_input = [0u8; 65536];
+
             while !worker_stop.load(Ordering::Acquire) {
                 let now = Instant::now();
-                if allocation.is_some_and(|(_, expires_at)| expires_at <= now) {
-                    allocation = None;
-                    permissions.clear();
-                    channels.clear();
-                    channels_by_peer.clear();
+                allocations.retain(|_, allocation| allocation.expires_at > now);
+                for allocation in allocations.values_mut() {
+                    allocation.permissions.retain(|_, expires_at| *expires_at > now);
+                    allocation.channels.retain(|_, (_, expires_at)| *expires_at > now);
+                    allocation.channels_by_peer.retain(|_, (_, expires_at)| *expires_at > now);
                 }
-                permissions.retain(|_, expires_at| *expires_at > now);
-                channels.retain(|_, (_, expires_at)| *expires_at > now);
-                channels_by_peer.retain(|_, (_, expires_at)| *expires_at > now);
+
                 if let Ok((n, client)) = worker_socket.recv_from(&mut input) {
                     if is_stun_message(&input[..n]) {
                         let Ok(request) = Message::decode(&input[..n]) else { continue };
                         if request.method == METHOD_SEND && request.class == CLASS_INDICATION {
-                            if let (Ok(peer_raw), Ok(data)) = (request.get(ATTR_XOR_PEER_ADDRESS), request.get(ATTR_DATA)) {
-                                if let Ok(peer) = decode_xor_address(peer_raw, &request.transaction_id) {
-                                    if !denied_peer_ips.contains(&peer.ip()) && permissions.get(&peer.ip()).is_some_and(|expires_at| *expires_at > Instant::now()) {
-                                        let _ = worker_relay.send_to(data, peer);
+                            if let Some(allocation) = allocations.get(&client) {
+                                if let (Ok(peer_raw), Ok(data)) = (request.get(ATTR_XOR_PEER_ADDRESS), request.get(ATTR_DATA)) {
+                                    if let Ok(peer) = decode_xor_address(peer_raw, &request.transaction_id) {
+                                        if !denied_peer_ips.contains(&peer.ip())
+                                            && allocation.permissions.get(&peer.ip()).is_some_and(|expires_at| *expires_at > Instant::now())
+                                        {
+                                            let _ = allocation.relay.send_to(data, peer);
+                                        }
                                     }
                                 }
                             }
                             continue;
                         }
+
                         let mut response = Message::new(request.method, CLASS_SUCCESS, request.transaction_id);
                         let authenticated = request.get_string(ATTR_USERNAME).ok().as_deref() == Some(USER)
                             && request.get_string(ATTR_REALM).ok().as_deref() == Some(REALM)
                             && request.get_string(ATTR_NONCE).ok().as_deref() == Some(NONCE)
                             && request.check_long_term_integrity(USER, REALM, PASS, &input[..n]).is_ok();
-                        if request.method == METHOD_ALLOCATE && !authenticated {
-                            response.class = CLASS_ERROR;
-                            if let Ok(error) = encode_error_code(401, "Unauthorized") { response.add(ATTR_ERROR_CODE, error); }
-                            response.add_string(ATTR_REALM, REALM);
-                            response.add_string(ATTR_NONCE, NONCE);
-                        } else if !authenticated {
+                        if !authenticated {
                             response.class = CLASS_ERROR;
                             if let Ok(error) = encode_error_code(401, "Unauthorized") { response.add(ATTR_ERROR_CODE, error); }
                             response.add_string(ATTR_REALM, REALM);
@@ -187,100 +186,128 @@ impl FakeTurnServer {
                         } else {
                             match request.method {
                                 METHOD_ALLOCATE => {
-                                    allocation = Some((client, Instant::now() + ALLOCATION_LIFETIME));
-                                    response.add(ATTR_XOR_RELAYED_ADDRESS, encode_xor_address(relay_addr, &request.transaction_id));
-                                    response.add(ATTR_XOR_MAPPED_ADDRESS, encode_xor_address(client, &request.transaction_id));
-                                    response.add_u32(ATTR_LIFETIME, 600);
-                                }
-                                METHOD_CREATE_PERMISSION => {
-                                    if !allocation.is_some_and(|(owner, expires_at)| owner == client && expires_at > Instant::now()) {
+                                    if allocations.contains_key(&client) {
                                         response.class = CLASS_ERROR;
                                         if let Ok(error) = encode_error_code(437, "Allocation Mismatch") {
                                             response.add(ATTR_ERROR_CODE, error);
                                         }
                                     } else {
-                                    let peer_attributes: Vec<_> = request.attributes.iter()
-                                        .filter(|attribute| attribute.kind == ATTR_XOR_PEER_ADDRESS)
-                                        .collect();
-                                    let mut permission_error = None;
-                                    if peer_attributes.is_empty() {
-                                        permission_error = Some((400, "Bad Request"));
-                                    }
-                                    for attribute in peer_attributes {
-                                        match decode_xor_address(&attribute.value, &request.transaction_id) {
-                                            Ok(peer) if denied_peer_ips.contains(&peer.ip()) => {
-                                                permission_error = Some((403, "Forbidden"));
-                                                break;
-                                            }
-                                            Ok(peer) => { permissions.insert(peer.ip(), Instant::now() + PERMISSION_LIFETIME); }
+                                        let relay = match UdpSocket::bind(if bind.is_ipv4() { "127.0.0.1:0" } else { "[::1]:0" }) {
+                                            Ok(relay) => relay,
                                             Err(_) => {
-                                                permission_error = Some((400, "Bad Request"));
-                                                break;
+                                                response.class = CLASS_ERROR;
+                                                if let Ok(error) = encode_error_code(508, "Insufficient Capacity") {
+                                                    response.add(ATTR_ERROR_CODE, error);
+                                                }
+                                                if let Ok(raw) = response.encode() { let _ = worker_socket.send_to(&raw, client); }
+                                                continue;
+                                            }
+                                        };
+                                        let _ = relay.set_nonblocking(true);
+                                        let relay_addr = match relay.local_addr() {
+                                            Ok(address) => address,
+                                            Err(_) => continue,
+                                        };
+                                        allocations.insert(client, Allocation {
+                                            expires_at: Instant::now() + ALLOCATION_LIFETIME,
+                                            relay,
+                                            permissions: std::collections::HashMap::new(),
+                                            channels: std::collections::HashMap::new(),
+                                            channels_by_peer: std::collections::HashMap::new(),
+                                        });
+                                        response.add(ATTR_XOR_RELAYED_ADDRESS, encode_xor_address(relay_addr, &request.transaction_id));
+                                        response.add(ATTR_XOR_MAPPED_ADDRESS, encode_xor_address(client, &request.transaction_id));
+                                        response.add_u32(ATTR_LIFETIME, 600);
+                                    }
+                                }
+                                METHOD_CREATE_PERMISSION => {
+                                    if let Some(allocation) = allocations.get_mut(&client) {
+                                        let peer_attributes: Vec<_> = request.attributes.iter()
+                                            .filter(|attribute| attribute.kind == ATTR_XOR_PEER_ADDRESS)
+                                            .collect();
+                                        let mut permission_error = None;
+                                        if peer_attributes.is_empty() {
+                                            permission_error = Some((400, "Bad Request"));
+                                        }
+                                        for attribute in peer_attributes {
+                                            match decode_xor_address(&attribute.value, &request.transaction_id) {
+                                                Ok(peer) if denied_peer_ips.contains(&peer.ip()) => {
+                                                    permission_error = Some((403, "Forbidden"));
+                                                    break;
+                                                }
+                                                Ok(peer) => {
+                                                    allocation.permissions.insert(peer.ip(), Instant::now() + PERMISSION_LIFETIME);
+                                                }
+                                                Err(_) => {
+                                                    permission_error = Some((400, "Bad Request"));
+                                                    break;
+                                                }
                                             }
                                         }
-                                    }
-                                    if let Some((code, reason)) = permission_error {
+                                        if let Some((code, reason)) = permission_error {
+                                            response.class = CLASS_ERROR;
+                                            if let Ok(error) = encode_error_code(code, reason) {
+                                                response.add(ATTR_ERROR_CODE, error);
+                                            }
+                                        }
+                                    } else {
                                         response.class = CLASS_ERROR;
-                                        if let Ok(error) = encode_error_code(code, reason) {
+                                        if let Ok(error) = encode_error_code(437, "Allocation Mismatch") {
                                             response.add(ATTR_ERROR_CODE, error);
                                         }
-                                    }
                                     }
                                 }
                                 METHOD_CHANNEL_BIND => {
-                                    if !allocation.is_some_and(|(owner, expires_at)| owner == client && expires_at > Instant::now()) {
+                                    if let Some(allocation) = allocations.get_mut(&client) {
+                                        if let (Ok(peer_raw), Ok(channel_raw)) = (
+                                            request.get(ATTR_XOR_PEER_ADDRESS),
+                                            request.get(ATTR_CHANNEL_NUMBER),
+                                        ) {
+                                            if let (Ok(peer), true) = (
+                                                decode_xor_address(peer_raw, &request.transaction_id),
+                                                channel_raw.len() >= 2,
+                                            ) {
+                                                if denied_peer_ips.contains(&peer.ip()) {
+                                                    response.class = CLASS_ERROR;
+                                                    if let Ok(error) = encode_error_code(401, "Unauthorized") {
+                                                        response.add(ATTR_ERROR_CODE, error);
+                                                    }
+                                                } else {
+                                                    let channel = u16::from_be_bytes([channel_raw[0], channel_raw[1]]);
+                                                    let peer_channel = allocation.channels_by_peer.get(&peer).map(|(number, _)| *number);
+                                                    let channel_peer = allocation.channels.get(&channel).map(|(bound_peer, _)| *bound_peer);
+                                                    if peer_channel.is_some_and(|number| number != channel)
+                                                        || channel_peer.is_some_and(|bound_peer| bound_peer != peer)
+                                                    {
+                                                        response.class = CLASS_ERROR;
+                                                        if let Ok(error) = encode_error_code(400, "Bad Request") {
+                                                            response.add(ATTR_ERROR_CODE, error);
+                                                        }
+                                                    } else {
+                                                        let expires_at = Instant::now() + CHANNEL_BIND_LIFETIME;
+                                                        allocation.permissions.insert(peer.ip(), Instant::now() + PERMISSION_LIFETIME);
+                                                        allocation.channels.insert(channel, (peer, expires_at));
+                                                        allocation.channels_by_peer.insert(peer, (channel, expires_at));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
                                         response.class = CLASS_ERROR;
                                         if let Ok(error) = encode_error_code(437, "Allocation Mismatch") {
                                             response.add(ATTR_ERROR_CODE, error);
                                         }
-                                    } else {
-                                    if let (Ok(peer_raw), Ok(channel_raw)) = (
-                                        request.get(ATTR_XOR_PEER_ADDRESS),
-                                        request.get(ATTR_CHANNEL_NUMBER),
-                                    ) {
-                                        if let (Ok(peer), true) = (
-                                            decode_xor_address(peer_raw, &request.transaction_id),
-                                            channel_raw.len() >= 2,
-                                        ) {
-                                            if denied_peer_ips.contains(&peer.ip()) {
-                                                response.class = CLASS_ERROR;
-                                                if let Ok(error) = encode_error_code(401, "Unauthorized") {
-                                                    response.add(ATTR_ERROR_CODE, error);
-                                                }
-                                            } else {
-                                                let channel = u16::from_be_bytes([channel_raw[0], channel_raw[1]]);
-                                                let peer_channel = channels_by_peer.get(&peer).map(|(number, _)| *number);
-                                                let channel_peer = channels.get(&channel).map(|(bound_peer, _)| *bound_peer);
-                                                if peer_channel.is_some_and(|number| number != channel)
-                                                    || channel_peer.is_some_and(|bound_peer| bound_peer != peer)
-                                                {
-                                                    response.class = CLASS_ERROR;
-                                                    if let Ok(error) = encode_error_code(400, "Bad Request") {
-                                                        response.add(ATTR_ERROR_CODE, error);
-                                                    }
-                                                } else {
-                                                    let expires_at = Instant::now() + CHANNEL_BIND_LIFETIME;
-                                                    permissions.insert(peer.ip(), Instant::now() + PERMISSION_LIFETIME);
-                                                    channels.insert(channel, (peer, expires_at));
-                                                    channels_by_peer.insert(peer, (channel, expires_at));
-                                                }
-                                            }
-                                        }
-                                    }
                                     }
                                 }
                                 METHOD_REFRESH => {
-                                    if allocation.is_some_and(|(owner, expires_at)| owner == client && expires_at > Instant::now()) {
+                                    if let Some(allocation) = allocations.get_mut(&client) {
                                         let lifetime = request.get_u32(ATTR_LIFETIME).unwrap_or(600);
                                         if lifetime == 0 {
-                                            allocation = None;
-                                            permissions.clear();
-                                            channels.clear();
-                                            channels_by_peer.clear();
+                                            allocations.remove(&client);
                                             response.add_u32(ATTR_LIFETIME, 0);
                                         } else {
                                             let lifetime = Duration::from_secs(lifetime as u64);
-                                            allocation = Some((client, Instant::now() + lifetime));
+                                            allocation.expires_at = Instant::now() + lifetime;
                                             response.add_u32(ATTR_LIFETIME, lifetime.as_secs() as u32);
                                         }
                                     } else {
@@ -291,10 +318,14 @@ impl FakeTurnServer {
                                     }
                                 }
                                 METHOD_SEND => {
-                                    if let (Ok(peer_raw), Ok(data)) = (request.get(ATTR_XOR_PEER_ADDRESS), request.get(ATTR_DATA)) {
-                                        if let Ok(peer) = decode_xor_address(peer_raw, &request.transaction_id) {
-                                            if !denied_peer_ips.contains(&peer.ip()) && permissions.get(&peer.ip()).is_some_and(|expires_at| *expires_at > Instant::now()) {
-                                                let _ = worker_relay.send_to(data, peer);
+                                    if let Some(allocation) = allocations.get(&client) {
+                                        if let (Ok(peer_raw), Ok(data)) = (request.get(ATTR_XOR_PEER_ADDRESS), request.get(ATTR_DATA)) {
+                                            if let Ok(peer) = decode_xor_address(peer_raw, &request.transaction_id) {
+                                                if !denied_peer_ips.contains(&peer.ip())
+                                                    && allocation.permissions.get(&peer.ip()).is_some_and(|expires_at| *expires_at > Instant::now())
+                                                {
+                                                    let _ = allocation.relay.send_to(data, peer);
+                                                }
                                             }
                                         }
                                     }
@@ -312,41 +343,44 @@ impl FakeTurnServer {
                     } else if n >= 4 {
                         let channel = u16::from_be_bytes([input[0], input[1]]);
                         let size = u16::from_be_bytes([input[2], input[3]]) as usize;
-                        if allocation.is_some_and(|(owner, expires_at)| owner == client && expires_at > Instant::now()) {
-                        if let Some((peer, _)) = channels.get(&channel).copied() {
-                            if size <= n.saturating_sub(4)
-                                && !denied_peer_ips.contains(&peer.ip())
-                            {
-                                if worker_relay.send_to(&input[4..4 + size], peer).is_ok() {
+                        if let Some(allocation) = allocations.get(&client) {
+                            if let Some((peer, _)) = allocation.channels.get(&channel).copied() {
+                                if size <= n.saturating_sub(4) && !denied_peer_ips.contains(&peer.ip()) {
+                                    let _ = allocation.relay.send_to(&input[4..4 + size], peer);
                                     worker_channel_data_packets.fetch_add(1, Ordering::Relaxed);
                                 }
                             }
                         }
                     }
                 }
-                if let Ok((n, peer)) = worker_relay.recv_from(&mut relay_input) {
-                    if denied_peer_ips.contains(&peer.ip()) { continue; }
-                    if let Some((client, _)) = allocation.filter(|(_, expires_at)| *expires_at > Instant::now()) {
-                        if let Some((channel, _)) = channels_by_peer.get(&peer).copied() {
-                            let mut frame = Vec::with_capacity(n + 4);
-                            frame.extend_from_slice(&channel.to_be_bytes());
-                            frame.extend_from_slice(&(n as u16).to_be_bytes());
-                            frame.extend_from_slice(&relay_input[..n]);
-                            frame.resize(4 + ((n + 3) & !3), 0);
-                            let _ = worker_socket.send_to(&frame, client);
-                        } else if permissions.get(&peer.ip()).is_some_and(|expires_at| *expires_at > Instant::now()) {
-                            let mut indication = Message::new(METHOD_DATA, CLASS_INDICATION, [0; 12]);
-                            indication.add(ATTR_XOR_PEER_ADDRESS, encode_xor_address(peer, &indication.transaction_id));
-                            indication.add(ATTR_DATA, &relay_input[..n]);
-                            if let Ok(raw) = indication.encode() { let _ = worker_socket.send_to(&raw, client); }
+
+                for (client, allocation) in allocations.iter_mut() {
+                    loop {
+                        match allocation.relay.recv_from(&mut relay_input) {
+                            Ok((n, peer)) => {
+                                if denied_peer_ips.contains(&peer.ip()) { continue; }
+                                if let Some((channel, _)) = allocation.channels_by_peer.get(&peer).copied() {
+                                    let mut frame = Vec::with_capacity(n + 4);
+                                    frame.extend_from_slice(&channel.to_be_bytes());
+                                    frame.extend_from_slice(&(n as u16).to_be_bytes());
+                                    frame.extend_from_slice(&relay_input[..n]);
+                                    frame.resize(4 + ((n + 3) & !3), 0);
+                                    let _ = worker_socket.send_to(&frame, client);
+                                } else if allocation.permissions.get(&peer.ip()).is_some_and(|expires_at| *expires_at > Instant::now()) {
+                                    let mut indication = Message::new(METHOD_DATA, CLASS_INDICATION, [0; 12]);
+                                    indication.add(ATTR_XOR_PEER_ADDRESS, encode_xor_address(peer, &indication.transaction_id));
+                                    indication.add(ATTR_DATA, &relay_input[..n]);
+                                    if let Ok(raw) = indication.encode() { let _ = worker_socket.send_to(&raw, client); }
+                                }
+                            }
+                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                            Err(_) => break,
                         }
                     }
                 }
-                // TURN permission requests carry the peer address; retain only permitted IPs.
-                // The client-side request is handled in the next receive iteration.
             }
         })?;
-        Ok(Self { socket, stop, worker: Some(worker), relay_addr, channel_data_packets })
+        Ok(Self { socket, stop, worker: Some(worker), relay_addr: bind, channel_data_packets })
     }
     pub fn addr(&self) -> io::Result<SocketAddr> { self.socket.local_addr() }
     pub fn relay_addr(&self) -> SocketAddr { self.relay_addr }
