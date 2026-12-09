@@ -147,7 +147,7 @@ pub async fn run_session<F, Fut>(
     dispatcher: Arc<Dispatcher>,
     local_port: &str,
     get_config: bool,
-    config_channel: Option<async_mpsc::Sender<String>>,
+    config_channel: Option<async_mpsc::Sender<Vec<u8>>>,
     device_id: &str,
     password: &str,
     stats: Arc<Stats>,
@@ -237,7 +237,7 @@ where
         if params.raw_mode {
             match protocol::request_raw_config(&mut protocol_conn, device_id, password) {
                 Ok((ip, dns, mtu)) if !ip.is_empty() => {
-                    let config = format!("RAWCONF:{ip}|{dns}|{mtu}");
+                    let config = format!("RAWCONF:{ip}|{dns}|{mtu}").into_bytes();
                     let _ = config_channel.as_ref().unwrap().try_send(config);
                     config_delivered = true;
                 }
