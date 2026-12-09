@@ -280,20 +280,27 @@ pub fn encode_xor_address(address: SocketAddr, transaction_id: &[u8; 12]) -> Vec
 }
 
 pub fn decode_xor_address(value: &[u8], transaction_id: &[u8; 12]) -> Result<SocketAddr, StunError> {
-    if value.len() < 4 { return Err(StunError::InvalidAddress); }
+    if value.len() <= 4 {
+        return Err(StunError::InvalidAddress);
+    }
     let port = u16::from_be_bytes([value[2], value[3]]) ^ ((MAGIC_COOKIE >> 16) as u16);
     let mut mask = [0u8; 16];
     mask[..4].copy_from_slice(&MAGIC_COOKIE.to_be_bytes());
     mask[4..].copy_from_slice(transaction_id);
+    let encoded_ip = &value[4..];
     match value[1] {
-        1 if value.len() == 8 => {
+        1 if encoded_ip.len() <= 4 => {
             let mut ip = [0u8; 4];
-            for i in 0..4 { ip[i] = value[4 + i] ^ mask[i]; }
+            for (i, byte) in encoded_ip.iter().enumerate() {
+                ip[i] = *byte ^ mask[i];
+            }
             Ok(SocketAddr::new(IpAddr::V4(Ipv4Addr::from(ip)), port))
         }
-        2 if value.len() == 20 => {
+        2 if encoded_ip.len() <= 16 => {
             let mut ip = [0u8; 16];
-            for i in 0..16 { ip[i] = value[4 + i] ^ mask[i]; }
+            for (i, byte) in encoded_ip.iter().enumerate() {
+                ip[i] = *byte ^ mask[i];
+            }
             Ok(SocketAddr::new(IpAddr::V6(Ipv6Addr::from(ip)), port))
         }
         _ => Err(StunError::InvalidAddress),
