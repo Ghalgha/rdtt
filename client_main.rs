@@ -1041,9 +1041,11 @@ fn client_diag_password_verdict(
 }
 
 fn client_diag_short_error(error: &str) -> String {
-    let mut end = error.len().min(140);
-    while !error.is_char_boundary(end) { end -= 1; }
-    if end < error.len() { format!("{}…", &error[..end]) } else { error.to_owned() }
+    if error.len() > 140 {
+        format!("{}…", String::from_utf8_lossy(&error.as_bytes()[..140]))
+    } else {
+        error.to_owned()
+    }
 }
 
 fn client_diag_listener_title(name: &str) -> &str {
