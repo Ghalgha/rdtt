@@ -62,7 +62,8 @@ impl DiagnosticsState {
 
 fn opt_string(value: Option<&Value>) -> String {
     match value {
-        None | Some(Value::Null) => String::new(),
+        None => String::new(),
+        Some(Value::Null) => "null".into(),
         Some(Value::String(value)) => value.clone(),
         Some(value) => value.to_string(),
     }
@@ -237,6 +238,5 @@ pub fn report_text(state: &DiagnosticsState) -> String {
             output.push_str(&format!("{key}: {value}\n"));
         }
     }
-    while output.ends_with('\n') { output.pop(); }
-    output
+    output.trim_end().to_owned()
 }
