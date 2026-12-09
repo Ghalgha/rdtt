@@ -265,8 +265,12 @@ pub fn save_database(path: impl AsRef<Path>, db: &Database) -> Result<(), String
                 for id in ids { *id = go_json_string(id); }
             }
         }
-        output.push_str(&serde_json::to_string(&entry)
-            .map_err(|e| format!("serialize db password entry: {e}"))?);
+        let encoded = serde_json::to_string_pretty(&entry)
+            .map_err(|e| format!("serialize db password entry: {e}"))?;
+        for (line_index, line) in encoded.lines().enumerate() {
+            if line_index > 0 { output.push('\\n'); output.push_str("    "); }
+            output.push_str(line);
+        }
     }
     if !db.passwords.is_empty() { output.push_str("\n  "); }
     output.push_str("},\n  \"devices\": {");
@@ -277,8 +281,12 @@ pub fn save_database(path: impl AsRef<Path>, db: &Database) -> Result<(), String
         output.push_str(": ");
         let mut device = device.clone();
         device.device_id = go_json_string(&device.device_id);
-        output.push_str(&serde_json::to_string(&device)
-            .map_err(|e| format!("serialize db device: {e}"))?);
+        let encoded = serde_json::to_string_pretty(&device)
+            .map_err(|e| format!("serialize db device: {e}"))?;
+        for (line_index, line) in encoded.lines().enumerate() {
+            if line_index > 0 { output.push('\\n'); output.push_str("    "); }
+            output.push_str(line);
+        }
     }
     if !db.devices.is_empty() { output.push_str("\n  "); }
     output.push_str("}\n}");
