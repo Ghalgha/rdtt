@@ -59,7 +59,7 @@ pub fn invalidate(stream_id: i64) {
     let cache = get_stream_cache(stream_id);
     *cache.credentials.lock().unwrap() = None;
     cache.error_count.store(0, Ordering::SeqCst);
-    *cache.last_error_time.lock().unwrap() = None;
+    *cache.last_error_time.lock().unwrap() = 0;
     if crate::vk_account::get_vk_auth_mode() == crate::vk_account::VK_AUTH_MODE_TEAMS {
         crate::creds_teams_store::drop_teams_stored(cache_id(stream_id));
     }
