@@ -306,7 +306,9 @@ pub fn reload_db_with_wg(running: &crate::wireguard::RunningWireGuard) -> Result
 
     for (device_id, device) in &old_devices {
         if !next.devices.get(device_id).is_some_and(Option::is_some) {
-            let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
+            if let Some(device) = device {
+                let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
+            }
         }
     }
     for device in next.devices.values().filter_map(Option::as_ref) {
