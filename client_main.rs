@@ -2084,7 +2084,9 @@ mod diagnostic_network_integration_tests {
             Some(Arc::new(|| None)),
         );
         assert_eq!(result.code, "bad_relay");
-        assert_eq!(result.facts.get("good_turn").map(String::as_str), Some(good.addr().unwrap().ip().to_string().as_str()));
+        let good_host = good.addr().unwrap().ip().to_string();
+        assert_eq!(result.facts.get("good_turn").map(String::as_str), Some(good_host.as_str()));
+        assert!(result.actions.iter().any(|action| action == &format!("use_turn:{good_host}")));
         drop(stun);
     }
 
