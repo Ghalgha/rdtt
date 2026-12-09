@@ -1765,3 +1765,116 @@ mod diagnostic_decision_tests {
     }
 }
 
+
+
+#[cfg(test)]
+mod diagnostic_network_integration_tests {
+    use super::*;
+    use crate::client_diag_test_harness::FakeDiagServer;
+    use crate::creds_teams_store::TurnCredentials;
+    use crate::turn_endpoint::TurnParams;
+    use std::{collections::BTreeMap, net::SocketAddr, sync::Arc, time::Duration};
+
+    fn credentials(turn: SocketAddr) -> TurnCredentials {
+        TurnCredentials {
+            username: "u".into(),
+            password: "p".into(),
+            server_addrs: vec![turn.to_string()],
+            expires_at: chrono::Utc::now() + chrono::Duration::minutes(5),
+            link: String::new(),
+        }
+    }
+
+    fn params() -> TurnParams {
+        TurnParams {
+            port: String::new(), hosts: Vec::new(), hashes: Vec::new(),
+            wrap_key: Vec::new(), obfs_mode: "audio".into(), no_dtls: false,
+            raw_mode: false, transport: "udp".into(),
+        }
+    }
+
+    fn open_relay(turn: SocketAddr, peer: SocketAddr, pass: &str, diag: Option<Vec<u8>>,
+                  server: &FakeDiagServer) -> Arc<ClientDiagRelay> {
+        let mut keys = vec![("pass".to_owned(), crate::wrap::derive_wrap_key(pass).unwrap().to_vec())];
+        if let Some(secret) = diag {
+            keys.push(("diag".to_owned(), derive_client_diag_key(&secret).unwrap().to_vec()));
+        }
+        Arc::new(ClientDiagRelay::open(&params(), &credentials(turn), peer, 0, "udp", keys).unwrap())
+    }
+
+    #[test]
+    fn diagnostic_probe_uses_password_key_and_returns_server_status() {
+        let turn = crate::client_diag_test_harness::FakeTurnServer::start(
+            "127.0.0.1:0".parse().unwrap(), Vec::new(),
+        ).unwrap();
+        let server = FakeDiagServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            vec![crate::wrap::derive_wrap_key("good").unwrap().to_vec()],
+            "ok", Some(BTreeMap::from([("raw".into(), 56003)])), 65536, 65536,
+        ).unwrap();
+        let relay = open_relay(turn.addr().unwrap(), server.addr().unwrap(), "good", None, &server);
+        let result = relay.probe_any_key(
+            server.addr().unwrap(), "pass", "dev-1", 0, 0, CancellationToken::new(),
+        ).expect("diagnostic server should answer");
+        assert_eq!(result.reply.status, "ok");
+        assert_eq!(result.reply.ports.unwrap().get("raw"), Some(&56003));
+        relay.close();
+    }
+
+    #[test]
+    fn diagnostic_probe_reports_device_limit_status() {
+        let turn = crate::client_diag_test_harness::FakeTurnServer::start(
+            "127.0.0.1:0".parse().unwrap(), Vec::new(),
+        ).unwrap();
+        let server = FakeDiagServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            vec![crate::wrap::derive_wrap_key("good").unwrap().to_vec()],
+            "device_limit", None, 65536, 65536,
+        ).unwrap();
+        let relay = open_relay(turn.addr().unwrap(), server.addr().unwrap(), "good", None, &server);
+        let result = relay.probe_any_key(
+            server.addr().unwrap(), "pass", "dev-1", 0, 0, CancellationToken::new(),
+        ).expect("diagnostic server should answer");
+        assert_eq!(result.reply.status, "device_limit");
+        relay.close();
+    }
+
+    #[test]
+    fn diagnostic_probe_distinguishes_wrong_password_when_diag_key_is_known() {
+        let turn = crate::client_diag_test_harness::FakeTurnServer::start(
+            "127.0.0.1:0".parse().unwrap(), Vec::new(),
+        ).unwrap();
+        let secret: Vec<u8> = (0u8..32).collect();
+        let diag_key = derive_client_diag_key(&secret).unwrap().to_vec();
+        let server = FakeDiagServer::start(
+            "127.0.0.1:0".parse().unwrap(), vec![diag_key], "unknown", None, 65536, 65536,
+        ).unwrap();
+        let relay = open_relay(turn.addr().unwrap(), server.addr().unwrap(), "typo", Some(secret), &server);
+        let result = relay.probe_any_key(
+            server.addr().unwrap(), "diag", "dev-1", 0, 0, CancellationToken::new(),
+        ).expect("diagnostic key should identify wrong password");
+        assert_eq!(result.reply.status, "unknown");
+        assert_eq!(result.key, "diag");
+        relay.close();
+    }
+
+    #[test]
+    fn diagnostic_probe_times_out_when_large_requests_are_dropped() {
+        let turn = crate::client_diag_test_harness::FakeTurnServer::start(
+            "127.0.0.1:0".parse().unwrap(), Vec::new(),
+        ).unwrap();
+        let server = FakeDiagServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            vec![crate::wrap::derive_wrap_key("good").unwrap().to_vec()],
+            "ok", None, 600, 65536,
+        ).unwrap();
+        let relay = open_relay(turn.addr().unwrap(), server.addr().unwrap(), "good", None, &server);
+        let started = std::time::Instant::now();
+        let result = relay.probe_any_key(
+            server.addr().unwrap(), "pass", "dev-1", 1200, 0, CancellationToken::new(),
+        );
+        assert!(result.is_none());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        relay.close();
+    }
+}
