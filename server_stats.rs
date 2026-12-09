@@ -31,7 +31,7 @@ pub fn flush_raw_device_traffic_locked(db: &mut Database) {
     };
     for (id, traffic) in snapshot {
         if traffic.up == 0 && traffic.down == 0 { continue; }
-        let Some(mut device) = db.devices.remove(&id) else { continue; };
+        let Some(Some(mut device)) = db.devices.remove(&id) else { continue; };
         device.up_bytes += traffic.up;
         device.down_bytes += traffic.down;
         let owner = generated_owner(db, &id, &mut device);
@@ -84,9 +84,9 @@ impl WireGuardTrafficTracker {
         if up < 0 || down < 0 { up = current.rx; down = current.tx; }
         self.last.insert(key.to_owned(), current);
         if up == 0 && down == 0 { return; }
-        let id = db.devices.iter().find_map(|(id, d)| (base64_to_hex(&d.pub_key) == key).then(|| id.clone()));
+        let id = db.devices.iter().find_map(|(id, d)| (base64_to_hex(&d.as_ref()?.pub_key) == key).then(|| id.clone()));
         let Some(id) = id else { return; };
-        let Some(mut device) = db.devices.remove(&id) else { return; };
+        let Some(Some(mut device)) = db.devices.remove(&id) else { return; };
         device.up_bytes += up;
         device.down_bytes += down;
         result.up += up;
