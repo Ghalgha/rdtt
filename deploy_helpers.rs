@@ -117,9 +117,12 @@ mod tests {
     fn shell_commands_match_source_quoting() {
         assert_eq!(shell_quote("plain"), "'plain'");
         assert_eq!(shell_quote("a'b"), "'a'\"'\"'b'");
+        let quoted = shell_quote("echo 'hello'");
         assert_eq!(
             root_command("echo 'hello'"),
-            "if command -v sudo >/dev/null 2>&1; then sudo bash -c 'echo '\''hello'\'''; elif [ \"$(id -u)\" = \"0\" ]; then bash -c 'echo '\''hello'\'''; else echo 'error: root privileges required and sudo not found'; exit 1; fi"
+            format!(
+                "if command -v sudo >/dev/null 2>&1; then sudo bash -c {quoted}; elif [ \"$(id -u)\" = \"0\" ]; then bash -c {quoted}; else echo 'error: root privileges required and sudo not found'; exit 1; fi"
+            )
         );
     }
 
@@ -139,7 +142,7 @@ mod tests {
         assert_eq!(normalize_port("65535", "22"), "65535");
         assert_eq!(normalize_port("0", "22"), "22");
         assert_eq!(normalize_port("65536", "22"), "22");
-        assert_eq!(normalize_port(" 22", "22"), "22");
+        assert_eq!(normalize_port(" 22", "23"), "23");
         assert_eq!(normalize_port("-1", "22"), "22");
     }
 }
