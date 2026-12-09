@@ -392,7 +392,7 @@ async fn handle_callback(
             let mut ids = entry.device_ids.unwrap_or_default();
             if ids.is_empty() && !entry.device_id.is_empty() { ids.push(entry.device_id); }
             for id in ids {
-                if let Some(device) = db.devices.remove(&id) {
+                if let Some(Some(device)) = db.devices.remove(&id) {
                     let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
                 }
             }
