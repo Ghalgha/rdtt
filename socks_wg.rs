@@ -1,4 +1,4 @@
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
@@ -24,6 +24,26 @@ fn base64_key_to_hex(value: &str) -> Result<String, String> {
     Ok(hex::encode(raw))
 }
 
+fn parse_ip_addr(value: &str) -> Result<IpAddr, String> {
+    if let Ok(address) = value.parse::<IpAddr>() {
+        return Ok(address);
+    }
+
+    // Go netip.ParseAddr accepts IPv6 zone identifiers. The original
+    // netstack subsequently uses only the address bytes, so discard the zone.
+    if let Some((address, zone)) = value.split_once('%') {
+        if zone.is_empty() {
+            return Err(format!("invalid IP address {value:?}"));
+        }
+        return address
+            .parse::<Ipv6Addr>()
+            .map(IpAddr::V6)
+            .map_err(|error| error.to_string());
+    }
+
+    value.parse::<IpAddr>().map_err(|error| error.to_string())
+}
+
 fn parse_ip_prefix_or_addr(value: &str) -> Result<IpAddr, String> {
     if let Some((address, prefix)) = value.split_once('/') {
         let ip: IpAddr = address.parse().map_err(|e| format!("{e}"))?;
@@ -32,7 +52,7 @@ fn parse_ip_prefix_or_addr(value: &str) -> Result<IpAddr, String> {
         if bits > max { return Err(format!("prefix length {bits} out of range")); }
         Ok(ip)
     } else {
-        value.parse().map_err(|e| format!("{e}"))
+        parse_ip_addr(value)
     }
 }
 
@@ -72,7 +92,7 @@ pub fn parse_wg_quick(config: &str) -> Result<WgQuickConfig, String> {
                 "dns" => for part in value.split(',') {
                     let part = part.trim();
                     if !part.is_empty() {
-                        cfg.dns.push(part.parse::<IpAddr>()
+                        cfg.dns.push(parse_ip_addr(part)
                             .map_err(|e| format!("DNS {part:?}: {e}"))?);
                     }
                 },
