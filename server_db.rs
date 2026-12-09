@@ -84,13 +84,6 @@ fn go_json_string(value: &str) -> String {
     String::from_utf8_lossy(&decode_go_string_bytes(value)).into_owned()
 }
 
-fn go_json_key_map<V>(map: HashMap<String, V>) -> serde_json::Map<String, serde_json::Value>
-where V: Serialize {
-    map.into_iter().map(|(key, value)| {
-        (go_json_string(&key), serde_json::to_value(value).unwrap_or(serde_json::Value::Null))
-    }).collect()
-}
-
 fn normalize_database_go_strings(db: &mut Database) {
     db.passwords = std::mem::take(&mut db.passwords).into_iter()
         .map(|(key, value)| (encode_go_string_bytes(key.as_bytes()), value)).collect();
@@ -325,3 +318,40 @@ pub fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64
 }
 
+
+#[cfg(test)]
+mod go_string_compatibility_tests {
+    use super::*;
+
+    #[test]
+    fn invalid_utf8_go_strings_do_not_collide_with_replacement_character() {
+        let invalid = encode_go_string_bytes(&[0xff]);
+        let replacement = encode_go_string_bytes("\u{fffd}".as_bytes());
+        assert_ne!(invalid, replacement);
+        assert_eq!(decode_go_string_bytes(&invalid), vec![0xff]);
+        assert_eq!(decode_go_string_bytes(&replacement), "\u{fffd}".as_bytes());
+    }
+
+    #[test]
+    fn database_json_uses_go_invalid_utf8_replacement_semantics() {
+        let path = std::env::temp_dir().join(format!("rdtt-go-string-{}.json", uuid::Uuid::new_v4()));
+        let mut db = Database::default();
+        let invalid_id = encode_go_string_bytes(&[0xff]);
+        let replacement_id = encode_go_string_bytes("\u{fffd}".as_bytes());
+        db.devices.insert(invalid_id.clone(), ClientDevice {
+            device_id: invalid_id.clone(),
+            ..ClientDevice::default()
+        });
+        db.devices.insert(replacement_id.clone(), ClientDevice {
+            device_id: replacement_id,
+            ..ClientDevice::default()
+        });
+        save_database(&path, &db).unwrap();
+        let json = fs::read_to_string(&path).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let devices = parsed.get("devices").and_then(serde_json::Value::as_object).unwrap();
+        assert_eq!(devices.len(), 1);
+        assert!(devices.contains_key("\u{fffd}"));
+        let _ = fs::remove_file(path);
+    }
+}
