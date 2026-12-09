@@ -180,9 +180,30 @@ impl FakeTurnServer {
                                     response.add_u32(ATTR_LIFETIME, 600);
                                 }
                                 METHOD_CREATE_PERMISSION => {
-                                    for attribute in request.attributes.iter().filter(|attribute| attribute.kind == ATTR_XOR_PEER_ADDRESS) {
-                                        if let Ok(peer) = decode_xor_address(&attribute.value, &request.transaction_id) {
-                                            if !denied_peer_ips.contains(&peer.ip()) { permissions.insert(peer.ip()); }
+                                    let peer_attributes: Vec<_> = request.attributes.iter()
+                                        .filter(|attribute| attribute.kind == ATTR_XOR_PEER_ADDRESS)
+                                        .collect();
+                                    let mut permission_error = None;
+                                    if peer_attributes.is_empty() {
+                                        permission_error = Some((400, "Bad Request"));
+                                    }
+                                    for attribute in peer_attributes {
+                                        match decode_xor_address(&attribute.value, &request.transaction_id) {
+                                            Ok(peer) if denied_peer_ips.contains(&peer.ip()) => {
+                                                permission_error = Some((403, "Forbidden"));
+                                                break;
+                                            }
+                                            Ok(peer) => { permissions.insert(peer.ip()); }
+                                            Err(_) => {
+                                                permission_error = Some((400, "Bad Request"));
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if let Some((code, reason)) = permission_error {
+                                        response.class = CLASS_ERROR;
+                                        if let Ok(error) = encode_error_code(code, reason) {
+                                            response.add(ATTR_ERROR_CODE, error);
                                         }
                                     }
                                 }
@@ -195,10 +216,17 @@ impl FakeTurnServer {
                                             decode_xor_address(peer_raw, &request.transaction_id),
                                             channel_raw.len() >= 2,
                                         ) {
-                                            let channel = u16::from_be_bytes([channel_raw[0], channel_raw[1]]);
-                                            if !denied_peer_ips.contains(&peer.ip()) && permissions.contains(&peer.ip()) {
-                                                channels.insert(channel, peer);
-                                                channels_by_peer.insert(peer, channel);
+                                            if denied_peer_ips.contains(&peer.ip()) {
+                                                response.class = CLASS_ERROR;
+                                                if let Ok(error) = encode_error_code(401, "Unauthorized") {
+                                                    response.add(ATTR_ERROR_CODE, error);
+                                                }
+                                            } else {
+                                                let channel = u16::from_be_bytes([channel_raw[0], channel_raw[1]]);
+                                                if permissions.contains(&peer.ip()) {
+                                                    channels.insert(channel, peer);
+                                                    channels_by_peer.insert(peer, channel);
+                                                }
                                             }
                                         }
                                     }
