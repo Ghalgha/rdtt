@@ -193,6 +193,12 @@ impl FakeTurnServer {
                                     response.add_u32(ATTR_LIFETIME, 600);
                                 }
                                 METHOD_CREATE_PERMISSION => {
+                                    if !allocation.is_some_and(|(owner, expires_at)| owner == client && expires_at > Instant::now()) {
+                                        response.class = CLASS_ERROR;
+                                        if let Ok(error) = encode_error_code(437, "Allocation Mismatch") {
+                                            response.add(ATTR_ERROR_CODE, error);
+                                        }
+                                    } else {
                                     let peer_attributes: Vec<_> = request.attributes.iter()
                                         .filter(|attribute| attribute.kind == ATTR_XOR_PEER_ADDRESS)
                                         .collect();
@@ -219,8 +225,15 @@ impl FakeTurnServer {
                                             response.add(ATTR_ERROR_CODE, error);
                                         }
                                     }
+                                    }
                                 }
                                 METHOD_CHANNEL_BIND => {
+                                    if !allocation.is_some_and(|(owner, expires_at)| owner == client && expires_at > Instant::now()) {
+                                        response.class = CLASS_ERROR;
+                                        if let Ok(error) = encode_error_code(437, "Allocation Mismatch") {
+                                            response.add(ATTR_ERROR_CODE, error);
+                                        }
+                                    } else {
                                     if let (Ok(peer_raw), Ok(channel_raw)) = (
                                         request.get(ATTR_XOR_PEER_ADDRESS),
                                         request.get(ATTR_CHANNEL_NUMBER),
@@ -253,6 +266,7 @@ impl FakeTurnServer {
                                                 }
                                             }
                                         }
+                                    }
                                     }
                                 }
                                 METHOD_REFRESH => {
