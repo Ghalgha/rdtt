@@ -185,27 +185,21 @@
 170. `server/netdiag_test.go`
 171. `server/obfs_test.go`
 
-## Документация
-
-
 ## Сборка, конфигурация и скрипты, необходимые для сборки и запуска
 
-172. `.github/workflows/android-debug.yml`
-173. `.github/workflows/android-release.yml`
-174. `.gitignore`
-175. `app/build.gradle.kts`
-176. `build.gradle.kts`
-177. `go.mod`
-178. `go.sum`
-179. `gradle.properties`
-180. `gradle/gradle-daemon-jvm.properties`
-181. `gradle/wrapper/gradle-wrapper.jar`
-182. `gradle/wrapper/gradle-wrapper.properties`
-183. `gradlew`
-184. `scripts/build-go-lib.sh`
-185. `scripts/build-native-libs.sh`
-186. `settings.gradle.kts`
-187. `app/proguard-rules.pro`
-188. `go_client/go.mod`
+172. `app/build.gradle.kts`
+173. `build.gradle.kts`
+174. `go.mod`
+175. `go.sum`
+176. `gradle.properties`
+177. `gradle/gradle-daemon-jvm.properties`
+178. `gradle/wrapper/gradle-wrapper.jar`
+179. `gradle/wrapper/gradle-wrapper.properties`
+180. `gradlew`
+181. `scripts/build-go-lib.sh`
+182. `scripts/build-native-libs.sh`
+183. `settings.gradle.kts`
+184. `app/proguard-rules.pro`
+185. `go_client/go.mod`
 
-Всего: 188 файлов.
+Всего: 185 файлов.
