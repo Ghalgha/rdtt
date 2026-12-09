@@ -281,6 +281,9 @@ async fn run() -> Result<(), String> {
         let socket = listen::listen_udp(&listen_addr).map_err(|error| {
             format!("[КЛИЕНТ] Ошибка слушателя {listen_addr}: {error}")
         })?;
+        let socket_ref = socket2::SockRef::from(&socket);
+        let _ = socket_ref.set_recv_buffer_size(625 * 1024);
+        let _ = socket_ref.set_send_buffer_size(625 * 1024);
         Some(Arc::new(socket))
     };
 
