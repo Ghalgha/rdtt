@@ -151,26 +151,50 @@ pub fn short_link(link: &str) -> String {
     while !link.is_char_boundary(end) { end -= 1; }
     link[..end].to_owned()
 }
-pub fn request_account_turn_creds(link: &str, stream_id: i64, timeout: Duration) -> Result<(String, String, Vec<String>), String> {
+pub fn request_account_turn_creds(
+    cancellation: &tokio_util::sync::CancellationToken,
+    link: &str,
+    stream_id: i64,
+    timeout: Duration,
+) -> Result<(String, String, Vec<String>), String> {
     let link = link.trim();
     if let Some(creds) = get_injected_turn_creds(link) { return Ok(creds); }
     drain_result_channel();
     println!("VK_AUTH_REQUIRED|{link}");
     eprintln!("[STREAM {stream_id}] [VK Auth] Waiting for account TURN creds (link={}...)", short_link(link));
-    let payload = result_channel().1.recv_timeout(timeout).map_err(|error| match error {
-        crossbeam_channel::RecvTimeoutError::Timeout => format!("VK account auth timeout"),
-        crossbeam_channel::RecvTimeoutError::Disconnected => "VK account auth channel closed".to_owned(),
-    })?;
+
+    let deadline = Instant::now() + timeout;
+    let receiver = &result_channel().1;
+    let payload = loop {
+        if cancellation.is_cancelled() {
+            return Err("context canceled".to_owned());
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("VK account auth timeout".to_owned());
+        }
+        match receiver.recv_timeout(remaining.min(Duration::from_millis(50))) {
+            Ok(payload) => break payload,
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                return Err("VK account auth channel closed".to_owned());
+            }
+        }
+    };
     if payload.user.is_empty() { return Err("VK account auth cancelled".to_owned()); }
     inject_turn_creds(link, &payload.user, &payload.pass, &payload.urls);
     if let Some(creds) = get_injected_turn_creds(link) { return Ok(creds); }
     Ok((payload.user, payload.pass, normalized_addresses(&payload.urls)))
 }
-pub fn fetch_account_vk_creds(link: &str, stream_id: i64) -> Result<(String, String, Vec<String>), String> {
+pub fn fetch_account_vk_creds(
+    cancellation: &tokio_util::sync::CancellationToken,
+    link: &str,
+    stream_id: i64,
+) -> Result<(String, String, Vec<String>), String> {
     if let Some(creds) = get_injected_turn_creds(link) {
         eprintln!("[STREAM {stream_id}] [VK Auth] Using injected account creds (urls={})", creds.2.len());
         return Ok(creds);
     }
-    request_account_turn_creds(link, stream_id, Duration::from_secs(5 * 60))
+    request_account_turn_creds(cancellation, link, stream_id, Duration::from_secs(5 * 60))
 }
 
