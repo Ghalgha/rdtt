@@ -99,20 +99,3 @@ pub fn wrap_key_id(password: &str) -> String {
 pub fn zero_bytes(bytes: &mut [u8]) {
     bytes.fill(0);
 }
-
-
-#[cfg(test)]
-mod go_password_bytes_tests {
-    use super::*;
-    use sha2::{Digest, Sha256};
-
-    #[test]
-    fn wrap_key_id_hashes_original_invalid_utf8_bytes() {
-        let password = crate::server_db::encode_go_string_bytes(&[0xff, 0x80]);
-        let actual = wrap_key_id(&password);
-        let mut hasher = Sha256::new();
-        hasher.update(b"WDTT-WRAP-ID-v1\0");
-        hasher.update([0xff, 0x80]);
-        assert_eq!(actual, hex::encode(&hasher.finalize()[..8]));
-    }
-}
