@@ -190,3 +190,86 @@ pub fn password_action_form(password: &str) -> String {
 pub fn unbind_device_form(password: &str, device_id: &str) -> String {
     encode_form(&[("password", password), ("device_id", device_id)])
 }
+
+
+/// Mirrors AdminApiClient.configureServer host-key normalization.
+pub fn normalize_pin_host(host: &str) -> String {
+    host.trim().to_lowercase()
+}
+
+/// Decodes the saved "sha256/<base64>" certificate fingerprint.
+///
+/// Android Base64.DEFAULT ignores whitespace, so whitespace is removed before
+/// applying the standard Base64 decoder.
+pub fn decode_certificate_pin(pin: &str) -> Result<Vec<u8>, String> {
+    if !pin.starts_with("sha256/") || pin.len() <= 10 {
+        return Err("Сертификат админ-панели не сохранён. Обновите сервер.".to_owned());
+    }
+    let encoded: String = pin["sha256/".len()..]
+        .chars()
+        .filter(|character| !character.is_ascii_whitespace())
+        .collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded.as_bytes())
+        .map_err(|error| error.to_string())
+}
+
+/// Mirrors the X509TrustManager.checkServerTrusted leaf-certificate check.
+/// The input is the DER-encoded first certificate in the peer chain.
+pub fn verify_server_certificate(pin: &str, leaf_certificate_der: &[u8]) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    use subtle::ConstantTimeEq;
+
+    let expected = decode_certificate_pin(pin)?;
+    let actual = Sha256::digest(leaf_certificate_der);
+    if expected.as_slice().ct_eq(actual.as_slice()).unwrap_u8() != 1 {
+        return Err("Server certificate does not match saved fingerprint".to_owned());
+    }
+    Ok(())
+}
+
+pub const ADMIN_API_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+pub const ADMIN_API_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+pub const ADMIN_API_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+#[cfg(test)]
+mod certificate_pin_tests {
+    use super::*;
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn host_pin_key_matches_configure_server() {
+        assert_eq!(normalize_pin_host("  Example.COM  "), "example.com");
+    }
+
+    #[test]
+    fn certificate_pin_checks_the_sha256_of_the_leaf_der() {
+        let der = b"DER encoded leaf certificate";
+        let pin = format!(
+            "sha256/{}",
+            base64::engine::general_purpose::STANDARD.encode(Sha256::digest(der))
+        );
+        assert_eq!(verify_server_certificate(&pin, der), Ok(()));
+        assert_eq!(
+            verify_server_certificate(&pin, b"different certificate"),
+            Err("Server certificate does not match saved fingerprint".to_owned())
+        );
+    }
+
+    #[test]
+    fn certificate_pin_accepts_default_base64_whitespace() {
+        let der = b"certificate";
+        let encoded = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(der));
+        let split = encoded.split_at(encoded.len() / 2);
+        let pin = format!("sha256/{}\n{}", split.0, split.1);
+        assert_eq!(verify_server_certificate(&pin, der), Ok(()));
+    }
+
+    #[test]
+    fn certificate_pin_requires_original_prefix_and_length() {
+        assert!(decode_certificate_pin("sha256/").is_err());
+        assert!(decode_certificate_pin("SHA256/AAAAAAAAAAAAAAAAAAAAAA==").is_err());
+        assert!(decode_certificate_pin("sha256/not-base64!").is_err());
+    }
+}
