@@ -1,10 +1,64 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::sync::{Mutex, OnceLock};
 use url::Url;
 
 pub const MAX_RULES: usize = 100;
 pub const MAX_EXCLUDE_PREFIXES: usize = 400;
 pub const MAX_ALLOWED_PREFIXES: usize = 2000;
+pub const MAX_PARALLEL_DNS_RULES: usize = 12;
+pub const RESOLVE_TTL_MS: u64 = 5 * 60 * 1000;
+pub const AUTO_REFRESH_INTERVAL_MS: u64 = 20 * 60 * 1000;
+
+type ResolveCache = HashMap<String, (u64, Vec<Ipv4Cidr>)>;
+static RESOLVE_CACHE: OnceLock<Mutex<ResolveCache>> = OnceLock::new();
+
+fn resolve_cache() -> &'static Mutex<ResolveCache> {
+    RESOLVE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn clear_resolve_cache() {
+    resolve_cache().lock().unwrap().clear();
+}
+
+/// Port of BypassRoutes.resolveHosts: cache successful A lookups for five
+/// minutes and retain stale addresses when a refresh fails.
+pub fn resolve_hosts_with_cache<F, E>(
+    go_dns_arg: &str,
+    hosts: &[String],
+    now_ms: u64,
+    mut lookup_a: F,
+) -> Vec<Ipv4Cidr>
+where
+    F: FnMut(&str, &str) -> Result<Vec<Ipv4Cidr>, E>,
+{
+    let mut output = Vec::new();
+    for host in hosts {
+        let cache_key = format!("{go_dns_arg}|{host}");
+        let cached = resolve_cache().lock().unwrap().get(&cache_key).cloned();
+        if let Some((checked_at, addresses)) = cached.as_ref() {
+            if now_ms.saturating_sub(*checked_at) < RESOLVE_TTL_MS && !addresses.is_empty() {
+                for address in addresses {
+                    if !output.contains(address) { output.push(*address); }
+                }
+                continue;
+            }
+        }
+        let addresses = lookup_a(go_dns_arg, host).unwrap_or_default();
+        let effective = if !addresses.is_empty() {
+            addresses
+        } else {
+            cached.map(|(_, stale)| stale).unwrap_or_default()
+        };
+        if !effective.is_empty() {
+            resolve_cache().lock().unwrap().insert(cache_key, (now_ms, effective.clone()));
+            for address in effective {
+                if !output.contains(&address) { output.push(address); }
+            }
+        }
+    }
+    output
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BuildResult {
