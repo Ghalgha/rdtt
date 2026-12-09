@@ -235,6 +235,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn base64_import_accepts_android_default_unpadded_encoding() {
+        let json = br#"{"profiles":[{"peer":"peer"}]}"#;
+        let encoded = base64::engine::general_purpose::STANDARD_NO_PAD.encode(json);
+        assert_eq!(parse_payload(&encoded).unwrap().profiles.len(), 1);
+    }
+
+    #[test]
+    fn base64_import_replaces_invalid_utf8_like_java_string_constructor() {
+        let raw = br#"{"profiles":[{"peer":"#;
+        let mut bytes = raw.to_vec();
+        bytes.push(0xff);
+        bytes.extend_from_slice(br#""}]}"#);
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let parsed = parse_payload(&encoded).unwrap();
+        assert_eq!(parsed.profiles[0].peer, "�");
+    }
+
+    #[test]
     fn android_opt_int_truncates_json_fractional_numbers() {
         let value: Value = serde_json::json!({"workers": 2.9, "port": -3.8});
         assert_eq!(opt_i32(value.get("workers"), 9), 2);
