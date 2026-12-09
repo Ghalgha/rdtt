@@ -1306,7 +1306,7 @@ async fn run_client_diagnostics_with_credentials(
     let main_pass = pass_id.clone();
     let main_device = device_id.to_owned();
     let main_cancellation = cancellation.clone();
-    let main = tokio::task::spawn_blocking(move || main_relay.probe_any_key(main_peer, &main_pass, &main_device, 0, 0, main_cancellation)).await.ok().flatten();
+    let main_task = tokio::task::spawn_blocking(move || main_relay.probe_any_key(main_peer, &main_pass, &main_device, 0, 0, main_cancellation));
 
     let mut other_listeners: Vec<(String, u16)> = ports.iter()
         .filter(|(_, port)| **port != peer.port())
@@ -1327,6 +1327,7 @@ async fn run_client_diagnostics_with_credentials(
         }));
     }
 
+    let main = main_task.await.ok().flatten();
     if let Some(main) = main {
         reporter.step("server", "Ответ сервера через VK", "ok", &format!("{target_name}, порт {} ответил за {} мс", peer.port(), main.rtt.as_millis()));
         facts.insert("rtt_ms".to_owned(), main.rtt.as_millis().to_string());
