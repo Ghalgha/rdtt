@@ -121,6 +121,7 @@ impl FakeTurnServer {
         struct Allocation {
             expires_at: Instant,
             relay: UdpSocket,
+            address_is_ipv4: bool,
             permissions: std::collections::HashMap<std::net::IpAddr, Instant>,
             channels: std::collections::HashMap<u16, (SocketAddr, Instant)>,
             channels_by_peer: std::collections::HashMap<SocketAddr, (u16, Instant)>,
@@ -210,6 +211,7 @@ impl FakeTurnServer {
                                         allocations.insert(client, Allocation {
                                             expires_at: Instant::now() + ALLOCATION_LIFETIME,
                                             relay,
+                                            address_is_ipv4: relay_addr.is_ipv4(),
                                             permissions: std::collections::HashMap::new(),
                                             channels: std::collections::HashMap::new(),
                                             channels_by_peer: std::collections::HashMap::new(),
@@ -268,6 +270,12 @@ impl FakeTurnServer {
                                                 Ok((peer, u16::from_be_bytes([channel_raw[0], channel_raw[1]])))
                                             });
                                         match decoded {
+                                            Ok((peer, _channel)) if peer.is_ipv4() != allocation.address_is_ipv4 => {
+                                                response.class = CLASS_ERROR;
+                                                if let Ok(error) = encode_error_code(443, "Peer Address Family Mismatch") {
+                                                    response.add(ATTR_ERROR_CODE, error);
+                                                }
+                                            }
                                             Ok((peer, _channel)) if denied_peer_ips.contains(&peer.ip()) => {
                                                 response.class = CLASS_ERROR;
                                                 if let Ok(error) = encode_error_code(401, "Unauthorized") {
