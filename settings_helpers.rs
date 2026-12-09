@@ -53,14 +53,21 @@ pub fn sanitize_turn_hosts(input: &str) -> String {
     output
 }
 
+/// Port of SettingsStore.normalizeObfsMode.
+pub fn normalize_obfs_mode(mode: Option<&str>) -> &'static str {
+    match mode {
+        Some(value) if value.eq_ignore_ascii_case("video") => "video",
+        Some(value) if value.eq_ignore_ascii_case("unified") => "unified",
+        _ => "audio",
+    }
+}
+
 /// Port of SettingsStore.obfsModeDisplay.
 pub fn obfs_mode_display(mode: &str) -> &'static str {
-    if mode.eq_ignore_ascii_case("video") {
-        "Видеозвонок (H.264)"
-    } else if mode.eq_ignore_ascii_case("unified") {
-        "Голос + видео (OPUS + H.264)"
-    } else {
-        "Аудиозвонок (OPUS)"
+    match normalize_obfs_mode(Some(mode)) {
+        "video" => "Видеозвонок (H.264)",
+        "unified" => "Голос + видео (OPUS + H.264)",
+        _ => "Аудиозвонок (OPUS)",
     }
 }
 
@@ -237,6 +244,14 @@ mod tests {
             "turn.example.com:3478;[2001:db8::1]:443"
         );
         assert_eq!(sanitize_turn_hosts(&"a".repeat(513)).len(), 512);
+    }
+
+    #[test]
+    fn obfs_mode_normalization_matches_source() {
+        assert_eq!(normalize_obfs_mode(Some("VIDEO")), "video");
+        assert_eq!(normalize_obfs_mode(Some("unified")), "unified");
+        assert_eq!(normalize_obfs_mode(Some(" video ")), "audio");
+        assert_eq!(normalize_obfs_mode(None), "audio");
     }
 
     #[test]
