@@ -199,13 +199,13 @@ fn truncate_response(value: &Value) -> String {
 }
 
 fn parse_vk_captcha_error(error: &Value) -> VkCaptchaError {
-    let error_code = error.get("error_code").and_then(Value::as_i64).unwrap_or(0);
+    let error_code = error.get("error_code").and_then(Value::as_f64).unwrap_or(0.0) as i64;
     let redirect_uri = error.get("redirect_uri").and_then(Value::as_str).unwrap_or_default().to_owned();
     let error_msg = error.get("error_msg").and_then(Value::as_str).unwrap_or_default().to_owned();
     let captcha_img = error.get("captcha_img").and_then(Value::as_str).unwrap_or_default().to_owned();
     let captcha_sid = match error.get("captcha_sid") {
         Some(Value::String(value)) => value.clone(),
-        Some(Value::Number(value)) => value.as_i64().map(|n| n.to_string()).unwrap_or_default(),
+        Some(Value::Number(value)) => value.as_f64().map(|n| format!("{n:.0}")).unwrap_or_default(),
         _ => String::new(),
     };
     let session_token = url::Url::parse(&redirect_uri)
@@ -214,12 +214,12 @@ fn parse_vk_captcha_error(error: &Value) -> VkCaptchaError {
         .unwrap_or_default();
     let captcha_ts = match error.get("captcha_ts") {
         Some(Value::String(value)) => value.clone(),
-        Some(Value::Number(value)) => value.to_string(),
+        Some(Value::Number(value)) => value.as_f64().map(|n| format!("{n:.0}")).unwrap_or_default(),
         _ => String::new(),
     };
     let captcha_attempt = match error.get("captcha_attempt") {
         Some(Value::String(value)) => value.clone(),
-        Some(Value::Number(value)) => value.to_string(),
+        Some(Value::Number(value)) => value.as_f64().map(|n| format!("{n:.0}")).unwrap_or_default(),
         _ => String::new(),
     };
     VkCaptchaError {
