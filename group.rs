@@ -11,7 +11,7 @@ pub const TEAMS_MAX_WORKERS: i32 = 54;
 pub const TEAMS_LINK_PLACEHOLDER: &str = "vkteams";
 
 pub fn max_anonymous_workers(hash_count: i32) -> i32 {
-    hash_count.clamp(1, MAX_VK_HASHES) * WORKERS_PER_GROUP as i32 * 3
+    (hash_count.clamp(1, MAX_VK_HASHES) * WORKERS_PER_GROUP as i32 * 3).min(MAX_TOTAL_WORKERS)
 }
 
 pub fn max_account_workers(hash_count: i32) -> i32 {
