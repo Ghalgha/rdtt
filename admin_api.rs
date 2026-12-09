@@ -153,6 +153,16 @@ fn admin_error(status: StatusCode, methods: &str, message: &str) -> Response<Bod
     json_response(status, methods, json!({"error": message}))
 }
 
+fn admin_options_response(methods: &str) -> Response<Body> {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = StatusCode::OK;
+    let headers = response.headers_mut();
+    headers.insert("access-control-allow-methods", header::HeaderValue::from_str(&format!("{methods}, OPTIONS")).unwrap());
+    headers.insert("access-control-allow-headers", header::HeaderValue::from_static("Content-Type, Authorization"));
+    headers.insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    response
+}
+
 fn split_request(request: Request<Body>) -> (Method, HeaderMap, String, Option<String>, Option<String>, Body) {
     let (parts, body) = request.into_parts();
     let remote = parts.extensions.get::<axum::extract::ConnectInfo<SocketAddr>>().map(|info| info.0.to_string()).unwrap_or_default();
@@ -252,7 +262,7 @@ fn remove_password_devices_from_wg(db: &Database, entry: &PasswordEntry) {
 async fn handle_passwords(request: Request<Body>) -> Response<Body> {
     let (method, headers, remote, query, content_type, body) = split_request(request);
     if method == Method::OPTIONS {
-        return json_response(StatusCode::OK, "GET, POST", json!({}));
+        return admin_options_response("GET, POST");
     }
     if method != Method::GET && method != Method::POST {
         return admin_error(StatusCode::METHOD_NOT_ALLOWED, "GET, POST", "method not allowed");
@@ -336,7 +346,7 @@ async fn handle_passwords(request: Request<Body>) -> Response<Body> {
 async fn handle_password_action(request: Request<Body>, action: &'static str) -> Response<Body> {
     let (method, headers, remote, query, content_type, body) = split_request(request);
     if method == Method::OPTIONS {
-        return json_response(StatusCode::OK, "POST", json!({}));
+        return admin_options_response("POST");
     }
     if !admin_authorized(&headers, &remote) {
         return admin_error(StatusCode::UNAUTHORIZED, "POST", "unauthorized");
@@ -400,7 +410,7 @@ async fn handle_password_action(request: Request<Body>, action: &'static str) ->
 async fn handle_update_password(request: Request<Body>) -> Response<Body> {
     let (method, headers, remote, query, content_type, body) = split_request(request);
     if method == Method::OPTIONS {
-        return json_response(StatusCode::OK, "POST", json!({}));
+        return admin_options_response("POST");
     }
     if !admin_authorized(&headers, &remote) {
         return admin_error(StatusCode::UNAUTHORIZED, "POST", "unauthorized");
@@ -444,7 +454,7 @@ async fn handle_update_password(request: Request<Body>) -> Response<Body> {
 async fn handle_unbind_device(request: Request<Body>) -> Response<Body> {
     let (method, headers, remote, query, content_type, body) = split_request(request);
     if method == Method::OPTIONS {
-        return json_response(StatusCode::OK, "POST", json!({}));
+        return admin_options_response("POST");
     }
     if !admin_authorized(&headers, &remote) {
         return admin_error(StatusCode::UNAUTHORIZED, "POST", "unauthorized");
