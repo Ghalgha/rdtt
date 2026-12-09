@@ -36,6 +36,7 @@ pub struct ImportPlan {
     pub bypass_routes: Option<String>,
     /// Some means that the excluded-apps value and whitelist mode must be saved.
     pub exceptions: Option<(String, bool)>,
+    pub clear_resolve_cache: bool,
     pub result: ImportResult,
 }
 
@@ -143,6 +144,7 @@ pub fn plan_import(raw: &str, scope: Scope, current_is_whitelist: bool) -> Resul
         return Ok(ImportPlan {
             bypass_routes: Some(routes.join("\n")),
             exceptions: None,
+            clear_resolve_cache: true,
             result: ImportResult {
                 routes: routes_count,
                 apps: 0,
@@ -193,6 +195,7 @@ pub fn plan_import(raw: &str, scope: Scope, current_is_whitelist: bool) -> Resul
 
     Ok(ImportPlan {
         bypass_routes: routes_update,
+        clear_resolve_cache: routes_update.is_some(),
         exceptions: exceptions_update,
         result: ImportResult {
             routes: routes_count,
@@ -259,6 +262,7 @@ mod tests {
         ).unwrap();
         assert_eq!(plan.bypass_routes.as_deref(), Some("example.com"));
         assert!(plan.exceptions.is_none());
+        assert!(plan.clear_resolve_cache);
         assert_eq!(plan.result.scope, Scope::Routes);
         assert!(!plan.result.is_whitelist);
 
@@ -268,6 +272,7 @@ mod tests {
             false,
         ).unwrap();
         assert!(plan.bypass_routes.is_none());
+        assert!(!plan.clear_resolve_cache);
         assert_eq!(plan.exceptions, Some(("com.a".to_owned(), true)));
     }
 
