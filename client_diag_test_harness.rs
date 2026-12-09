@@ -113,7 +113,6 @@ pub struct FakeTurnServer {
     socket: Arc<UdpSocket>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
-    relay_addr: SocketAddr,
     channel_data_packets: Arc<AtomicUsize>,
 }
 impl FakeTurnServer {
@@ -300,14 +299,16 @@ impl FakeTurnServer {
                                     }
                                 }
                                 METHOD_REFRESH => {
-                                    if let Some(allocation) = allocations.get_mut(&client) {
+                                    if allocations.contains_key(&client) {
                                         let lifetime = request.get_u32(ATTR_LIFETIME).unwrap_or(600);
                                         if lifetime == 0 {
                                             allocations.remove(&client);
                                             response.add_u32(ATTR_LIFETIME, 0);
                                         } else {
                                             let lifetime = Duration::from_secs(lifetime as u64);
-                                            allocation.expires_at = Instant::now() + lifetime;
+                                            if let Some(allocation) = allocations.get_mut(&client) {
+                                                allocation.expires_at = Instant::now() + lifetime;
+                                            }
                                             response.add_u32(ATTR_LIFETIME, lifetime.as_secs() as u32);
                                         }
                                     } else {
@@ -380,10 +381,9 @@ impl FakeTurnServer {
                 }
             }
         })?;
-        Ok(Self { socket, stop, worker: Some(worker), relay_addr: bind, channel_data_packets })
+        Ok(Self { socket, stop, worker: Some(worker), channel_data_packets })
     }
     pub fn addr(&self) -> io::Result<SocketAddr> { self.socket.local_addr() }
-    pub fn relay_addr(&self) -> SocketAddr { self.relay_addr }
     pub fn channel_data_packets(&self) -> usize { self.channel_data_packets.load(Ordering::Relaxed) }
 }
 impl Drop for FakeTurnServer {
