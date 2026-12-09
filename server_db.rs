@@ -13,6 +13,100 @@ pub const MAX_GENERATED_PASSWORDS: usize = 10;
 
 fn is_false(value: &bool) -> bool { !*value }
 
+const GO_STRING_MARKER: char = '\u{F0000}';
+
+/// Encode Go string bytes in a Rust String without losing invalid UTF-8.
+/// Valid marker scalars are doubled so this representation is injective.
+pub fn encode_go_string_bytes(bytes: &[u8]) -> String {
+    let mut output = String::new();
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        match std::str::from_utf8(rest) {
+            Ok(valid) => {
+                for ch in valid.chars() {
+                    output.push(ch);
+                    if ch == GO_STRING_MARKER { output.push(ch); }
+                }
+                break;
+            }
+            Err(error) => {
+                let valid_len = error.valid_up_to();
+                if valid_len > 0 {
+                    for ch in std::str::from_utf8(&rest[..valid_len]).unwrap().chars() {
+                        output.push(ch);
+                        if ch == GO_STRING_MARKER { output.push(ch); }
+                    }
+                    rest = &rest[valid_len..];
+                }
+                output.push(GO_STRING_MARKER);
+                output.push(char::from_u32(GO_STRING_MARKER as u32 + u32::from(rest[0])).unwrap());
+                rest = &rest[1..];
+            }
+        }
+    }
+    output
+}
+
+/// Recover the original Go string bytes from the internal representation.
+pub fn decode_go_string_bytes(value: &str) -> Vec<u8> {
+    let mut output = Vec::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != GO_STRING_MARKER {
+            let mut buffer = [0u8; 4];
+            output.extend_from_slice(ch.encode_utf8(&mut buffer).as_bytes());
+            continue;
+        }
+        match chars.next() {
+            Some(next) if next == GO_STRING_MARKER => {
+                let mut buffer = [0u8; 4];
+                output.extend_from_slice(GO_STRING_MARKER.encode_utf8(&mut buffer).as_bytes());
+            }
+            Some(next) if (GO_STRING_MARKER as u32..=GO_STRING_MARKER as u32 + 255).contains(&(next as u32)) => {
+                output.push((next as u32 - GO_STRING_MARKER as u32) as u8);
+            }
+            Some(next) => {
+                let mut buffer = [0u8; 4];
+                output.extend_from_slice(GO_STRING_MARKER.encode_utf8(&mut buffer).as_bytes());
+                let mut next_buffer = [0u8; 4];
+                output.extend_from_slice(next.encode_utf8(&mut next_buffer).as_bytes());
+            }
+            None => {
+                let mut buffer = [0u8; 4];
+                output.extend_from_slice(GO_STRING_MARKER.encode_utf8(&mut buffer).as_bytes());
+            }
+        }
+    }
+    output
+}
+
+fn go_json_string(value: &str) -> String {
+    String::from_utf8_lossy(&decode_go_string_bytes(value)).into_owned()
+}
+
+fn go_json_key_map<V>(map: HashMap<String, V>) -> serde_json::Map<String, serde_json::Value>
+where V: Serialize {
+    map.into_iter().map(|(key, value)| {
+        (go_json_string(&key), serde_json::to_value(value).unwrap_or(serde_json::Value::Null))
+    }).collect()
+}
+
+fn normalize_database_go_strings(db: &mut Database) {
+    db.passwords = std::mem::take(&mut db.passwords).into_iter()
+        .map(|(key, value)| (encode_go_string_bytes(key.as_bytes()), value)).collect();
+    db.devices = std::mem::take(&mut db.devices).into_iter()
+        .map(|(key, mut device)| {
+            device.device_id = encode_go_string_bytes(device.device_id.as_bytes());
+            (encode_go_string_bytes(key.as_bytes()), device)
+        }).collect();
+    for entry in db.passwords.values_mut().flatten() {
+        entry.device_id = encode_go_string_bytes(entry.device_id.as_bytes());
+        if let Some(ids) = entry.device_ids.as_mut() {
+            for id in ids { *id = encode_go_string_bytes(id.as_bytes()); }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClientDevice {
@@ -149,7 +243,12 @@ pub fn get_next_raw_ip(db: &Database) -> String {
 
 pub fn load_database(path: impl AsRef<Path>) -> Result<Database, String> {
     match fs::read(path) {
-        Ok(data) => serde_json::from_slice(&data).map_err(|e| format!("parse db json: {e}")),
+        Ok(data) => {
+            let mut db: Database = serde_json::from_slice(&data)
+                .map_err(|e| format!("parse db json: {e}"))?;
+            normalize_database_go_strings(&mut db);
+            Ok(db)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Database::default()),
         Err(error) => Err(format!("read db file: {error}")),
     }
@@ -157,7 +256,39 @@ pub fn load_database(path: impl AsRef<Path>) -> Result<Database, String> {
 
 pub fn save_database(path: impl AsRef<Path>, db: &Database) -> Result<(), String> {
     let path = path.as_ref();
-    let data = serde_json::to_vec_pretty(db).map_err(|e| format!("serialize db: {e}"))?;
+    let mut value = serde_json::to_value(db).map_err(|e| format!("serialize db: {e}"))?;
+    if let serde_json::Value::Object(root) = &mut value {
+        if let Some(serde_json::Value::Object(passwords)) = root.get_mut("passwords") {
+            let old = std::mem::take(passwords);
+            *passwords = old.into_iter().map(|(key, value)| (go_json_string(&key), value)).collect();
+        }
+        if let Some(serde_json::Value::Object(devices)) = root.get_mut("devices") {
+            let old = std::mem::take(devices);
+            *devices = old.into_iter().map(|(key, mut value)| {
+                if let serde_json::Value::Object(fields) = &mut value {
+                    if let Some(serde_json::Value::String(id)) = fields.get_mut("device_id") {
+                        *id = go_json_string(id);
+                    }
+                }
+                (go_json_string(&key), value)
+            }).collect();
+        }
+        if let Some(serde_json::Value::Object(passwords)) = root.get_mut("passwords") {
+            for value in passwords.values_mut() {
+                if let serde_json::Value::Object(fields) = value {
+                    if let Some(serde_json::Value::String(id)) = fields.get_mut("device_id") {
+                        *id = go_json_string(id);
+                    }
+                    if let Some(serde_json::Value::Array(ids)) = fields.get_mut("device_ids") {
+                        for id in ids {
+                            if let serde_json::Value::String(id) = id { *id = go_json_string(id); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let data = serde_json::to_vec_pretty(&value).map_err(|e| format!("serialize db: {e}"))?;
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let mut random = [0u8; 8];
     OsRng.try_fill_bytes(&mut random).map_err(|e| e.to_string())?;
