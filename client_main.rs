@@ -1793,8 +1793,7 @@ mod diagnostic_network_integration_tests {
         }
     }
 
-    fn open_relay(turn: SocketAddr, peer: SocketAddr, pass: &str, diag: Option<Vec<u8>>,
-                  server: &FakeDiagServer) -> Arc<ClientDiagRelay> {
+    fn open_relay(turn: SocketAddr, peer: SocketAddr, pass: &str, diag: Option<Vec<u8>>) -> Arc<ClientDiagRelay> {
         let mut keys = vec![("pass".to_owned(), crate::wrap::derive_wrap_key(pass).unwrap().to_vec())];
         if let Some(secret) = diag {
             keys.push(("diag".to_owned(), derive_client_diag_key(&secret).unwrap().to_vec()));
@@ -1812,7 +1811,7 @@ mod diagnostic_network_integration_tests {
             vec![crate::wrap::derive_wrap_key("good").unwrap().to_vec()],
             "ok", Some(BTreeMap::from([("raw".into(), 56003)])), 65536, 65536,
         ).unwrap();
-        let relay = open_relay(turn.addr().unwrap(), server.addr().unwrap(), "good", None, &server);
+        let relay = open_relay(turn.addr().unwrap(), server.addr().unwrap(), "good", None);
         let result = relay.probe_any_key(
             server.addr().unwrap(), "pass", "dev-1", 0, 0, CancellationToken::new(),
         ).expect("diagnostic server should answer");
@@ -1849,12 +1848,45 @@ mod diagnostic_network_integration_tests {
         let server = FakeDiagServer::start(
             "127.0.0.1:0".parse().unwrap(), vec![diag_key], "unknown", None, 65536, 65536,
         ).unwrap();
-        let relay = open_relay(turn.addr().unwrap(), server.addr().unwrap(), "typo", Some(secret), &server);
+        let relay = open_relay(turn.addr().unwrap(), server.addr().unwrap(), "typo", Some(secret));
         let result = relay.probe_any_key(
             server.addr().unwrap(), "diag", "dev-1", 0, 0, CancellationToken::new(),
         ).expect("diagnostic key should identify wrong password");
         assert_eq!(result.reply.status, "unknown");
         assert_eq!(result.key, "diag");
+        relay.close();
+    }
+
+
+    #[test]
+    fn diagnostic_probe_detects_downlink_packet_loss() {
+        let turn = crate::client_diag_test_harness::FakeTurnServer::start(
+            "127.0.0.1:0".parse().unwrap(), Vec::new(),
+        ).unwrap();
+        let server = FakeDiagServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            vec![crate::wrap::derive_wrap_key("good").unwrap().to_vec()],
+            "ok", None, 65536, 600,
+        ).unwrap();
+        let relay = open_relay(turn.addr().unwrap(), server.addr().unwrap(), "good", None);
+        let result = relay.probe_any_key(
+            server.addr().unwrap(), "pass", "dev-1", 0, 1200, CancellationToken::new(),
+        );
+        assert!(result.is_none());
+        relay.close();
+    }
+
+    #[test]
+    fn stun_responder_is_reachable_through_turn_relay() {
+        let turn = crate::client_diag_test_harness::FakeTurnServer::start(
+            "127.0.0.1:0".parse().unwrap(), Vec::new(),
+        ).unwrap();
+        let stun = crate::client_diag_test_harness::StunResponder::start(
+            "127.0.0.1:0".parse().unwrap(),
+        ).unwrap();
+        let relay = open_relay(turn.addr().unwrap(), stun.addr().unwrap(), "good", None);
+        let result = relay.stun_check(&[stun.addr().unwrap()]);
+        assert_eq!(result.as_deref(), Some(stun.addr().unwrap().to_string().as_str()));
         relay.close();
     }
 
