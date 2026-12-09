@@ -7,7 +7,7 @@ pub trait ProtocolConn: Read + Write {
 
 pub fn request_config<C: ProtocolConn>(
     conn: &mut C, local_port: &str, device_id: &str, password: &str
-) -> Result<String, String> {
+) -> Result<Vec<u8>, String> {
     let payload = format!("GETCONF:{local_port}|{device_id}|{password}");
     conn.write_all(payload.as_bytes()).map_err(|e| format!("отправка GETCONF: {e}"))?;
     conn.set_read_timeout(Some(Duration::from_secs(45)))
@@ -16,18 +16,18 @@ pub fn request_config<C: ProtocolConn>(
     let read_result = conn.read(&mut buffer);
     let _ = conn.set_read_timeout(None);
     let n = read_result.map_err(|e| format!("чтение ответа конфига: {e}"))?;
-    let response = String::from_utf8_lossy(&buffer[..n]).into_owned();
-    if response == "NOCONF" { return Ok(String::new()); }
-    if let Some(reason) = response.strip_prefix("DENIED:") {
+    let response = &buffer[..n];
+    if response == b"NOCONF" { return Ok(Vec::new()); }
+    if let Some(reason) = response.strip_prefix(b"DENIED:") {
         let message = match reason {
-            "wrong_password" => "неверный пароль подключения".to_string(),
-            "expired" => "срок действия пароля истёк".to_string(),
-            "device_mismatch" => "пароль привязан к другому устройству".to_string(),
-            _ => format!("доступ запрещён ({reason})"),
+            b"wrong_password" => "неверный пароль подключения".to_string(),
+            b"expired" => "срок действия пароля истёк".to_string(),
+            b"device_mismatch" => "пароль привязан к другому устройству".to_string(),
+            _ => format!("доступ запрещён ({})", String::from_utf8_lossy(reason)),
         };
         return Err(format!("FATAL_AUTH: {message}"));
     }
-    Ok(response)
+    Ok(response.to_vec())
 }
 
 pub fn send_auth<C: ProtocolConn>(conn: &mut C, device_id: &str, password: &str) -> Result<(), String> {
