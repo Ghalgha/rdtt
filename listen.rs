@@ -11,6 +11,7 @@ pub fn listen_udp(addr: &str) -> io::Result<UdpSocket> {
             let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
             socket.set_reuse_address(true)?;
             socket.bind(&address.into())?;
+            socket.set_nonblocking(true)?;
             Ok(socket.into())
         })();
         match result {
