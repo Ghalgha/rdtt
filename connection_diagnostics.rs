@@ -63,7 +63,7 @@ impl DiagnosticsState {
 fn opt_string(value: Option<&Value>) -> String {
     match value {
         None => String::new(),
-        Some(Value::Null) => String::new(),
+        Some(Value::Null) => "null".into(),
         Some(Value::String(value)) => value.clone(),
         Some(value) => value.to_string(),
     }
@@ -72,7 +72,9 @@ fn opt_string(value: Option<&Value>) -> String {
 fn opt_long(value: Option<&Value>, default: i64) -> i64 {
     match value {
         Some(Value::Number(number)) => number.as_i64().or_else(|| number.as_f64().map(|n| n as i64)).unwrap_or(default),
-        Some(Value::String(value)) => value.parse().unwrap_or(default),
+        Some(Value::String(value)) => value.parse::<i64>().ok()
+            .or_else(|| value.parse::<f64>().ok().map(|number| number as i64))
+            .unwrap_or(default),
         _ => default,
     }
 }
@@ -246,7 +248,7 @@ mod android_json_parity_tests {
 
     #[test]
     fn opt_string_null_uses_android_empty_default() {
-        assert_eq!(opt_string(Some(&Value::Null)), "");
+        assert_eq!(opt_string(Some(&Value::Null)), "null");
         assert_eq!(opt_string(None), "");
     }
 
@@ -262,9 +264,14 @@ mod android_json_parity_tests {
         let line = r#"DIAG|{"run":0,"ev":"verdict","actions":[null,"reconnect"],"facts":{"server":null},"code":null}"#;
         let next = apply(&state, line, 123).unwrap();
         let verdict = next.verdict.unwrap();
-        assert_eq!(verdict.actions, vec!["reconnect".to_owned()]);
-        assert_eq!(verdict.facts.get("server").map(String::as_str), Some(""));
+        assert_eq!(verdict.actions, vec!["null".to_owned(), "reconnect".to_owned()]);
+        assert_eq!(verdict.facts.get("server").map(String::as_str), Some("null"));
         assert_eq!(verdict.code, "");
+    }
+
+    #[test]
+    fn opt_long_coerces_fractional_numeric_strings_like_android() {
+        assert_eq!(opt_long(Some(&Value::String("4.9".to_owned())), 0), 4);
     }
 
     #[test]
