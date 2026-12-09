@@ -130,7 +130,7 @@ pub struct WorkerGroupArgs {
     pub dispatcher: Arc<Dispatcher>,
     pub local_port: String,
     pub get_config: bool,
-    pub config_channel: Option<mpsc::Sender<String>>,
+    pub config_channel: Option<mpsc::Sender<Vec<u8>>>,
     pub worker_ids: Vec<usize>,
     pub pause_flag: Arc<AtomicI32>,
     pub device_id: String,
