@@ -130,15 +130,10 @@ where
 }
 
 /// Sanitizes the machine-readable HASH_CHECK output.
-pub fn sanitize_hash_check_message(message: &str) -> String {
-    let message = message.replace('\n', " ").replace('\r', " ").replace('|', "/");
-    if message.len() <= 180 {
-        return message;
-    }
-    message.as_bytes()[..180]
-        .iter()
-        .map(|byte| char::from(*byte))
-        .collect()
+pub fn sanitize_hash_check_message(message: &str) -> Vec<u8> {
+    let mut sanitized = message.replace('\n', " ").replace('\r', " ").replace('|', "/").into_bytes();
+    sanitized.truncate(180);
+    sanitized
 }
 
 #[cfg(test)]
