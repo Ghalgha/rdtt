@@ -224,7 +224,7 @@ pub fn flush_raw_device_traffic_locked() {
             continue;
         }
 
-        let Some(mut device) = db.devices.get(&device_id).cloned() else {
+        let Some(Some(mut device)) = db.devices.get(&device_id).cloned() else {
             continue;
         };
         device.up_bytes += counter.up;
@@ -296,7 +296,7 @@ pub fn reload_db_with_wg(running: &crate::wireguard::RunningWireGuard) -> Result
             }
         }
         for id in ids {
-            if let Some(device) = next.devices.remove(&id) {
+            if let Some(Some(device)) = next.devices.remove(&id) {
                 let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
             }
         }
@@ -305,11 +305,11 @@ pub fn reload_db_with_wg(running: &crate::wireguard::RunningWireGuard) -> Result
     }
 
     for (device_id, device) in &old_devices {
-        if !next.devices.contains_key(device_id) {
+        if !next.devices.get(device_id).is_some_and(Option::is_some) {
             let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
         }
     }
-    for device in next.devices.values() {
+    for device in next.devices.values().filter_map(Option::as_ref) {
         crate::wireguard::upsert_peer(running, device)?;
     }
 
