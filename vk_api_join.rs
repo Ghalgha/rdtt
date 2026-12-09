@@ -325,3 +325,47 @@ pub async fn generate_hashes(access_token: &str, count: usize) -> Result<Vec<Str
     }
     Ok(hashes)
 }
+
+/// Result of one non-following OAuth authorization HTTP hop.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AuthorizeHop {
+    pub token: Option<String>,
+    pub next_url: Option<String>,
+}
+
+/// Mirrors VkCallHashGenerator.parseAuthorizeResponse.
+pub fn parse_authorize_response(location: &str, successful: bool, body: &str) -> AuthorizeHop {
+    if let Some(token) = extract_access_token(location) {
+        return AuthorizeHop { token: Some(token), next_url: None };
+    }
+    if !location.is_empty() {
+        return AuthorizeHop { token: None, next_url: Some(location.to_owned()) };
+    }
+    if !successful {
+        return AuthorizeHop::default();
+    }
+
+    let href = body.find("location.href").and_then(|start| {
+        let rest = &body[start + "location.href".len()..];
+        let equals = rest.find('=')?;
+        let rest = rest[equals + 1..].trim_start();
+        let quote = rest.chars().next()?;
+        if quote != '"' && quote != '\'' { return None; }
+        let value = &rest[quote.len_utf8()..];
+        let end = value.find(quote)?;
+        Some(value[..end].to_owned())
+    }).unwrap_or_default();
+
+    if let Some(token) = extract_access_token(&href) {
+        return AuthorizeHop { token: Some(token), next_url: None };
+    }
+
+    let marker = "https://login.vk.com/?act=grant_access";
+    let next = body.find(marker).map(|start| {
+        let tail = &body[start..];
+        let end = tail.find(|ch: char| ch == '"' || ch == '\'' || ch.is_whitespace() || ch == '<')
+            .unwrap_or(tail.len());
+        tail[..end].replace("&amp;", "&")
+    }).filter(|value| !value.is_empty());
+    AuthorizeHop { token: None, next_url: next }
+}
