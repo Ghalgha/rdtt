@@ -258,36 +258,43 @@ impl FakeTurnServer {
                                 }
                                 METHOD_CHANNEL_BIND => {
                                     if let Some(allocation) = allocations.get_mut(&client) {
-                                        if let (Ok(peer_raw), Ok(channel_raw)) = (
-                                            request.get(ATTR_XOR_PEER_ADDRESS),
-                                            request.get(ATTR_CHANNEL_NUMBER),
-                                        ) {
-                                            if let (Ok(peer), true) = (
-                                                decode_xor_address(peer_raw, &request.transaction_id),
-                                                channel_raw.len() >= 2,
-                                            ) {
-                                                if denied_peer_ips.contains(&peer.ip()) {
+                                        let decoded = request.get(ATTR_XOR_PEER_ADDRESS)
+                                            .and_then(|peer_raw| decode_xor_address(peer_raw, &request.transaction_id))
+                                            .and_then(|peer| {
+                                                let channel_raw = request.get(ATTR_CHANNEL_NUMBER)?;
+                                                if channel_raw.len() != 4 {
+                                                    return Err("invalid CHANNEL-NUMBER length".into());
+                                                }
+                                                Ok((peer, u16::from_be_bytes([channel_raw[0], channel_raw[1]])))
+                                            });
+                                        match decoded {
+                                            Ok((peer, channel)) if denied_peer_ips.contains(&peer.ip()) => {
+                                                response.class = CLASS_ERROR;
+                                                if let Ok(error) = encode_error_code(401, "Unauthorized") {
+                                                    response.add(ATTR_ERROR_CODE, error);
+                                                }
+                                            }
+                                            Ok((peer, channel)) => {
+                                                let peer_channel = allocation.channels_by_peer.get(&peer).map(|(number, _)| *number);
+                                                let channel_peer = allocation.channels.get(&channel).map(|(bound_peer, _)| *bound_peer);
+                                                if peer_channel.is_some_and(|number| number != channel)
+                                                    || channel_peer.is_some_and(|bound_peer| bound_peer != peer)
+                                                {
                                                     response.class = CLASS_ERROR;
-                                                    if let Ok(error) = encode_error_code(401, "Unauthorized") {
+                                                    if let Ok(error) = encode_error_code(400, "Bad Request") {
                                                         response.add(ATTR_ERROR_CODE, error);
                                                     }
                                                 } else {
-                                                    let channel = u16::from_be_bytes([channel_raw[0], channel_raw[1]]);
-                                                    let peer_channel = allocation.channels_by_peer.get(&peer).map(|(number, _)| *number);
-                                                    let channel_peer = allocation.channels.get(&channel).map(|(bound_peer, _)| *bound_peer);
-                                                    if peer_channel.is_some_and(|number| number != channel)
-                                                        || channel_peer.is_some_and(|bound_peer| bound_peer != peer)
-                                                    {
-                                                        response.class = CLASS_ERROR;
-                                                        if let Ok(error) = encode_error_code(400, "Bad Request") {
-                                                            response.add(ATTR_ERROR_CODE, error);
-                                                        }
-                                                    } else {
-                                                        let expires_at = Instant::now() + CHANNEL_BIND_LIFETIME;
-                                                        allocation.permissions.insert(peer.ip(), Instant::now() + PERMISSION_LIFETIME);
-                                                        allocation.channels.insert(channel, (peer, expires_at));
-                                                        allocation.channels_by_peer.insert(peer, (channel, expires_at));
-                                                    }
+                                                    let expires_at = Instant::now() + CHANNEL_BIND_LIFETIME;
+                                                    allocation.permissions.insert(peer.ip(), Instant::now() + PERMISSION_LIFETIME);
+                                                    allocation.channels.insert(channel, (peer, expires_at));
+                                                    allocation.channels_by_peer.insert(peer, (channel, expires_at));
+                                                }
+                                            }
+                                            Err(_) => {
+                                                response.class = CLASS_ERROR;
+                                                if let Ok(error) = encode_error_code(400, "Bad Request") {
+                                                    response.add(ATTR_ERROR_CODE, error);
                                                 }
                                             }
                                         }
