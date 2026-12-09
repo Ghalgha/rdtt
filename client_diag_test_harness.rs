@@ -300,7 +300,12 @@ impl FakeTurnServer {
                                 }
                                 METHOD_REFRESH => {
                                     if allocations.contains_key(&client) {
-                                        let lifetime = request.get_u32(ATTR_LIFETIME).unwrap_or(600);
+                                        let requested_lifetime = request.get_u32(ATTR_LIFETIME).unwrap_or(600);
+                                        let lifetime = if requested_lifetime < 3600 {
+                                            requested_lifetime
+                                        } else {
+                                            600
+                                        };
                                         if lifetime == 0 {
                                             allocations.remove(&client);
                                             response.add_u32(ATTR_LIFETIME, 0);
