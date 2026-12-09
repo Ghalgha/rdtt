@@ -56,9 +56,14 @@ pub fn normalize_doh_endpoint(raw: &str) -> Option<String> {
             url.set_path(path);
         }
     }
+    let force_query = url.query() == Some("");
     url.set_query(None);
     url.set_fragment(None);
-    Some(url.to_string())
+    let mut normalized = url.to_string();
+    if force_query {
+        normalized.push('?');
+    }
+    Some(normalized)
 }
 
 pub fn go_doh_endpoints_for_arg(argument: &str) -> Vec<String> {
