@@ -27,7 +27,8 @@ pub enum AdminApiResult<T> {
 
 fn opt_string(value: Option<&Value>, default: &str) -> String {
     match value {
-        None | Some(Value::Null) => default.to_owned(),
+        None => default.to_owned(),
+        Some(Value::Null) => "null".to_owned(),
         Some(Value::String(value)) => value.clone(),
         Some(Value::Bool(value)) => value.to_string(),
         Some(Value::Number(value)) => value.to_string(),
@@ -40,7 +41,9 @@ fn opt_i64(value: Option<&Value>, default: i64) -> i64 {
         Some(Value::Number(number)) => number.as_i64()
             .or_else(|| number.as_f64().map(|value| value as i64))
             .unwrap_or(default),
-        Some(Value::String(value)) => value.parse::<i64>().unwrap_or(default),
+        Some(Value::String(value)) => value.parse::<i64>().ok()
+            .or_else(|| value.parse::<f64>().ok().map(|number| number as i64))
+            .unwrap_or(default),
         _ => default,
     }
 }
@@ -51,7 +54,9 @@ fn opt_i32(value: Option<&Value>, default: i32) -> i32 {
             .or_else(|| number.as_f64().map(|value| value as i32))
             .and_then(|value| i32::try_from(value).ok())
             .unwrap_or(default),
-        Some(Value::String(value)) => value.parse::<i32>().unwrap_or(default),
+        Some(Value::String(value)) => value.parse::<i32>().ok()
+            .or_else(|| value.parse::<f64>().ok().map(|number| number as i32))
+            .unwrap_or(default),
         _ => default,
     }
 }
