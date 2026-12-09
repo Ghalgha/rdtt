@@ -64,7 +64,9 @@ impl SessionIo for DtlsIo {
         DtlsIo::set_read_deadline(self, deadline);
     }
 
-    fn set_write_deadline(&self, _deadline: Option<Instant>) {}
+    fn set_write_deadline(&self, deadline: Option<Instant>) {
+        DtlsIo::set_write_deadline(self, deadline);
+    }
 
     fn close(&self) {
         DtlsIo::close(self);
