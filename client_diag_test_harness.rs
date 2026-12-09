@@ -135,6 +135,8 @@ impl FakeTurnServer {
             const NONCE: &str = "rdtt-test-nonce";
             let mut allocation: Option<SocketAddr> = None;
             let mut permissions = std::collections::HashSet::<std::net::IpAddr>::new();
+            let mut channels = std::collections::HashMap::<u16, SocketAddr>::new();
+            let mut channels_by_peer = std::collections::HashMap::<SocketAddr, u16>::new();
             let mut input = [0u8; 65536];
             let mut relay_input = [0u8; 65536];
             while !worker_stop.load(Ordering::Acquire) {
@@ -171,6 +173,7 @@ impl FakeTurnServer {
                                 METHOD_ALLOCATE => {
                                     allocation = Some(client);
                                     response.add(ATTR_XOR_RELAYED_ADDRESS, encode_xor_address(relay_addr, &request.transaction_id));
+                                    response.add(ATTR_XOR_MAPPED_ADDRESS, encode_xor_address(client, &request.transaction_id));
                                     response.add_u32(ATTR_LIFETIME, 600);
                                 }
                                 METHOD_CREATE_PERMISSION => {
@@ -180,7 +183,24 @@ impl FakeTurnServer {
                                         }
                                     }
                                 }
-                                METHOD_CHANNEL_BIND | METHOD_REFRESH => {}
+                                METHOD_CHANNEL_BIND => {
+                                    if let (Ok(peer_raw), Ok(channel_raw)) = (
+                                        request.get(ATTR_XOR_PEER_ADDRESS),
+                                        request.get(ATTR_CHANNEL_NUMBER),
+                                    ) {
+                                        if let (Ok(peer), true) = (
+                                            decode_xor_address(peer_raw, &request.transaction_id),
+                                            channel_raw.len() >= 2,
+                                        ) {
+                                            let channel = u16::from_be_bytes([channel_raw[0], channel_raw[1]]);
+                                            if !denied_peer_ips.contains(&peer.ip()) && permissions.contains(&peer.ip()) {
+                                                channels.insert(channel, peer);
+                                                channels_by_peer.insert(peer, channel);
+                                            }
+                                        }
+                                    }
+                                }
+                                METHOD_REFRESH => {}
                                 METHOD_SEND => {
                                     if let (Ok(peer_raw), Ok(data)) = (request.get(ATTR_XOR_PEER_ADDRESS), request.get(ATTR_DATA)) {
                                         if let Ok(peer) = decode_xor_address(peer_raw, &request.transaction_id) {
@@ -193,18 +213,42 @@ impl FakeTurnServer {
                                 _ => {}
                             }
                         }
+                        if authenticated {
+                            let _ = response.add_long_term_integrity(USER, REALM, PASS);
+                        }
+                        let _ = response.add_fingerprint();
                         if request.class == CLASS_REQUEST {
                             if let Ok(raw) = response.encode() { let _ = worker_socket.send_to(&raw, client); }
+                        }
+                    } else if n >= 4 {
+                        let channel = u16::from_be_bytes([input[0], input[1]]);
+                        let size = u16::from_be_bytes([input[2], input[3]]) as usize;
+                        if let Some(peer) = channels.get(&channel).copied() {
+                            if size <= n.saturating_sub(4)
+                                && !denied_peer_ips.contains(&peer.ip())
+                                && permissions.contains(&peer.ip())
+                            {
+                                let _ = worker_relay.send_to(&input[4..4 + size], peer);
+                            }
                         }
                     }
                 }
                 if let Ok((n, peer)) = worker_relay.recv_from(&mut relay_input) {
-                    if denied_peer_ips.contains(&peer.ip()) { continue; }
+                    if denied_peer_ips.contains(&peer.ip()) || !permissions.contains(&peer.ip()) { continue; }
                     if let Some(client) = allocation {
-                        let mut indication = Message::new(METHOD_DATA, CLASS_INDICATION, [0; 12]);
-                        indication.add(ATTR_XOR_PEER_ADDRESS, encode_xor_address(peer, &indication.transaction_id));
-                        indication.add(ATTR_DATA, &relay_input[..n]);
-                        if let Ok(raw) = indication.encode() { let _ = worker_socket.send_to(&raw, client); }
+                        if let Some(channel) = channels_by_peer.get(&peer).copied() {
+                            let mut frame = Vec::with_capacity(n + 4);
+                            frame.extend_from_slice(&channel.to_be_bytes());
+                            frame.extend_from_slice(&(n as u16).to_be_bytes());
+                            frame.extend_from_slice(&relay_input[..n]);
+                            frame.resize(4 + ((n + 3) & !3), 0);
+                            let _ = worker_socket.send_to(&frame, client);
+                        } else {
+                            let mut indication = Message::new(METHOD_DATA, CLASS_INDICATION, [0; 12]);
+                            indication.add(ATTR_XOR_PEER_ADDRESS, encode_xor_address(peer, &indication.transaction_id));
+                            indication.add(ATTR_DATA, &relay_input[..n]);
+                            if let Ok(raw) = indication.encode() { let _ = worker_socket.send_to(&raw, client); }
+                        }
                     }
                 }
                 // TURN permission requests carry the peer address; retain only permitted IPs.
