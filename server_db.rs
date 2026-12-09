@@ -348,10 +348,81 @@ pub fn get_next_raw_ip(db: &Database) -> String {
     String::new()
 }
 
+fn normalize_go_json_utf8(data: &[u8]) -> Vec<u8> {
+    let mut output = Vec::with_capacity(data.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut index = 0;
+
+    while index < data.len() {
+        let byte = data[index];
+        if !in_string {
+            output.push(byte);
+            if byte == b'"' {
+                in_string = true;
+            }
+            index += 1;
+            continue;
+        }
+
+        if escaped {
+            output.push(byte);
+            escaped = false;
+            index += 1;
+            continue;
+        }
+
+        if byte == b'\\' {
+            output.push(byte);
+            escaped = true;
+            index += 1;
+            continue;
+        }
+        if byte == b'"' {
+            output.push(byte);
+            in_string = false;
+            index += 1;
+            continue;
+        }
+
+        if byte < 0x80 {
+            output.push(byte);
+            index += 1;
+            continue;
+        }
+
+        let sequence_len = if (0xC2..=0xDF).contains(&byte) {
+            2
+        } else if (0xE0..=0xEF).contains(&byte) {
+            3
+        } else if (0xF0..=0xF4).contains(&byte) {
+            4
+        } else {
+            0
+        };
+
+        if sequence_len != 0
+            && index + sequence_len <= data.len()
+            && std::str::from_utf8(&data[index..index + sequence_len]).is_ok()
+        {
+            output.extend_from_slice(&data[index..index + sequence_len]);
+            index += sequence_len;
+        } else {
+            // encoding/json replaces each invalid UTF-8 byte in a JSON string
+            // with U+FFFD and continues decoding the surrounding JSON value.
+            output.extend_from_slice("\\u{ef}\\u{bf}\\u{bd}".as_bytes());
+            index += 1;
+        }
+    }
+
+    output
+}
+
 pub fn load_database(path: impl AsRef<Path>) -> Result<Database, String> {
     match fs::read(path) {
         Ok(data) => {
-            let mut db: Database = serde_json::from_slice(&data)
+            let normalized = normalize_go_json_utf8(&data);
+            let mut db: Database = serde_json::from_slice(&normalized)
                 .map_err(|e| format!("parse db json: {e}"))?;
             normalize_database_go_strings(&mut db);
             Ok(db)
