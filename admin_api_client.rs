@@ -51,8 +51,8 @@ fn opt_i64(value: Option<&Value>, default: i64) -> i64 {
 fn opt_i32(value: Option<&Value>, default: i32) -> i32 {
     match value {
         Some(Value::Number(number)) => number.as_i64()
+            .map(|value| value as i32)
             .or_else(|| number.as_f64().map(|value| value as i32))
-            .and_then(|value| i32::try_from(value).ok())
             .unwrap_or(default),
         Some(Value::String(value)) => value.parse::<i32>().ok()
             .or_else(|| value.parse::<f64>().ok().map(|number| number as i32))
