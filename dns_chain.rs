@@ -258,7 +258,7 @@ pub fn parse_dns_fallback(raw: &str) -> Vec<String> {
 
 fn go_split_host_port_succeeds(address: &str) -> bool {
     if let Some(bracketed) = address.strip_prefix('[') {
-        return bracketed.find(']').is_some_and(|end| {
+        return bracketed.rfind(']').is_some_and(|end| {
             bracketed[end + 1..].starts_with(':')
         });
     }
