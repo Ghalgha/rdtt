@@ -232,20 +232,6 @@ pub fn handle_direct_connection_counted(
     // Keep malformed UTF-8 fields as bytes until the request has been classified.
     // Go strings preserve these bytes; Rust must not silently turn the packet into
     // an unrelated "Other" request and close the connection.
-    match &byte_request {
-        InitialRequestBytes::GetConfig { device_id, password, .. }
-        | InitialRequestBytes::Auth { device_id, password } => {
-            if std::str::from_utf8(device_id).is_err() {
-                let _ = connection.write_packet_stream(b"DENIED:device_mismatch");
-                return Ok(());
-            }
-            if std::str::from_utf8(password).is_err() {
-                let _ = connection.write_packet_stream(b"DENIED:wrong_password");
-                return Ok(());
-            }
-        }
-        InitialRequestBytes::Other => {}
-    }
     let password = extract_password(&first_packet);
     let credential_matches = crate::server_obfs::connection_credential_matches(
         Some(&local), Some(&remote), &password,
@@ -467,21 +453,35 @@ enum InitialRequestBytes {
 }
 
 fn trim_space_bytes(mut value: &[u8]) -> &[u8] {
-    // Preserve invalid UTF-8 bytes exactly as Go strings.TrimSpace does.
-    // Unicode whitespace is trimmed only where it forms a valid UTF-8 scalar.
     loop {
         if value.is_empty() { return value; }
-        let Ok(text) = std::str::from_utf8(value) else {
-            let valid = std::str::from_utf8(value).unwrap_err().valid_up_to();
-            if valid == 0 { return value; }
-            let prefix = &value[..valid];
-            let trimmed = prefix.trim_start_matches(char::is_whitespace);
-            if trimmed.len() == prefix.len() { return value; }
-            value = &value[prefix.len() - trimmed.len()..];
-            continue;
+        let first = match std::str::from_utf8(value) {
+            Ok(text) => text.chars().next(),
+            Err(error) if error.valid_up_to() > 0 => {
+                std::str::from_utf8(&value[..error.valid_up_to()]).ok().and_then(|text| text.chars().next())
+            }
+            Err(_) => None,
         };
-        return text.trim().as_bytes();
+        let Some(first) = first else { break; };
+        if !first.is_whitespace() { break; }
+        value = &value[first.len_utf8()..];
     }
+    loop {
+        if value.is_empty() { return value; }
+        let mut last = None;
+        for offset in 1..=4.min(value.len()) {
+            if let Ok(text) = std::str::from_utf8(&value[value.len()-offset..]) {
+                let mut chars = text.chars();
+                if let (Some(ch), None) = (chars.next(), chars.next()) {
+                    if ch.len_utf8() == offset { last = Some(ch); break; }
+                }
+            }
+        }
+        let Some(last) = last else { break; };
+        if !last.is_whitespace() { break; }
+        value = &value[..value.len()-last.len_utf8()];
+    }
+    value
 }
 
 fn parse_initial_request_bytes(packet: &[u8]) -> InitialRequestBytes {
@@ -509,16 +509,17 @@ fn parse_initial_request_bytes(packet: &[u8]) -> InitialRequestBytes {
 pub fn parse_initial_request(packet: &[u8]) -> InitialRequest {
     match parse_initial_request_bytes(packet) {
         InitialRequestBytes::GetConfig { client_port, device_id, password } => {
-            let (Ok(client_port), Ok(device_id), Ok(password)) = (
-                String::from_utf8(client_port), String::from_utf8(device_id), String::from_utf8(password),
-            ) else { return InitialRequest::Other; };
-            InitialRequest::GetConfig { client_port, device_id, password }
+            InitialRequest::GetConfig {
+                client_port: crate::server_db::encode_go_string_bytes(&client_port),
+                device_id: crate::server_db::encode_go_string_bytes(&device_id),
+                password: crate::server_db::encode_go_string_bytes(&password),
+            }
         }
         InitialRequestBytes::Auth { device_id, password } => {
-            let (Ok(device_id), Ok(password)) = (String::from_utf8(device_id), String::from_utf8(password)) else {
-                return InitialRequest::Other;
-            };
-            InitialRequest::Auth { device_id, password }
+            InitialRequest::Auth {
+                device_id: crate::server_db::encode_go_string_bytes(&device_id),
+                password: crate::server_db::encode_go_string_bytes(&password),
+            }
         }
         InitialRequestBytes::Other => InitialRequest::Other,
     }
