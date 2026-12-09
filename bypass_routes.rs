@@ -265,8 +265,16 @@ pub fn build_allowed_ips_from_resolved(raw_rules: &str, resolved: &[(String, Vec
         let parsed = parse_rule(rule);
         let addresses = if let Some(cidr) = parsed {
             vec![cidr]
-        } else if domain_lookup_hosts(rule).is_some() {
-            resolved.iter().find(|(host, _)| host == rule).map(|(_, ips)| ips.clone()).unwrap_or_default()
+        } else if let Some(hosts) = domain_lookup_hosts(rule) {
+            let mut addresses = Vec::new();
+            for host in hosts {
+                if let Some((_, ips)) = resolved.iter().find(|(resolved_host, _)| resolved_host == &host) {
+                    for ip in ips {
+                        if !addresses.contains(ip) { addresses.push(*ip); }
+                    }
+                }
+            }
+            addresses
         } else {
             unresolved.push(rule.clone());
             continue;
@@ -347,7 +355,7 @@ mod tests {
         let holes = [Ipv4Cidr { network: 0x08080808, prefix_len: 32 }];
         let allowed = complement_cidrs(&holes);
         assert!(!allowed.iter().any(|cidr| cidr.contains(holes[0])));
-        assert!(allowed.iter().iter().all(|cidr| !cidr.overlaps(holes[0])));
+        assert!(allowed.iter().all(|cidr| !cidr.overlaps(holes[0])));
         assert_eq!(allowed.iter().map(|cidr| 1u64 << (32 - cidr.prefix_len)).sum::<u64>(), u32::MAX as u64);
     }
 
