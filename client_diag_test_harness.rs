@@ -24,8 +24,8 @@ impl FakeDiagServer {
         let worker_stop = Arc::clone(&stop);
         let status = status.into();
         let worker = thread::Builder::new().name("fake-diag-server".into()).spawn(move || {
-            let mut wire = vec![0u8; 65536];
-            let mut plain = vec![0u8; 65536];
+            let mut wire = vec![0u8; 4096];
+            let mut plain = vec![0u8; 4096];
             while !worker_stop.load(Ordering::Acquire) {
                 let (size, peer) = match worker_socket.recv_from(&mut wire) {
                     Ok(value) => value,
