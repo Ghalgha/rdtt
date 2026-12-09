@@ -46,8 +46,7 @@ fn digit_run_end(bytes: &[u8], mut index: usize) -> usize {
 
 fn core_match_end(value: &str) -> Option<usize> {
     let bytes = value.as_bytes();
-    let mut index = 0;
-    if index >= bytes.len() || !bytes[index].is_ascii_digit() { return None; }
+    let mut index = bytes.iter().position(|byte| byte.is_ascii_digit())?;
     index = digit_run_end(bytes, index);
     while index < bytes.len() && bytes[index] == b'.' {
         let next = index + 1;
@@ -63,7 +62,8 @@ pub fn parse_version_tag(version: &str) -> ParsedVersionTag {
     let Some(end) = core_match_end(normalized) else {
         return ParsedVersionTag { core: Vec::new(), prerelease: None };
     };
-    let core = normalized[..end].split('.').filter_map(|part| part.parse::<i32>().ok()).collect();
+    let start = normalized.as_bytes().iter().position(|byte| byte.is_ascii_digit()).unwrap_or(end);
+    let core = normalized[start..end].split('.').filter_map(|part| part.parse::<i32>().ok()).collect();
     let suffix = normalized[end..].trim().trim_start_matches('-').trim();
     ParsedVersionTag {
         core,
