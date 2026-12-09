@@ -107,6 +107,15 @@ fn write_teams_store_locked(path: Option<&Path>, entries: &HashMap<String, Teams
         }
         let mut file = options.open(&temporary)?;
         file.write_all(&raw)?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::IntoRawFd;
+            let fd = file.into_raw_fd();
+            if unsafe { libc::close(fd) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        #[cfg(not(unix))]
         drop(file);
         fs::rename(&temporary, path)?;
         Ok(())
