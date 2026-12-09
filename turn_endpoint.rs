@@ -38,11 +38,10 @@ pub fn split_host_port_default(value: &str, default_port: &str) -> Result<(Strin
         let rest = &value[end+1..];
         if rest.is_empty() { return Ok((host.to_string(), default_port.to_string())); }
         let port = rest.strip_prefix(':').ok_or_else(|| format!("некорректный адрес {value:?}"))?;
-        if port.is_empty() { return Err(format!("некорректный адрес {value:?}")); }
         return Ok((host.to_string(), port.to_string()));
     }
     if let Some((host, port)) = value.rsplit_once(':') {
-        if !host.contains(':') && !port.is_empty() {
+        if !host.contains(':') {
             if host.is_empty() { return Err(format!("пустой хост в {value:?}")); }
             return Ok((host.to_string(), port.to_string()));
         }
