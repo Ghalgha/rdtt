@@ -211,20 +211,31 @@ fn doh_exchange(endpoint: &str, cancellation: &CancellationToken, query: &[u8]) 
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
                 .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
             runtime.block_on(async move {
-                let client = wreq::Client::builder().timeout(DNS_DOH_TIMEOUT).build()
-                    .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
-                let mut request = client.post(&endpoint)
-                    .header("Accept", "application/dns-message")
-                    .header("Content-Type", "application/dns-message")
-                    .body(query);
-                if let Ok(url) = url::Url::parse(&endpoint) {
-                    if let Some(host) = url.host_str() {
-                        if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-                            let sni = doh_host_header(&format!("https://{}/", ip)).to_owned();
-                            if !sni.is_empty() { request = request.header("Host", sni); }
+                let mut request_url = url::Url::parse(&endpoint)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+                let mut builder = wreq::Client::builder()
+                    .timeout(DNS_DOH_TIMEOUT)
+                    .no_proxy();
+                if let Some(host) = request_url.host_str().map(str::to_owned) {
+                    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+                        let sni = doh_host_header(&format!("https://{}/", ip));
+                        if !sni.is_empty() {
+                            let port = request_url.port_or_known_default().unwrap_or(443);
+                            builder = builder.resolve(
+                                sni.clone(),
+                                SocketAddr::new(ip, port),
+                            );
+                            request_url.set_host(Some(&sni))
+                                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
                         }
                     }
                 }
+                let client = builder.build()
+                    .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+                let request = client.post(request_url)
+                    .header("Accept", "application/dns-message")
+                    .header("Content-Type", "application/dns-message")
+                    .body(query);
                 tokio::select! {
                     _ = cancellation.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled")),
                     result = async {
