@@ -212,6 +212,7 @@ pub fn decode_certificate_pin(pin: &str) -> Result<Vec<u8>, String> {
         .collect();
     base64::engine::general_purpose::STANDARD
         .decode(encoded.as_bytes())
+        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(encoded.as_bytes()))
         .map_err(|error| error.to_string())
 }
 
@@ -264,6 +265,15 @@ mod certificate_pin_tests {
         let encoded = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(der));
         let split = encoded.split_at(encoded.len() / 2);
         let pin = format!("sha256/{}\n{}", split.0, split.1);
+        assert_eq!(verify_server_certificate(&pin, der), Ok(()));
+    }
+
+    #[test]
+    fn certificate_pin_accepts_unpadded_default_base64() {
+        let der = b"certificate";
+        let encoded = base64::engine::general_purpose::STANDARD_NO_PAD
+            .encode(Sha256::digest(der));
+        let pin = format!("sha256/{encoded}");
         assert_eq!(verify_server_certificate(&pin, der), Ok(()));
     }
 
