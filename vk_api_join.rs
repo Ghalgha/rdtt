@@ -92,6 +92,48 @@ fn json_string(value: Option<&Value>) -> String {
     }
 }
 
+fn json_opt_i32(value: Option<&Value>, default: i32) -> i32 {
+    value.and_then(|value| {
+        value.as_i64().map(|number| number as i32)
+            .or_else(|| value.as_f64().map(|number| number as i32))
+            .or_else(|| value.as_str().and_then(|text| text.parse::<i32>().ok()))
+    }).unwrap_or(default)
+}
+
+fn take_utf16(value: &str, max_units: usize) -> String {
+    let mut output = String::new();
+    let mut units = 0usize;
+    for character in value.chars() {
+        let count = character.len_utf16();
+        if units + count > max_units {
+            break;
+        }
+        output.push(character);
+        units += count;
+    }
+    output
+}
+
+fn uri_host_preserving_case(value: &str) -> Option<String> {
+    let (_, remainder) = value.split_once("://")?;
+    let authority = remainder.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    if authority.starts_with('[') {
+        return None;
+    }
+    let host = match authority.split_once(':') {
+        Some((host, port)) if port.is_empty() || port.bytes().all(|byte| byte.is_ascii_digit()) => host,
+        Some(_) => return None,
+        None => authority,
+    };
+    if host.is_empty()
+        || !host.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
+    {
+        return None;
+    }
+    Some(host.to_owned())
+}
+
 fn scrub(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let bytes = text.as_bytes();
@@ -119,9 +161,7 @@ fn scrub(text: &str) -> String {
 
 /// Selects the OK endpoint only when VK supplied a trusted HTTPS OK host.
 pub fn ok_endpoint(api_base_url: &str) -> String {
-    let host = url::Url::parse(api_base_url).ok()
-        .and_then(|url| url.host_str().map(str::to_owned))
-        .unwrap_or_default();
+    let host = uri_host_preserving_case(api_base_url).unwrap_or_default();
     let trusted = host.ends_with(".okcdn.ru") || host.ends_with(".ok.ru") || host == "ok.ru";
     let base = if api_base_url.starts_with("https://") && trusted {
         api_base_url
@@ -158,26 +198,27 @@ async fn post_json(client: &Client, url: &str, fields: &[(&str, &str)], user_age
         .send().await.map_err(|error| format!("request failed: {error}"))?;
     let bytes = response.bytes().await.map_err(|error| format!("read response: {error}"))?;
     let text = String::from_utf8_lossy(&bytes);
-    serde_json::from_slice(&bytes).map_err(|_| format!("не JSON ({} симв.)", text.len()))
+    serde_json::from_str(&text)
+        .map_err(|_| format!("не JSON ({} симв.)", text.encode_utf16().count()))
 }
 
 fn api_error(json: &Value) -> Option<String> {
     let raw = if let Some(error) = json.get("error").and_then(Value::as_object) {
         Some(format!(
             "{} {}",
-            error.get("error_code").and_then(Value::as_i64).unwrap_or(0),
+            json_opt_i32(error.get("error_code"), 0),
             json_string(error.get("error_msg"))
         ))
     } else if json.get("error_code").is_some() {
         Some(format!(
             "{} {}",
-            json.get("error_code").and_then(Value::as_i64).unwrap_or(0),
+            json_opt_i32(json.get("error_code"), 0),
             json_string(json.get("error_msg"))
         ))
     } else {
         None
     };
-    raw.map(|value| scrub(&value).chars().take(120).collect())
+    raw.map(|value| take_utf16(&scrub(&value), 120))
 }
 
 /// Parses the OK turn_server object using the Android VkApiJoin field fallbacks.
@@ -186,7 +227,7 @@ pub fn parse_turn(turn_server: Option<&Value>) -> Option<VkTurnCreds> {
     let username = json_string(turn_server.get("username"));
     let password = {
         let credential = json_string(turn_server.get("credential"));
-        if credential.is_empty() { json_string(turn_server.get("password")) } else { credential }
+        if credential.trim().is_empty() { json_string(turn_server.get("password")) } else { credential }
     };
     let mut urls = Vec::new();
     if let Some(array) = turn_server.get("urls").and_then(Value::as_array) {
@@ -219,7 +260,8 @@ pub async fn join(
         &["api.vk.ru", "calls.okcdn.ru", "ok.ru", "vk.ru"],
         &tokio_util::sync::CancellationToken::new(),
     )
-    .timeout(std::time::Duration::from_secs(10))
+    .connect_timeout(std::time::Duration::from_secs(10))
+    .read_timeout(std::time::Duration::from_secs(10))
     .emulation(emulation)
     .build()
     .map_err(|error| format!("create HTTP client: {error}"))?;
@@ -503,6 +545,43 @@ pub async fn generate_hashes_with_token_sources(
         webview_token,
     ).await?;
     generate_hashes(&token, count).await
+}
+
+#[cfg(test)]
+mod android_parity_tests {
+    use super::*;
+
+    #[test]
+    fn turn_password_fallback_treats_whitespace_credential_as_blank() {
+        let json = serde_json::json!({
+            "username": "user",
+            "credential": "   ",
+            "password": "fallback",
+            "urls": ["turn:example.org"]
+        });
+        assert_eq!(parse_turn(Some(&json)).unwrap().password, "fallback");
+    }
+
+    #[test]
+    fn api_error_code_uses_android_opt_int_conversion() {
+        let decimal = serde_json::json!({"error_code": 4.9, "error_msg": "bad"});
+        let string = serde_json::json!({"error_code": "7", "error_msg": "bad"});
+        assert_eq!(api_error(&decimal).as_deref(), Some("4 bad"));
+        assert_eq!(api_error(&string).as_deref(), Some("7 bad"));
+    }
+
+    #[test]
+    fn ok_endpoint_host_matching_preserves_java_uri_host_case() {
+        assert_eq!(ok_endpoint("https://calls.okcdn.ru"), "https://calls.okcdn.ru/fb.do");
+        assert_eq!(ok_endpoint("https://CALLS.OKCDN.RU"), "https://calls.okcdn.ru/fb.do");
+        assert_eq!(uri_host_preserving_case("https://CALLS.OKCDN.RU"), Some("CALLS.OKCDN.RU".to_owned()));
+    }
+
+    #[test]
+    fn error_message_limit_counts_utf16_code_units() {
+        let value = format!("{}x", "😀".repeat(60));
+        assert_eq!(take_utf16(&value, 120).encode_utf16().count(), 120);
+    }
 }
 
 #[cfg(test)]
