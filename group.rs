@@ -4,6 +4,38 @@ use std::time::{Duration, Instant};
 pub const WORKERS_PER_GROUP: usize = 9;
 pub const ACCOUNT_DEFAULT_WORKERS_PER_HASH: usize = 8;
 pub const ACCOUNT_MAX_WORKERS_PER_HASH: usize = 10;
+
+pub const MAX_VK_HASHES: i32 = 10;
+pub const MAX_TOTAL_WORKERS: i32 = 162;
+pub const TEAMS_MAX_WORKERS: i32 = 54;
+pub const TEAMS_LINK_PLACEHOLDER: &str = "vkteams";
+
+pub fn max_anonymous_workers(hash_count: i32) -> i32 {
+    hash_count.clamp(1, MAX_VK_HASHES) * WORKERS_PER_GROUP as i32 * 3
+}
+
+pub fn max_account_workers(hash_count: i32) -> i32 {
+    hash_count.clamp(1, MAX_VK_HASHES) * ACCOUNT_MAX_WORKERS_PER_HASH as i32
+}
+
+pub fn teams_workers(requested: i32) -> i32 {
+    requested.clamp(WORKERS_PER_GROUP as i32, TEAMS_MAX_WORKERS)
+        / WORKERS_PER_GROUP as i32 * WORKERS_PER_GROUP as i32
+}
+
+pub fn max_workers(account_mode: bool, hash_count: i32, teams: bool) -> i32 {
+    if teams {
+        TEAMS_MAX_WORKERS
+    } else if account_mode {
+        max_account_workers(hash_count)
+    } else {
+        max_anonymous_workers(hash_count).min(MAX_TOTAL_WORKERS)
+    }
+}
+
+pub fn min_workers(account_mode: bool) -> i32 {
+    if account_mode { 1 } else { WORKERS_PER_GROUP as i32 }
+}
 pub const ALLOCATE_GATE_INTERVAL: Duration = Duration::from_millis(100);
 
 pub fn clamp_account_per_hash(n: i32) -> usize {
@@ -86,6 +118,25 @@ mod tests {
             assert!(group_count <= hashes.max(1), "{name}: too many groups");
             assert!(group_size <= ACCOUNT_MAX_WORKERS_PER_HASH, "{name}: group too large");
         }
+    }
+
+    #[test]
+    fn settings_worker_limits_match_source() {
+        assert_eq!(max_anonymous_workers(0), 27);
+        assert_eq!(max_anonymous_workers(6), 162);
+        assert_eq!(max_anonymous_workers(10), 162);
+        assert_eq!(max_account_workers(0), 10);
+        assert_eq!(max_account_workers(6), 60);
+        assert_eq!(teams_workers(1), 9);
+        assert_eq!(teams_workers(17), 9);
+        assert_eq!(teams_workers(20), 18);
+        assert_eq!(teams_workers(100), 54);
+        assert_eq!(max_workers(false, 2, false), 54);
+        assert_eq!(max_workers(true, 2, false), 20);
+        assert_eq!(max_workers(false, 1, true), 54);
+        assert_eq!(min_workers(false), 9);
+        assert_eq!(min_workers(true), 1);
+        assert_eq!(TEAMS_LINK_PLACEHOLDER, "vkteams");
     }
 
     #[test]
