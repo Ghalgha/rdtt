@@ -248,12 +248,24 @@ pub fn parse_dns_fallback(raw: &str) -> Vec<String> {
             if ip.is_loopback() || ip.is_unspecified() || link_local { continue; }
             SocketAddr::new(ip, 53).to_string()
         } else {
-            if part.to_socket_addrs().is_err() { continue; }
+            if !go_split_host_port_succeeds(part) { continue; }
             part.to_owned()
         };
         if !out.contains(&addr) { out.push(addr); }
     }
     out
+}
+
+fn go_split_host_port_succeeds(address: &str) -> bool {
+    if let Some(bracketed) = address.strip_prefix('[') {
+        return bracketed.find(']').is_some_and(|end| {
+            bracketed[end + 1..].starts_with(':')
+        });
+    }
+    let Some((host, _port)) = address.rsplit_once(':') else {
+        return false;
+    };
+    !host.contains(':')
 }
 
 pub fn build_dns_upstreams(argument: &str, network: &[String]) -> Vec<DnsUpstream> {
