@@ -252,9 +252,9 @@ pub fn save_database(path: impl AsRef<Path>, db: &Database) -> Result<(), String
     // Serialize the two Go string-keyed maps manually: distinct byte strings
     // can map to the same replacement-rune JSON key, and JSON objects must retain
     // both entries (Go encoding/json emits duplicate object keys in that case).
-    let mut output = String::from("{\\n  \\"passwords\\": {");
+    let mut output = String::from("{\n  \"passwords\": {");
     for (index, (password, entry)) in db.passwords.iter().enumerate() {
-        output.push_str(if index == 0 { "\\n    " } else { ",\\n    " });
+        output.push_str(if index == 0 { "\n    " } else { ",\n    " });
         output.push_str(&serde_json::to_string(&go_json_string(password))
             .map_err(|e| format!("serialize db password key: {e}"))?);
         output.push_str(": ");
@@ -268,10 +268,10 @@ pub fn save_database(path: impl AsRef<Path>, db: &Database) -> Result<(), String
         output.push_str(&serde_json::to_string(&entry)
             .map_err(|e| format!("serialize db password entry: {e}"))?);
     }
-    if !db.passwords.is_empty() { output.push_str("\\n  "); }
-    output.push_str("},\\n  \\"devices\\": {");
+    if !db.passwords.is_empty() { output.push_str("\n  "); }
+    output.push_str("},\n  \"devices\": {");
     for (index, (device_id, device)) in db.devices.iter().enumerate() {
-        output.push_str(if index == 0 { "\\n    " } else { ",\\n    " });
+        output.push_str(if index == 0 { "\n    " } else { ",\n    " });
         output.push_str(&serde_json::to_string(&go_json_string(device_id))
             .map_err(|e| format!("serialize db device key: {e}"))?);
         output.push_str(": ");
@@ -280,8 +280,8 @@ pub fn save_database(path: impl AsRef<Path>, db: &Database) -> Result<(), String
         output.push_str(&serde_json::to_string(&device)
             .map_err(|e| format!("serialize db device: {e}"))?);
     }
-    if !db.devices.is_empty() { output.push_str("\\n  "); }
-    output.push_str("}\\n}");
+    if !db.devices.is_empty() { output.push_str("\n  "); }
+    output.push_str("}\n}");
     let data = output.into_bytes();
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let mut random = [0u8; 8];
