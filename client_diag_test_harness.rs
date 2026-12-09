@@ -166,7 +166,7 @@ impl FakeTurnServer {
             const CHANNEL_BIND_LIFETIME: Duration = Duration::from_secs(10 * 60);
             let mut allocations = std::collections::HashMap::<SocketAddr, Allocation>::new();
             let mut input = [0u8; 65536];
-            let mut relay_input = [0u8; 65536];
+            let mut relay_input = [0u8; 1600];
 
             while !worker_stop.load(Ordering::Acquire) {
                 let now = Instant::now();
