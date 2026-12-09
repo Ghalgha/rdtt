@@ -418,9 +418,7 @@ pub fn build_allowed_ips_from_resolved(
 
 
 
-use rand::Rng;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::UdpSocket;
 use tokio::task::JoinSet;
@@ -529,9 +527,11 @@ fn go_dns_display(preset: &str, custom_raw: &str) -> GoDnsDisplay {
 fn go_dns_display_from_arg(arg: &str) -> GoDnsDisplay {
     let trimmed = arg.trim();
     if trimmed.to_ascii_lowercase().starts_with("custom:") {
-        go_dns_display("custom", &trimmed[7..])
+        let value = trimmed.strip_prefix("custom:").or_else(|| trimmed.strip_prefix("CUSTOM:")).unwrap_or(trimmed);
+        go_dns_display("custom", value)
     } else if trimmed.to_ascii_lowercase().starts_with("doh:") {
-        go_dns_display("doh-custom", &trimmed[4..])
+        let value = trimmed.strip_prefix("doh:").or_else(|| trimmed.strip_prefix("DOH:")).unwrap_or(trimmed);
+        go_dns_display("doh-custom", value)
     } else {
         go_dns_display(trimmed, "")
     }
@@ -639,12 +639,12 @@ fn parse_dns_a_records(data: &[u8], tx_id: u16) -> Vec<Ipv4Cidr> {
 
 async fn query_udp_a(server_ip: &str, hostname: &str, timeout_ms: u64) -> Result<Vec<Ipv4Cidr>, String> {
     let server: Ipv4Addr = server_ip.parse().map_err(|error| format!("DNS server {server_ip}: {error}"))?;
-    let tx_id: u16 = rand::thread_rng().gen();
+    let tx_id: u16 = rand::random();
     let query = build_dns_query(tx_id, hostname).ok_or_else(|| format!("invalid DNS hostname: {hostname}"))?;
     let socket = UdpSocket::bind("0.0.0.0:0").await.map_err(|e| e.to_string())?;
     socket.send_to(&query, SocketAddr::new(IpAddr::V4(server), DNS_PORT)).await.map_err(|e| e.to_string())?;
     let mut buffer = [0u8; 2048];
-    let size = timeout(Duration::from_millis(timeout_ms.clamp(500, 8000)), socket.recv(&mut buffer))
+    let (size, _) = timeout(Duration::from_millis(timeout_ms.clamp(500, 8000)), socket.recv_from(&mut buffer))
         .await.map_err(|_| "DNS UDP timeout".to_owned())?
         .map_err(|e| e.to_string())?;
     Ok(parse_dns_a_records(&buffer[..size], tx_id))
