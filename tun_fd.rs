@@ -59,18 +59,36 @@ fn recv_tun_fd_from_stream(stream: std::os::unix::net::UnixStream) -> io::Result
     })?;
 
     crate::raw_diagf!("recvTunFD: ReadMsgUnix OK, oobn={}", message.bytes);
+    let control_message = message
+        .cmsgs()
+        .map_err(|error| {
+            crate::raw_diagf!("recvTunFD: ParseSocketControlMessage FAILED: {error}");
+            io::Error::from_raw_os_error(error as i32)
+        })?
+        .next()
+        .ok_or_else(|| {
+            crate::raw_diagf!("recvTunFD: 0 control messages received");
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "tun-fd-sock: контрольное сообщение не получено",
+            )
+        })?;
+
+    let fds = match control_message {
+        ControlMessageOwned::ScmRights(fds) => fds,
+        _ => {
+            crate::raw_diagf!("recvTunFD: first control message is not SCM_RIGHTS");
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "tun-fd-sock: первое контрольное сообщение не содержит fd",
+            ));
+        }
+    };
     let mut received = None;
-    for control_message in message.cmsgs().map_err(|error| {
-        crate::raw_diagf!("recvTunFD: ParseSocketControlMessage FAILED: {error}");
-        io::Error::from_raw_os_error(error as i32)
-    })? {
-        if let ControlMessageOwned::ScmRights(fds) = control_message {
-            for fd in fds {
-                let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-                if received.is_none() {
-                    received = Some(owned);
-                }
-            }
+    for fd in fds {
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        if received.is_none() {
+            received = Some(owned);
         }
     }
 
