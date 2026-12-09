@@ -1,7 +1,7 @@
 use md5::{Digest, Md5};
 use serde_json::Value;
 use url::form_urlencoded;
-use wreq::{Client, Method};
+use wreq::Client;
 use wreq_util::{Emulation, Profile};
 
 const API_VERSION: &str = "5.275";
@@ -13,6 +13,25 @@ pub struct VkTurnCreds {
     pub username: String,
     pub password: String,
     pub urls: Vec<String>,
+}
+
+fn strip_vk_url_static(input: &str) -> String {
+    let mut value = input.trim().to_owned();
+    let lower = value.to_ascii_lowercase();
+    const PREFIXES: &[&str] = &[
+        "https://vk.com/call/join/", "http://vk.com/call/join/",
+        "https://m.vk.com/call/join/", "http://m.vk.com/call/join/",
+        "https://vk.ru/call/join/", "http://vk.ru/call/join/",
+        "https://m.vk.ru/call/join/", "http://m.vk.ru/call/join/",
+        "m.vk.com/call/join/", "vk.com/call/join/",
+        "m.vk.ru/call/join/", "vk.ru/call/join/",
+    ];
+    if let Some(prefix) = PREFIXES.iter().find(|prefix| lower.starts_with(**prefix)) {
+        value = value[prefix.len()..].to_owned();
+    }
+    if let Some(index) = value.find('?') { value.truncate(index); }
+    if let Some(index) = value.find('#') { value.truncate(index); }
+    value.trim_end_matches('/').to_owned()
 }
 
 fn form_body(fields: &[(&str, &str)]) -> String {
@@ -88,7 +107,7 @@ async fn post_json(client: &Client, url: &str, fields: &[(&str, &str)], user_age
     -> Result<Value, String>
 {
     let body = form_body(fields);
-    let response = client.request(Method::POST, url)
+    let response = client.post(url)
         .header("User-Agent", user_agent)
         .header("Origin", "https://vk.ru")
         .header("Referer", "https://vk.ru/")
@@ -150,7 +169,7 @@ pub async fn join(
     android_id: &str,
     user_agent: &str,
 ) -> Result<VkTurnCreds, String> {
-    let clean = crate::client_main::strip_vk_url_static(hash.trim());
+    let clean = strip_vk_url_static(hash.trim());
     let device = device_id(android_id, &clean);
     let emulation = Emulation::builder().profile(Profile::Chrome146).build();
     let client = crate::dns_chain::configure_wreq_builder(
@@ -175,7 +194,6 @@ pub async fn join(
     let call_token = json_string(call_response.get("token"));
     if call_token.trim().is_empty() { return Err("getCallToken: нет token".to_owned()); }
     let endpoint = ok_endpoint(&json_string(call_response.get("api_base_url")));
-    let client_version = "1.1";
     let session_data = serde_json::json!({
         "version": 3,
         "device_id": device,
