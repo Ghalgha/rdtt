@@ -228,7 +228,6 @@ pub fn handle_direct_connection_counted(
     let local = connection.local_addr_string()?;
     let remote = connection.remote_addr_string();
 
-    let byte_request = parse_initial_request_bytes(&first_packet);
     // Keep malformed UTF-8 fields as bytes until the request has been classified.
     // Go strings preserve these bytes; Rust must not silently turn the packet into
     // an unrelated "Other" request and close the connection.
