@@ -98,7 +98,7 @@ fn go_json_string(value: &str) -> String {
                 }
                 // Go's utf8.DecodeRuneInString consumes one byte for each
                 // invalid encoding byte, including an incomplete final sequence.
-                output.push('\\u{fffd}');
+                output.push('\u{fffd}');
                 rest = &rest[1..];
             }
         }
@@ -366,7 +366,7 @@ mod go_string_compatibility_tests {
     #[test]
     fn incomplete_utf8_is_replaced_one_byte_at_a_time_like_go() {
         let value = encode_go_string_bytes(&[0xe2, 0x82]);
-        assert_eq!(go_json_string(&value), "\\u{fffd}\\u{fffd}");
+        assert_eq!(go_json_string(&value), "\u{fffd}\u{fffd}");
     }
 
     #[test]
