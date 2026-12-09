@@ -135,11 +135,10 @@ pub fn sanitize_hash_check_message(message: &str) -> String {
     if message.len() <= 180 {
         return message;
     }
-    let mut end = 180;
-    while !message.is_char_boundary(end) {
-        end -= 1;
-    }
-    message[..end].to_owned()
+    message.as_bytes()[..180]
+        .iter()
+        .map(|byte| char::from(*byte))
+        .collect()
 }
 
 #[cfg(test)]
