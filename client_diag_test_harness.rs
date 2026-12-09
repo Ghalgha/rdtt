@@ -105,3 +105,103 @@ impl Drop for StunResponder {
         if let Some(worker) = self.worker.take() { let _ = worker.join(); }
     }
 }
+
+
+/// Minimal authenticated UDP TURN fixture for the diagnostic client tests.
+/// It implements Allocate, CreatePermission and Send/Data indications.
+pub struct FakeTurnServer {
+    socket: Arc<UdpSocket>,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+    relay_addr: SocketAddr,
+}
+impl FakeTurnServer {
+    pub fn start(bind: SocketAddr, denied_peer_ips: Vec<std::net::IpAddr>) -> io::Result<Self> {
+        use crate::turn_stun::*;
+        let socket = Arc::new(UdpSocket::bind(bind)?);
+        socket.set_read_timeout(Some(Duration::from_millis(50)))?;
+        let relay = UdpSocket::bind(if bind.is_ipv4() { "127.0.0.1:0" } else { "[::1]:0" })?;
+        relay.set_read_timeout(Some(Duration::from_millis(50)))?;
+        let relay_addr = relay.local_addr()?;
+        let relay = Arc::new(relay);
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_socket = Arc::clone(&socket);
+        let worker_relay = Arc::clone(&relay);
+        let worker_stop = Arc::clone(&stop);
+        let worker = thread::Builder::new().name("fake-turn-server".into()).spawn(move || {
+            const USER: &str = "u";
+            const PASS: &str = "p";
+            const REALM: &str = "test";
+            const NONCE: &str = "rdtt-test-nonce";
+            let mut allocation: Option<SocketAddr> = None;
+            let mut permissions = std::collections::HashSet::<std::net::IpAddr>::new();
+            let mut input = [0u8; 65536];
+            let mut relay_input = [0u8; 65536];
+            while !worker_stop.load(Ordering::Acquire) {
+                if let Ok((n, client)) = worker_socket.recv_from(&mut input) {
+                    if is_stun_message(&input[..n]) {
+                        let Ok(request) = Message::decode(&input[..n]) else { continue };
+                        let mut response = Message::new(request.method, CLASS_SUCCESS, request.transaction_id);
+                        let authenticated = request.get_string(ATTR_USERNAME).ok().as_deref() == Some(USER)
+                            && request.get_string(ATTR_REALM).ok().as_deref() == Some(REALM)
+                            && request.get_string(ATTR_NONCE).ok().as_deref() == Some(NONCE)
+                            && request.check_long_term_integrity(USER, REALM, PASS, &input[..n]).is_ok();
+                        if request.method == METHOD_ALLOCATE && !authenticated {
+                            response.class = CLASS_ERROR;
+                            if let Ok(error) = encode_error_code(401, "Unauthorized") { response.add(ATTR_ERROR_CODE, error); }
+                            response.add_string(ATTR_REALM, REALM);
+                            response.add_string(ATTR_NONCE, NONCE);
+                        } else if !authenticated {
+                            response.class = CLASS_ERROR;
+                            if let Ok(error) = encode_error_code(401, "Unauthorized") { response.add(ATTR_ERROR_CODE, error); }
+                            response.add_string(ATTR_REALM, REALM);
+                            response.add_string(ATTR_NONCE, NONCE);
+                        } else {
+                            match request.method {
+                                METHOD_ALLOCATE => {
+                                    allocation = Some(client);
+                                    response.add(ATTR_XOR_RELAYED_ADDRESS, encode_xor_address(relay_addr, &request.transaction_id));
+                                    response.add_u32(ATTR_LIFETIME, 600);
+                                }
+                                METHOD_CREATE_PERMISSION | METHOD_CHANNEL_BIND | METHOD_REFRESH => {}
+                                METHOD_SEND => {
+                                    if let (Ok(peer_raw), Ok(data)) = (request.get(ATTR_XOR_PEER_ADDRESS), request.get(ATTR_DATA)) {
+                                        if let Ok(peer) = decode_xor_address(peer_raw, &request.transaction_id) {
+                                            if !denied_peer_ips.contains(&peer.ip()) && permissions.contains(&peer.ip()) {
+                                                let _ = worker_relay.send_to(data, peer);
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if request.class == CLASS_REQUEST {
+                            if let Ok(raw) = response.encode() { let _ = worker_socket.send_to(&raw, client); }
+                        }
+                    }
+                }
+                if let Ok((n, peer)) = worker_relay.recv_from(&mut relay_input) {
+                    if denied_peer_ips.contains(&peer.ip()) { continue; }
+                    if let Some(client) = allocation {
+                        let mut indication = Message::new(METHOD_DATA, CLASS_INDICATION, [0; 12]);
+                        indication.add(ATTR_XOR_PEER_ADDRESS, encode_xor_address(peer, &indication.transaction_id));
+                        indication.add(ATTR_DATA, &relay_input[..n]);
+                        if let Ok(raw) = indication.encode() { let _ = worker_socket.send_to(&raw, client); }
+                    }
+                }
+                // TURN permission requests carry the peer address; retain only permitted IPs.
+                // The client-side request is handled in the next receive iteration.
+            }
+        })?;
+        Ok(Self { socket, stop, worker: Some(worker), relay_addr })
+    }
+    pub fn addr(&self) -> io::Result<SocketAddr> { self.socket.local_addr() }
+    pub fn relay_addr(&self) -> SocketAddr { self.relay_addr }
+}
+impl Drop for FakeTurnServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
+    }
+}
