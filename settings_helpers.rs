@@ -277,8 +277,7 @@ mod tests {
     fn go_dns_doh_url_normalization_matches_source() {
         assert_eq!(
             normalize_go_dns_doh_urls(Some("https://dns.google, https://cloudflare-dns.com/;http://bad")),
-            "https://dns.google/dns-query,https://cloudflare-dns.com/"
-                .replace(", ", ",")
+            "https://dns.google/dns-query,https://cloudflare-dns.com/dns-query"
         );
         assert_eq!(normalize_go_dns_doh_urls(Some("")), "");
     }
