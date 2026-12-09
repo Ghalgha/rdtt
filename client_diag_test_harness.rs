@@ -263,12 +263,12 @@ impl FakeTurnServer {
                                             .and_then(|peer| {
                                                 let channel_raw = request.get(ATTR_CHANNEL_NUMBER)?;
                                                 if channel_raw.len() != 4 {
-                                                    return Err("invalid CHANNEL-NUMBER length".into());
+                                                    return Err(StunError::InvalidAttribute("invalid CHANNEL-NUMBER length"));
                                                 }
                                                 Ok((peer, u16::from_be_bytes([channel_raw[0], channel_raw[1]])))
                                             });
                                         match decoded {
-                                            Ok((peer, channel)) if denied_peer_ips.contains(&peer.ip()) => {
+                                            Ok((peer, _channel)) if denied_peer_ips.contains(&peer.ip()) => {
                                                 response.class = CLASS_ERROR;
                                                 if let Ok(error) = encode_error_code(401, "Unauthorized") {
                                                     response.add(ATTR_ERROR_CODE, error);
