@@ -1890,6 +1890,35 @@ mod diagnostic_network_integration_tests {
         relay.close();
     }
 
+
+    #[test]
+    fn diagnostic_probe_reports_closed_server_port_as_no_reply() {
+        let turn = crate::client_diag_test_harness::FakeTurnServer::start(
+            "127.0.0.1:0".parse().unwrap(), Vec::new(),
+        ).unwrap();
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let peer = silent.local_addr().unwrap();
+        let relay = open_relay(turn.addr().unwrap(), peer, "good", None);
+        let result = relay.probe_any_key(
+            peer, "pass", "dev-1", 0, 0, CancellationToken::new(),
+        );
+        assert!(result.is_none());
+        relay.close();
+    }
+
+    #[test]
+    fn blocked_turn_peer_cannot_be_reached_by_stun_probe() {
+        let stun = crate::client_diag_test_harness::StunResponder::start(
+            "127.0.0.1:0".parse().unwrap(),
+        ).unwrap();
+        let turn = crate::client_diag_test_harness::FakeTurnServer::start(
+            "127.0.0.1:0".parse().unwrap(), vec![stun.addr().unwrap().ip()],
+        ).unwrap();
+        let relay = open_relay(turn.addr().unwrap(), stun.addr().unwrap(), "good", None);
+        assert!(relay.stun_check(&[stun.addr().unwrap()]).is_none());
+        relay.close();
+    }
+
     #[test]
     fn diagnostic_probe_times_out_when_large_requests_are_dropped() {
         let turn = crate::client_diag_test_harness::FakeTurnServer::start(
