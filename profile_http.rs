@@ -36,7 +36,7 @@ fn split_request(request: Request<Body>) -> (Method, Option<String>, Option<Stri
     (parts.method, parts.uri.query().map(str::to_owned), content_type, remote, body)
 }
 
-fn decode_form_component(value: &[u8]) -> Vec<u8> {
+fn decode_form_component(value: &[u8]) -> Option<Vec<u8>> {
     fn hex_digit(byte: u8) -> Option<u8> {
         match byte {
             b'0'..=b'9' => Some(byte - b'0'),
@@ -54,29 +54,29 @@ fn decode_form_component(value: &[u8]) -> Vec<u8> {
                 index += 1;
             }
             b'%' if index + 2 < value.len() => {
-                if let (Some(high), Some(low)) = (hex_digit(value[index + 1]), hex_digit(value[index + 2])) {
-                    output.push((high << 4) | low);
-                    index += 3;
-                } else {
-                    output.push(value[index]);
-                    index += 1;
-                }
+                let high = hex_digit(value[index + 1])?;
+                let low = hex_digit(value[index + 2])?;
+                output.push((high << 4) | low);
+                index += 3;
             }
+            b'%' => return None,
             byte => {
                 output.push(byte);
                 index += 1;
             }
         }
     }
-    output
+    Some(output)
 }
 
 fn insert_form_pairs(form: &mut HashMap<String, String>, encoded: &[u8]) {
     for pair in encoded.split(|byte| *byte == b'&') {
-        if pair.is_empty() { continue; }
+        if pair.is_empty() || pair.contains(&b';') { continue; }
         let separator = pair.iter().position(|byte| *byte == b'=').unwrap_or(pair.len());
-        let key = decode_form_component(&pair[..separator]);
-        let value = decode_form_component(pair.get(separator + 1..).unwrap_or_default());
+        let Some(key) = decode_form_component(&pair[..separator]) else { continue; };
+        let Some(value) = decode_form_component(pair.get(separator + 1..).unwrap_or_default()) else {
+            continue;
+        };
         let key = String::from_utf8_lossy(&key).into_owned();
         let value = if key == "device_id" {
             server_db::encode_go_string_bytes(&value)
@@ -86,6 +86,7 @@ fn insert_form_pairs(form: &mut HashMap<String, String>, encoded: &[u8]) {
         form.entry(key).or_insert(value);
     }
 }
+
 async fn parse_form(body: Body, query: Option<String>, content_type: Option<String>) -> Result<HashMap<String, String>, ()> {
     let mut form = HashMap::new();
     let encoded = content_type.as_deref().is_some_and(|v| v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"));
@@ -110,7 +111,7 @@ async fn parse_form(body: Body, query: Option<String>, content_type: Option<Stri
     }
     insert_form_pairs(&mut form, &bytes);
     if let Some(q) = query {
-            insert_form_pairs(&mut form, q.as_bytes());
+        insert_form_pairs(&mut form, q.as_bytes());
     }
     Ok(form)
 }
