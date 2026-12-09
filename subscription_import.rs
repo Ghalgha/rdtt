@@ -56,7 +56,9 @@ fn opt_i32(value: Option<&Value>, default: i32) -> i32 {
     value.and_then(|v| {
         v.as_i64().map(|number| number as i32)
             .or_else(|| v.as_f64().map(|number| number as i32))
-            .or_else(|| v.as_str().and_then(|text| text.parse().ok()))
+            .or_else(|| v.as_str().and_then(|text| {
+                text.parse::<i32>().ok().or_else(|| text.parse::<f64>().ok().map(|number| number as i32))
+            }))
     }).unwrap_or(default)
 }
 
@@ -260,6 +262,12 @@ mod tests {
         let value: Value = serde_json::json!({"workers": 2.9, "port": -3.8});
         assert_eq!(opt_i32(value.get("workers"), 9), 2);
         assert_eq!(opt_i32(value.get("port"), 9000), -3);
+    }
+
+    #[test]
+    fn android_opt_int_truncates_fractional_numeric_strings() {
+        assert_eq!(opt_i32(Some(&Value::String("2.9".to_owned())), 9), 2);
+        assert_eq!(opt_i32(Some(&Value::String("-3.8".to_owned())), 9), -3);
     }
 
     #[test]
