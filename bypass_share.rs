@@ -193,9 +193,10 @@ pub fn plan_import(raw: &str, scope: Scope, current_is_whitelist: bool) -> Resul
         }
     }
 
+    let clear_resolve_cache = routes_update.is_some();
     Ok(ImportPlan {
         bypass_routes: routes_update,
-        clear_resolve_cache: routes_update.is_some(),
+        clear_resolve_cache,
         exceptions: exceptions_update,
         result: ImportResult {
             routes: routes_count,
