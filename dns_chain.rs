@@ -121,13 +121,25 @@ pub fn validate_dns_reply(query: &[u8], reply: &[u8]) -> io::Result<()> {
     }
 }
 
-fn resolve_socket(addr: &str) -> io::Result<SocketAddr> {
-    addr.to_socket_addrs()?.next().ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "no address resolved"))
+fn resolve_socket(addr: &str, cancellation: &CancellationToken) -> io::Result<SocketAddr> {
+    if let Ok(address) = addr.parse::<SocketAddr>() {
+        return Ok(address);
+    }
+    let (host, port) = addr.rsplit_once(':')
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid socket address"))?;
+    let host = host.strip_prefix('[').and_then(|value| value.strip_suffix(']')).unwrap_or(host);
+    let port = port.parse::<u16>()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+    resolve_host(cancellation, host)?
+        .into_iter()
+        .next()
+        .map(|address| SocketAddr::new(address, port))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "no address resolved"))
 }
 
 fn udp_exchange(addr: &str, cancellation: &CancellationToken, query: &[u8]) -> io::Result<Vec<u8>> {
     if cancellation.is_cancelled() { return Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled")); }
-    let target = resolve_socket(addr)?;
+    let target = resolve_socket(addr, cancellation)?;
     if cancellation.is_cancelled() { return Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled")); }
     let bind = if target.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
     let socket = UdpSocket::bind(bind)?;
@@ -168,7 +180,7 @@ fn tcp_connect_cancellable(target: SocketAddr, cancellation: &CancellationToken)
 
 fn tcp_exchange(addr: &str, cancellation: &CancellationToken, query: &[u8]) -> io::Result<Vec<u8>> {
     if cancellation.is_cancelled() { return Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled")); }
-    let target = resolve_socket(addr)?;
+    let target = resolve_socket(addr, cancellation)?;
     if cancellation.is_cancelled() { return Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled")); }
     let mut stream = tcp_connect_cancellable(target, cancellation)?;
     stream.set_read_timeout(Some(DNS_TCP_TIMEOUT))?;
