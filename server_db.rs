@@ -268,7 +268,7 @@ pub fn save_database(path: impl AsRef<Path>, db: &Database) -> Result<(), String
         let encoded = serde_json::to_string_pretty(&entry)
             .map_err(|e| format!("serialize db password entry: {e}"))?;
         for (line_index, line) in encoded.lines().enumerate() {
-            if line_index > 0 { output.push('\\n'); output.push_str("    "); }
+            if line_index > 0 { output.push('\n'); output.push_str("    "); }
             output.push_str(line);
         }
     }
@@ -284,7 +284,7 @@ pub fn save_database(path: impl AsRef<Path>, db: &Database) -> Result<(), String
         let encoded = serde_json::to_string_pretty(&device)
             .map_err(|e| format!("serialize db device: {e}"))?;
         for (line_index, line) in encoded.lines().enumerate() {
-            if line_index > 0 { output.push('\\n'); output.push_str("    "); }
+            if line_index > 0 { output.push('\n'); output.push_str("    "); }
             output.push_str(line);
         }
     }
