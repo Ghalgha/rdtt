@@ -19,6 +19,10 @@ fn normalize_ip(ip: std::net::IpAddr) -> std::net::IpAddr {
     }
 }
 
+fn normalize_socket_addr(address: SocketAddr) -> SocketAddr {
+    SocketAddr::new(normalize_ip(address.ip()), address.port())
+}
+
 fn is_ipv4_address(address: SocketAddr) -> bool {
     match address.ip() {
         std::net::IpAddr::V4(_) => true,
@@ -305,10 +309,10 @@ impl FakeTurnServer {
                                                 }
                                             }
                                             Ok((peer, channel)) => {
-                                                let peer_channel = allocation.channels_by_peer.get(&peer).map(|(number, _)| *number);
-                                                let channel_peer = allocation.channels.get(&channel).map(|(bound_peer, _)| *bound_peer);
+                                                let peer_channel = allocation.channels_by_peer.get(&normalize_socket_addr(peer)).map(|(number, _)| *number);
+                                                let channel_peer = allocation.channels.get(&channel).map(|(bound_peer, _)| normalize_socket_addr(*bound_peer));
                                                 if peer_channel.is_some_and(|number| number != channel)
-                                                    || channel_peer.is_some_and(|bound_peer| bound_peer != peer)
+                                                    || channel_peer.is_some_and(|bound_peer| bound_peer != normalize_socket_addr(peer))
                                                 {
                                                     response.class = CLASS_ERROR;
                                                     if let Ok(error) = encode_error_code(400, "Bad Request") {
@@ -318,7 +322,7 @@ impl FakeTurnServer {
                                                     let expires_at = Instant::now() + CHANNEL_BIND_LIFETIME;
                                                     allocation.permissions.insert(normalize_ip(peer.ip()), Instant::now() + PERMISSION_LIFETIME);
                                                     allocation.channels.insert(channel, (peer, expires_at));
-                                                    allocation.channels_by_peer.insert(peer, (channel, expires_at));
+                                                    allocation.channels_by_peer.insert(normalize_socket_addr(peer), (channel, expires_at));
                                                 }
                                             }
                                             Err(_) => {
@@ -405,7 +409,7 @@ impl FakeTurnServer {
                         match allocation.relay.recv_from(&mut relay_input) {
                             Ok((n, peer)) => {
                                 if denied_peer_ips.contains(&normalize_ip(peer.ip())) { continue; }
-                                if let Some((channel, _)) = allocation.channels_by_peer.get(&peer).copied() {
+                                if let Some((channel, _)) = allocation.channels_by_peer.get(&normalize_socket_addr(peer)).copied() {
                                     let mut frame = Vec::with_capacity(n + 4);
                                     frame.extend_from_slice(&channel.to_be_bytes());
                                     frame.extend_from_slice(&(n as u16).to_be_bytes());
