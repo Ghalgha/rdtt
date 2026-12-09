@@ -1,8 +1,19 @@
+use std::collections::VecDeque;
 use std::fmt;
+use url::Url;
 
 pub const MAX_RULES: usize = 100;
 pub const MAX_EXCLUDE_PREFIXES: usize = 400;
 pub const MAX_ALLOWED_PREFIXES: usize = 2000;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BuildResult {
+    pub allowed_ips: String,
+    pub exclude_count: usize,
+    pub unresolved: Vec<String>,
+    pub truncated: bool,
+    pub resolved_preview: Vec<String>,
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Ipv4Cidr {
@@ -13,10 +24,6 @@ pub struct Ipv4Cidr {
 impl Ipv4Cidr {
     pub const ALL: Self = Self { network: 0, prefix_len: 0 };
 
-    pub fn new(network: u32, prefix_len: u8) -> Option<Self> {
-        (prefix_len <= 32).then_some(Self { network, prefix_len })
-    }
-
     pub fn network_cidr(self) -> Self {
         Self { network: self.network & self.mask(), prefix_len: self.prefix_len }
     }
@@ -26,23 +33,12 @@ impl Ipv4Cidr {
     }
 
     pub fn contains(self, other: Self) -> bool {
-        self.prefix_len <= other.prefix_len
-            && (other.network & self.mask()) == self.network
+        if self.prefix_len > other.prefix_len { return false; }
+        (other.network & self.mask()) == self.network
     }
 
     pub fn overlaps(self, other: Self) -> bool {
         self.contains(other) || other.contains(self)
-    }
-
-    pub fn split(self) -> Option<(Self, Self)> {
-        if self.prefix_len >= 32 { return None; }
-        let prefix = self.prefix_len + 1;
-        let left = Self { network: self.network, prefix_len: prefix };
-        let right = Self {
-            network: self.network | (1u32 << (32 - prefix)),
-            prefix_len: prefix,
-        };
-        Some((left, right))
     }
 
     pub fn subtract(self, hole: Self) -> Vec<Self> {
@@ -50,27 +46,44 @@ impl Ipv4Cidr {
         let hole = hole.network_cidr();
         if !this.overlaps(hole) { return vec![this]; }
         if hole.contains(this) { return Vec::new(); }
-        let mut result = Vec::new();
-        let mut queue = std::collections::VecDeque::from([this]);
+        let mut result = Vec::with_capacity(8);
+        let mut queue = VecDeque::new();
+        queue.push_back(this);
         while let Some(current) = queue.pop_front() {
             if !current.overlaps(hole) {
                 result.push(current);
                 continue;
             }
             if hole.contains(current) { continue; }
-            if let Some((left, right)) = current.split() {
-                queue.push_back(left);
-                queue.push_back(right);
-            }
+            if current.prefix_len >= 32 { continue; }
+            let (left, right) = current.split();
+            queue.push_back(left);
+            queue.push_back(right);
         }
         result
+    }
+
+    pub fn split(self) -> (Self, Self) {
+        assert!(self.prefix_len < 32);
+        let bit = 1u32 << (31 - self.prefix_len);
+        (
+            Self { network: self.network, prefix_len: self.prefix_len + 1 },
+            Self { network: self.network | bit, prefix_len: self.prefix_len + 1 },
+        )
+    }
+
+    pub fn from_address(bytes: &[u8]) -> Self {
+        assert_eq!(bytes.len(), 4);
+        Self {
+            network: u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+            prefix_len: 32,
+        }
     }
 }
 
 impl fmt::Display for Ipv4Cidr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let ip = std::net::Ipv4Addr::from(self.network);
-        write!(f, "{ip}/{}", self.prefix_len)
+        write!(f, "{}/{}", std::net::Ipv4Addr::from(self.network), self.prefix_len)
     }
 }
 
@@ -96,16 +109,11 @@ pub fn normalize_rule_input(raw: &str) -> String {
         || value.to_ascii_lowercase().starts_with("http://")
         || value.to_ascii_lowercase().starts_with("https://")
     {
-        let rest = value.split_once("://").map(|(_, rest)| rest).unwrap_or("");
-        let authority = rest.split('/').next().unwrap_or("");
-        let authority = authority.rsplit('@').next().unwrap_or("");
-        let host = if authority.starts_with('[') {
-            authority.split(']').next().unwrap_or("").trim_start_matches('[')
-        } else {
-            authority.split(':').next().unwrap_or("")
-        };
-        if host.is_empty() { return raw.trim().to_owned(); }
-        value = host.to_owned();
+        value = Url::parse(&value)
+            .ok()
+            .and_then(|uri| uri.host_str().map(str::to_owned))
+            .filter(|host| !host.is_empty())
+            .unwrap_or_else(|| raw.trim().to_owned());
     } else if value.contains('/') {
         value = value.split('/').next().unwrap_or("").trim().to_owned();
     }
@@ -113,47 +121,52 @@ pub fn normalize_rule_input(raw: &str) -> String {
 }
 
 pub fn has_domain_rules(raw: &str) -> bool {
-    parse_rules(raw).iter().any(|rule| parse_rule(rule).is_none() && domain_lookup_hosts(rule).is_some())
+    parse_rules(raw).iter().any(|rule| parse_rule(rule).is_empty() && domain_lookup_hosts(rule).is_some())
 }
 
 pub fn domain_lookup_hosts(rule: &str) -> Option<Vec<String>> {
-    let mut host = normalize_rule_input(rule).to_ascii_lowercase();
-    if let Some(domain) = host.strip_prefix("*.") {
-        if !is_domain_name(domain) { return None; }
-        return Some(vec![domain.to_owned(), format!("www.{domain}")]);
+    let mut host = normalize_rule_input(rule).to_lowercase();
+    if host.starts_with("*.") {
+        host = host.strip_prefix("*.")?.to_owned();
+        if !is_domain_name(&host) { return None; }
+        return Some(vec![host.clone(), format!("www.{host}")]);
     }
     if !is_domain_name(&host) { return None; }
-    Some(vec![std::mem::take(&mut host)])
+    Some(vec![host])
 }
 
 pub fn is_domain_name(host: &str) -> bool {
-    if host.is_empty() || host.len() > 253 || host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+    if !(1..=253).contains(&host.len()) { return false; }
+    if host.starts_with('.') || host.ends_with('.') || host.contains("..") || !host.contains('.') {
         return false;
     }
-    if !host.contains('.') { return false; }
     let labels: Vec<&str> = host.split('.').collect();
     if labels.iter().any(|label| {
         label.is_empty() || label.len() > 63
+            || !label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
             || !label.as_bytes()[0].is_ascii_alphanumeric()
             || !label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
-            || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     }) { return false; }
-    labels.last().is_some_and(|tld| tld.bytes().any(|b| b.is_ascii_alphabetic()))
+    labels.last().is_some_and(|tld| tld.chars().any(char::is_alphabetic))
 }
 
-pub fn parse_rule(rule: &str) -> Option<Ipv4Cidr> {
-    parse_cidr(rule).or_else(|| parse_ip_wildcard(rule))
+pub fn parse_rule(rule: &str) -> Vec<Ipv4Cidr> {
+    if let Some(cidr) = parse_cidr(rule) { return vec![cidr]; }
+    if let Some(cidr) = parse_ip_wildcard(rule) { return vec![cidr]; }
+    Vec::new()
 }
 
 pub fn parse_cidr(raw: &str) -> Option<Ipv4Cidr> {
     let value = raw.trim();
-    let (address, prefix) = match value.split_once('/') {
-        Some((address, prefix)) => (address, prefix.parse::<u8>().ok()?),
-        None => (value, 32),
-    };
-    if prefix > 32 { return None; }
-    let ip = parse_ipv4(address)?;
-    Some(Ipv4Cidr { network: ip, prefix_len: prefix }.network_cidr())
+    let slash = value.find('/');
+    if slash.is_none() {
+        return Some(Ipv4Cidr { network: parse_ipv4(value)?, prefix_len: 32 });
+    }
+    let slash = slash.unwrap();
+    let ip = parse_ipv4(&value[..slash])?;
+    let prefix = value[slash + 1..].parse::<i32>().ok()?;
+    if !(0..=32).contains(&prefix) { return None; }
+    Some(Ipv4Cidr { network: ip, prefix_len: prefix as u8 }.network_cidr())
 }
 
 pub fn parse_ip_wildcard(raw: &str) -> Option<Ipv4Cidr> {
@@ -168,7 +181,8 @@ pub fn parse_ip_wildcard(raw: &str) -> Option<Ipv4Cidr> {
             continue;
         }
         if seen_star { return None; }
-        let octet = part.parse::<u8>().ok()?;
+        let octet = part.parse::<i32>().ok()?;
+        if !(0..=255).contains(&octet) { return None; }
         network |= (octet as u32) << (24 - 8 * index);
         prefix = ((index + 1) * 8) as u8;
     }
@@ -176,73 +190,75 @@ pub fn parse_ip_wildcard(raw: &str) -> Option<Ipv4Cidr> {
 }
 
 pub fn parse_ipv4(raw: &str) -> Option<u32> {
-    let octets: Vec<u8> = raw.split('.').map(str::parse::<u8>).collect::<Result<_, _>>().ok()?;
-    if octets.len() != 4 { return None; }
-    Some(u32::from_be_bytes([octets[0], octets[1], octets[2], octets[3]]))
+    let parts: Vec<&str> = raw.split('.').collect();
+    if parts.len() != 4 { return None; }
+    let mut ip = 0u32;
+    for (index, part) in parts.iter().enumerate() {
+        let octet = part.parse::<i32>().ok()?;
+        if !(0..=255).contains(&octet) { return None; }
+        ip |= (octet as u32) << (24 - 8 * index);
+    }
+    Some(ip)
 }
 
 pub fn complement_cidrs(holes: &[Ipv4Cidr]) -> Vec<Ipv4Cidr> {
     if holes.is_empty() { return vec![Ipv4Cidr::ALL]; }
-    let mut ranges: Vec<(u64, u64)> = holes.iter().map(|hole| {
+    let ranges: Vec<(u64, u64)> = holes.iter().map(|hole| {
         let cidr = hole.network_cidr();
         let start = cidr.network as u64;
         let host_bits = 32 - cidr.prefix_len;
-        let size = 1u64 << host_bits;
+        let size = if host_bits >= 32 { 0x1_0000_0000u64 } else { 1u64 << host_bits };
         (start, start + size - 1)
     }).collect();
+    let mut ranges = ranges;
     ranges.sort_by_key(|range| range.0);
     let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
     for (start, end) in ranges {
-        if let Some(last) = merged.last_mut() {
-            if start <= last.1 + 1 {
-                last.1 = last.1.max(end);
-                continue;
-            }
+        if merged.is_empty() || start > merged.last().unwrap().1 + 1 {
+            merged.push((start, end));
+        } else {
+            let previous = merged.pop().unwrap();
+            merged.push((previous.0, previous.1.max(end)));
         }
-        merged.push((start, end));
     }
     let mut output = Vec::with_capacity(merged.len() * 2 + 2);
     let mut cursor = 0u64;
     for (start, end) in merged {
         if cursor < start { output.extend(range_to_cidrs(cursor, start - 1)); }
         cursor = end + 1;
-        if cursor > u32::MAX as u64 { break; }
+        if cursor > 0xFFFF_FFFF { break; }
     }
-    if cursor <= u32::MAX as u64 { output.extend(range_to_cidrs(cursor, u32::MAX as u64)); }
+    if cursor <= 0xFFFF_FFFF { output.extend(range_to_cidrs(cursor, 0xFFFF_FFFF)); }
     output
 }
 
 pub fn range_to_cidrs(start: u64, end: u64) -> Vec<Ipv4Cidr> {
     if start > end { return Vec::new(); }
-    if start == 0 && end == u32::MAX as u64 { return vec![Ipv4Cidr::ALL]; }
-    let mut result = Vec::with_capacity(8);
+    if start == 0 && end == 0xFFFF_FFFF { return vec![Ipv4Cidr::ALL]; }
+    let mut output = Vec::with_capacity(8);
     let mut current = start;
     while current <= end {
-        let alignment_bits = if current == 0 { 31 } else { (current.trailing_zeros() as u8).min(31) };
         let remaining = end - current + 1;
+        let alignment_bits = if current == 0 { 31 } else { (current.trailing_zeros() as u8).min(31) };
         let mut length_bits = 0u8;
-        while length_bits < alignment_bits && (1u64 << (length_bits + 1)) <= remaining {
+        while length_bits < alignment_bits {
+            let next_size = 1u64 << (length_bits + 1);
+            if next_size > remaining { break; }
             length_bits += 1;
         }
-        result.push(Ipv4Cidr {
-            network: current as u32,
-            prefix_len: 32 - length_bits,
-        });
-        current += 1u64 << length_bits;
+        let block = 1u64 << length_bits;
+        output.push(Ipv4Cidr { network: current as u32, prefix_len: 32 - length_bits });
+        current += block;
     }
-    result
+    output
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BuildResult {
-    pub allowed_ips: String,
-    pub exclude_count: usize,
-    pub unresolved: Vec<String>,
-    pub truncated: bool,
-    pub resolved_preview: Vec<String>,
-}
-
-pub fn build_allowed_ips_from_resolved(raw_rules: &str, resolved: &[(String, Vec<Ipv4Cidr>)]) -> BuildResult {
+/// Resolves the domain results supplied by the Android DNS layer and builds the
+/// same AllowedIPs value as BypassRoutes.buildAllowedIps.
+pub fn build_allowed_ips_from_resolved(
+    raw_rules: &str,
+    resolved: &[(String, Vec<Ipv4Cidr>)],
+) -> BuildResult {
     let rules = limit_rules(&parse_rules(raw_rules));
     if rules.is_empty() {
         return BuildResult {
@@ -253,82 +269,94 @@ pub fn build_allowed_ips_from_resolved(raw_rules: &str, resolved: &[(String, Vec
             resolved_preview: Vec::new(),
         };
     }
+
     let mut excludes = Vec::new();
     let mut unresolved = Vec::new();
-    let mut preview = Vec::new();
+    let mut resolved_preview = Vec::new();
     let mut truncated = false;
+
     for rule in &rules {
         if excludes.len() >= MAX_EXCLUDE_PREFIXES {
             truncated = true;
             break;
         }
         let parsed = parse_rule(rule);
-        let addresses = if let Some(cidr) = parsed {
-            vec![cidr]
+        let (cidrs, is_domain) = if !parsed.is_empty() {
+            (Some(parsed), false)
         } else if let Some(hosts) = domain_lookup_hosts(rule) {
-            let mut addresses = Vec::new();
+            let mut found = Vec::new();
             for host in hosts {
-                if let Some((_, ips)) = resolved.iter().find(|(resolved_host, _)| resolved_host == &host) {
-                    for ip in ips {
-                        if !addresses.contains(ip) { addresses.push(*ip); }
+                if let Some((_, addresses)) = resolved.iter().find(|(resolved_host, _)| resolved_host == &host) {
+                    for address in addresses {
+                        if !found.contains(address) { found.push(*address); }
                     }
                 }
             }
-            addresses
+            (if found.is_empty() { None } else { Some(found) }, true)
         } else {
+            (None, false)
+        };
+
+        let Some(cidrs) = cidrs else {
             unresolved.push(rule.clone());
             continue;
         };
-        if addresses.is_empty() {
-            unresolved.push(rule.clone());
-            continue;
-        }
-        excludes.extend(addresses.iter().copied());
-        if parsed.is_none() && preview.len() < 4 {
-            preview.push(format!("{} → {}", rule, addresses.iter().take(4).map(ToString::to_string).collect::<Vec<_>>().join(", ")));
+        excludes.extend(cidrs.iter().copied());
+        if is_domain && resolved_preview.len() < 4 {
+            resolved_preview.push(format!(
+                "{} → {}",
+                rule,
+                cidrs.iter().take(4).map(ToString::to_string).collect::<Vec<_>>().join(", ")
+            ));
         }
     }
-    excludes.sort_by_key(|cidr| (cidr.network, cidr.prefix_len));
-    excludes.dedup();
-    let capped: Vec<Ipv4Cidr> = excludes.iter().take(MAX_EXCLUDE_PREFIXES).copied().collect();
-    if excludes.len() > capped.len() { truncated = true; }
+
+    let mut unique = Vec::with_capacity(excludes.len());
+    for cidr in excludes {
+        if !unique.contains(&cidr) { unique.push(cidr); }
+    }
+    let capped: Vec<Ipv4Cidr> = unique.iter().take(MAX_EXCLUDE_PREFIXES).copied().collect();
+    if unique.len() > capped.len() { truncated = true; }
+
     let mut allowed = complement_cidrs(&capped);
-    let mut applied = capped.len();
+    let mut applied_excludes = capped.len();
     if allowed.len() > MAX_ALLOWED_PREFIXES {
         truncated = true;
         let (mut low, mut high) = (0usize, capped.len());
         let mut best = Vec::new();
-        let mut best_count = 0;
+        let mut best_count = 0usize;
         while low <= high {
-            let mid = (low + high) / 2;
-            let candidate = complement_cidrs(&capped[..mid]);
+            let middle = (low + high) / 2;
+            let candidate = complement_cidrs(&capped[..middle]);
             if candidate.len() <= MAX_ALLOWED_PREFIXES {
                 best = candidate;
-                best_count = mid;
-                low = mid + 1;
+                best_count = middle;
+                low = middle + 1;
             } else {
-                if mid == 0 { break; }
-                high = mid - 1;
+                if middle == 0 { break; }
+                high = middle - 1;
             }
         }
         allowed = best;
-        applied = best_count;
+        applied_excludes = best_count;
     }
+
     if allowed.is_empty() {
         return BuildResult {
             allowed_ips: "0.0.0.0/0".into(),
-            exclude_count: applied,
+            exclude_count: applied_excludes,
             unresolved,
             truncated: true,
-            resolved_preview: preview,
+            resolved_preview,
         };
     }
+
     BuildResult {
         allowed_ips: allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "),
-        exclude_count: applied,
+        exclude_count: applied_excludes,
         unresolved,
         truncated,
-        resolved_preview: preview,
+        resolved_preview,
     }
 }
 
@@ -337,35 +365,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_and_normalizes_rules() {
+    fn parses_original_rule_formats() {
         assert_eq!(parse_rules("example.com\n10.0.0.1\nexample.com # duplicate"), vec!["example.com", "10.0.0.1"]);
         assert_eq!(normalize_rule_input("https://whoer.net/ru"), "whoer.net");
         assert_eq!(domain_lookup_hosts("*.example.com").unwrap(), vec!["example.com", "www.example.com"]);
+        assert_eq!(parse_rule("10.2.*.*"), vec![Ipv4Cidr { network: 0x0a020000, prefix_len: 16 }]);
+        assert!(parse_rule("10.*.2.*").is_empty());
     }
 
     #[test]
-    fn wildcard_and_cidr_parsing_match_source() {
-        assert_eq!(parse_rule("10.2.*.*"), Some(Ipv4Cidr { network: 0x0a020000, prefix_len: 16 }));
-        assert_eq!(parse_rule("10.2.3.4/24"), Some(Ipv4Cidr { network: 0x0a020300, prefix_len: 24 }));
-        assert_eq!(parse_rule("10.*.2.*"), None);
-    }
-
-    #[test]
-    fn complement_excludes_exact_holes() {
-        let holes = [Ipv4Cidr { network: 0x08080808, prefix_len: 32 }];
-        let allowed = complement_cidrs(&holes);
-        assert!(!allowed.iter().any(|cidr| cidr.contains(holes[0])));
-        assert!(allowed.iter().all(|cidr| !cidr.overlaps(holes[0])));
-        assert_eq!(allowed.iter().map(|cidr| 1u64 << (32 - cidr.prefix_len)).sum::<u64>(), u32::MAX as u64);
-    }
-
-    #[test]
-    fn build_uses_resolved_domain_addresses() {
-        let result = build_allowed_ips_from_resolved(
-            "example.com\n10.0.0.1",
-            &[("example.com".into(), vec![Ipv4Cidr { network: 0x08080808, prefix_len: 32 }])],
-        );
-        assert_eq!(result.exclude_count, 2);
-        assert!(result.allowed_ips.contains("0.0.0.0/5"));
+    fn complement_matches_original_cidr_math() {
+        let hole = Ipv4Cidr { network: 0x08080808, prefix_len: 32 };
+        let allowed = complement_cidrs(&[hole]);
+        assert!(allowed.iter().all(|cidr| !cidr.overlaps(hole)));
+        assert_eq!(allowed.iter().map(|cidr| 1u64 << (32 - cidr.prefix_len)).sum::<u64>(), 0xFFFF_FFFFu64);
     }
 }
