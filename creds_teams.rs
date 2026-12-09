@@ -1,6 +1,7 @@
 use chrono::{DateTime, Duration as ChronoDuration, Local, Utc};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
@@ -29,6 +30,12 @@ const TEAMS_RATE_LIMIT_LOCKOUT: Duration = Duration::from_secs(60);
 const TEAMS_ATTEMPTS: usize = 3;
 const TEAMS_BUDGET_WINDOW: Duration = Duration::from_secs(10 * 60);
 const TEAMS_BUDGET: usize = 20;
+
+static TEAMS_RETRY_DELAY_NANOS: AtomicU64 = AtomicU64::new(1_000_000_000);
+
+fn set_teams_retry_delay(delay: Duration) {
+    TEAMS_RETRY_DELAY_NANOS.store(delay.as_nanos().min(u64::MAX as u128) as u64, Ordering::Relaxed);
+}
 
 #[derive(Default)]
 struct TeamsRuntimeState {
@@ -103,7 +110,7 @@ async fn teams_wait(state: &mut TeamsRuntimeState, attempt: usize) -> Result<(),
     }
 
     let wait = if attempt > 1 {
-        Duration::from_secs((attempt - 1) as u64)
+        Duration::from_nanos(TEAMS_RETRY_DELAY_NANOS.load(Ordering::Relaxed)).saturating_mul((attempt - 1) as u32)
     } else {
         state
             .last_fetch
