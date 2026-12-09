@@ -44,6 +44,39 @@ pub fn sanitize_turn_hosts(input: &str) -> String {
     output
 }
 
+/// Port of SettingsStore.obfsModeDisplay.
+pub fn obfs_mode_display(mode: &str) -> &'static str {
+    if mode.eq_ignore_ascii_case("video") {
+        "Видеозвонок (H.264)"
+    } else if mode.eq_ignore_ascii_case("unified") {
+        "Голос + видео (OPUS + H.264)"
+    } else {
+        "Аудиозвонок (OPUS)"
+    }
+}
+
+/// Port of SettingsStore.teamsCacheFile. The Android files directory is
+/// supplied by the platform layer.
+pub fn teams_cache_file(files_dir: &std::path::Path) -> std::path::PathBuf {
+    files_dir.join("teams_creds.json")
+    #[test]
+    fn obfs_mode_display_matches_source() {
+        assert_eq!(obfs_mode_display("VIDEO"), "Видеозвонок (H.264)");
+        assert_eq!(obfs_mode_display("unified"), "Голос + видео (OPUS + H.264)");
+        assert_eq!(obfs_mode_display(" video "), "Аудиозвонок (OPUS)");
+        assert_eq!(obfs_mode_display("unknown"), "Аудиозвонок (OPUS)");
+    }
+
+    #[test]
+    fn teams_cache_file_matches_source_name() {
+        assert_eq!(
+            teams_cache_file(std::path::Path::new("/data/files")),
+            std::path::Path::new("/data/files/teams_creds.json")
+        );
+    }
+
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
