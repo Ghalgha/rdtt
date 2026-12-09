@@ -206,7 +206,7 @@ pub async fn fetch_turn_credentials(
                 )
             }
             _ => {
-                let (username, password, urls) = crate::credentials::fetch_serialized(
+                let fetched = crate::credentials::fetch_serialized(
                     &cancellation,
                     || async {
                         vk_legacy_auth::fetch_anonymous_credentials(
@@ -214,7 +214,15 @@ pub async fn fetch_turn_credentials(
                         ).await
                     },
                 )
-                .await?;
+                .await;
+                if let Err(error) = &fetched {
+                    if crate::vk_account::get_vk_auth_mode() != "account"
+                        && is_vk_anon_disabled_error(Some(error))
+                    {
+                        crate::vk_anon_disabled::announce_vk_anon_disabled();
+                    }
+                }
+                let (username, password, urls) = fetched?;
                 (
                     username,
                     password,
