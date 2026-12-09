@@ -212,3 +212,47 @@ impl Drop for FakeTurnServer {
         if let Some(worker) = self.worker.take() { let _ = worker.join(); }
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{creds_teams_store::TurnCredentials, turn_client::TurnError, turn_endpoint::{allocate_turn_relay, TurnParams}};
+    use std::net::UdpSocket;
+
+    #[test]
+    fn fake_turn_allocates_permission_and_relays_udp_data() {
+        let turn = FakeTurnServer::start("127.0.0.1:0".parse().unwrap(), Vec::new()).unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let peer_addr = peer.local_addr().unwrap();
+        let peer_worker = thread::spawn(move || {
+            let mut data = [0u8; 128];
+            let (n, from) = peer.recv_from(&mut data).unwrap();
+            assert_eq!(&data[..n], b"probe");
+            peer.send_to(b"reply", from).unwrap();
+        });
+        let credentials = TurnCredentials {
+            username: "u".into(),
+            password: "p".into(),
+            server_addrs: vec![turn.addr().unwrap().to_string()],
+            expires_at: chrono::Utc::now() + chrono::Duration::minutes(5),
+            link: String::new(),
+        };
+        let params = TurnParams {
+            port: String::new(), hosts: Vec::new(), hashes: Vec::new(),
+            wrap_key: Vec::new(), obfs_mode: "audio".into(), no_dtls: false,
+            raw_mode: false, transport: "udp".into(),
+        };
+        let (client, relay) = allocate_turn_relay(&params, &credentials, 0, peer_addr).unwrap();
+        relay.write_to(b"probe", peer_addr).unwrap();
+        let mut response = [0u8; 128];
+        let (n, from) = relay.read_from(&mut response, Some(Duration::from_secs(2))).unwrap();
+        assert_eq!(from, peer_addr);
+        assert_eq!(&response[..n], b"reply");
+        peer_worker.join().unwrap();
+        relay.close().unwrap();
+        client.close();
+        drop(turn);
+    }
+}
