@@ -31,7 +31,18 @@ impl<T: PacketConnection> PacketConnection for std::sync::Arc<T> {
 fn is_network_error(error: &io::Error) -> bool {
     matches!(
         error.kind(),
-        io::ErrorKind::TimedOut | io::ErrorKind::UnexpectedEof
+        io::ErrorKind::TimedOut
+            | io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::NotConnected
+            | io::ErrorKind::AddrInUse
+            | io::ErrorKind::AddrNotAvailable
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::WouldBlock
+            | io::ErrorKind::HostUnreachable
+            | io::ErrorKind::NetworkUnreachable
     )
 }
 
@@ -431,7 +442,12 @@ pub fn relay_wireguard(
 }
 
 pub fn parse_initial_request(packet: &[u8]) -> InitialRequest {
-    let packet = String::from_utf8_lossy(packet);
+    // Go strings can contain arbitrary bytes. Rust credentials and device IDs
+    // are UTF-8 strings, so never replace invalid input with U+FFFD: that could
+    // turn a distinct invalid byte sequence into an existing valid credential.
+    let Ok(packet) = std::str::from_utf8(packet) else {
+        return InitialRequest::Other;
+    };
     if let Some(value) = packet.strip_prefix("GETCONF:") {
         let parts: Vec<&str> = value.trim().split('|').collect();
         return InitialRequest::GetConfig {
