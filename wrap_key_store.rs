@@ -91,7 +91,7 @@ impl WrapKeyStore {
 pub fn wrap_key_id(password: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"WDTT-WRAP-ID-v1\0");
-    hasher.update(password.as_bytes());
+    hasher.update(crate::server_db::decode_go_string_bytes(password));
     let digest = hasher.finalize();
     hex::encode(&digest[..8])
 }
