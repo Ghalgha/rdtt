@@ -62,7 +62,9 @@ impl TurnObfsConn {
         self.relay.set_read_deadline(deadline);
     }
 
-    pub fn set_write_deadline(&self, _deadline: Option<Instant>) {}
+    pub fn set_write_deadline(&self, deadline: Option<Instant>) {
+        self.relay.set_write_deadline(deadline);
+    }
 }
 
 impl TurnObfsConn {
