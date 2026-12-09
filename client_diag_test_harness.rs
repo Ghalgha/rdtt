@@ -141,6 +141,16 @@ impl FakeTurnServer {
                 if let Ok((n, client)) = worker_socket.recv_from(&mut input) {
                     if is_stun_message(&input[..n]) {
                         let Ok(request) = Message::decode(&input[..n]) else { continue };
+                        if request.method == METHOD_SEND && request.class == CLASS_INDICATION {
+                            if let (Ok(peer_raw), Ok(data)) = (request.get(ATTR_XOR_PEER_ADDRESS), request.get(ATTR_DATA)) {
+                                if let Ok(peer) = decode_xor_address(peer_raw, &request.transaction_id) {
+                                    if !denied_peer_ips.contains(&peer.ip()) && permissions.contains(&peer.ip()) {
+                                        let _ = worker_relay.send_to(data, peer);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
                         let mut response = Message::new(request.method, CLASS_SUCCESS, request.transaction_id);
                         let authenticated = request.get_string(ATTR_USERNAME).ok().as_deref() == Some(USER)
                             && request.get_string(ATTR_REALM).ok().as_deref() == Some(REALM)
