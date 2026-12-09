@@ -1829,6 +1829,216 @@ mod diagnostic_network_integration_tests {
         Arc::new(ClientDiagRelay::open(&params(), &credentials(turn), peer, 0, "udp", keys).unwrap())
     }
 
+
+    fn run_fixture_diagnostic(
+        turn_addrs: Vec<String>,
+        peer: SocketAddr,
+        password: &str,
+        diag_secret: Option<Vec<u8>>,
+        ports: BTreeMap<String, u16>,
+        raw_mode: bool,
+        tunnel_receiving: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+        stun_hosts: Vec<String>,
+    ) -> ClientDiagVerdict {
+        let credentials = TurnCredentials {
+            username: "u".into(),
+            password: "p".into(),
+            server_addrs: turn_addrs,
+            expires_at: chrono::Utc::now() + chrono::Duration::minutes(5),
+            link: String::new(),
+        };
+        let params = TurnParams {
+            port: String::new(), hosts: Vec::new(), hashes: Vec::new(),
+            wrap_key: Vec::new(), obfs_mode: "audio".into(), no_dtls: false,
+            raw_mode, transport: "udp".into(),
+        };
+        let cancellation = CancellationToken::new();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(run_client_diagnostics_with_credentials(
+            &cancellation, params, peer, "fixture-link", 0, password, diag_secret,
+            "dev-1", ports, "manual", tunnel_receiving,
+            std::future::ready(Ok(credentials)), &stun_hosts,
+        ))
+    }
+
+    fn fake_turn(bind: &str, denied: Vec<std::net::IpAddr>) -> crate::client_diag_test_harness::FakeTurnServer {
+        crate::client_diag_test_harness::FakeTurnServer::start(bind.parse().unwrap(), denied).unwrap()
+    }
+
+    fn fixture_stun() -> (crate::client_diag_test_harness::StunResponder, Vec<String>) {
+        let stun = crate::client_diag_test_harness::StunResponder::start("127.0.0.2:0".parse().unwrap()).unwrap();
+        let host = stun.addr().unwrap().to_string();
+        (stun, vec![host])
+    }
+
+    #[test]
+    fn go_diagnose_path_ok_and_raw_port_mismatch() {
+        let turn = fake_turn("127.0.0.1:0", Vec::new());
+        let server = FakeDiagServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            vec![crate::wrap::derive_wrap_key("good").unwrap().to_vec()],
+            "ok", Some(BTreeMap::from([("raw".into(), 56003)])), 65536, 65536,
+        ).unwrap();
+        let peer = server.addr().unwrap();
+        let ports = BTreeMap::from([("raw".into(), 56003)]);
+        let result = run_fixture_diagnostic(
+            vec![turn.addr().unwrap().to_string()], peer, "good", None,
+            ports.clone(), false, None, Vec::new(),
+        );
+        assert_eq!(result.code, "path_ok");
+        assert!(result.actions.iter().any(|action| action == "switch_raw"));
+
+        let mismatch = run_fixture_diagnostic(
+            vec![turn.addr().unwrap().to_string()], peer, "good", None,
+            BTreeMap::from([("raw".into(), 56004)]), false, None, Vec::new(),
+        );
+        assert_eq!(mismatch.code, "path_ok");
+        assert!(!mismatch.actions.iter().any(|action| action == "switch_raw"));
+    }
+
+    #[test]
+    fn go_diagnose_wrong_password_with_server_key() {
+        let turn = fake_turn("127.0.0.1:0", Vec::new());
+        let secret: Vec<u8> = (0u8..32).collect();
+        let diag_key = derive_client_diag_key(&secret).unwrap().to_vec();
+        let server = FakeDiagServer::start(
+            "127.0.0.1:0".parse().unwrap(), vec![diag_key], "unknown", None, 65536, 65536,
+        ).unwrap();
+        let result = run_fixture_diagnostic(
+            vec![turn.addr().unwrap().to_string()], server.addr().unwrap(), "typo",
+            Some(secret), BTreeMap::new(), false, None, Vec::new(),
+        );
+        assert_eq!(result.code, "password_unknown");
+    }
+
+    #[test]
+    fn go_diagnose_device_limit() {
+        let turn = fake_turn("127.0.0.1:0", Vec::new());
+        let server = FakeDiagServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            vec![crate::wrap::derive_wrap_key("good").unwrap().to_vec()],
+            "device_limit", None, 65536, 65536,
+        ).unwrap();
+        let result = run_fixture_diagnostic(
+            vec![turn.addr().unwrap().to_string()], server.addr().unwrap(), "good",
+            None, BTreeMap::new(), false, None, Vec::new(),
+        );
+        assert_eq!(result.code, "device_limit");
+    }
+
+    #[test]
+    fn go_diagnose_closed_port_and_zombie_tunnel() {
+        let turn = fake_turn("127.0.0.1:0", Vec::new());
+        let alive = FakeDiagServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            vec![crate::wrap::derive_wrap_key("good").unwrap().to_vec()],
+            "ok", None, 65536, 65536,
+        ).unwrap();
+        let dead = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let dead_addr = dead.local_addr().unwrap();
+        let ports = BTreeMap::from([
+            ("dtls".into(), alive.addr().unwrap().port()),
+            ("raw".into(), dead_addr.port()),
+        ]);
+        drop(dead);
+        let no_tunnel = run_fixture_diagnostic(
+            vec![turn.addr().unwrap().to_string()], dead_addr, "good", None,
+            ports.clone(), true, Some(Arc::new(|| false)), Vec::new(),
+        );
+        assert_eq!(no_tunnel.code, "port_closed");
+        assert!(no_tunnel.actions.iter().any(|action| action == "switch_wg"));
+        let tunnel_up = run_fixture_diagnostic(
+            vec![turn.addr().unwrap().to_string()], dead_addr, "good", None,
+            ports, true, Some(Arc::new(|| true)), Vec::new(),
+        );
+        assert_eq!(tunnel_up.code, "port_closed");
+    }
+
+    #[test]
+    fn go_diagnose_server_unreachable_and_no_reply() {
+        let turn = fake_turn("127.0.0.1:0", Vec::new());
+        let (stun, hosts) = fixture_stun();
+        let dead = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let peer = dead.local_addr().unwrap();
+        drop(dead);
+        let secret: Vec<u8> = (0u8..32).collect();
+        let with_key = run_fixture_diagnostic(
+            vec![turn.addr().unwrap().to_string()], peer, "good", Some(secret.clone()),
+            BTreeMap::new(), true, None, hosts.clone(),
+        );
+        assert_eq!(with_key.code, "server_unreachable");
+        let without_key = run_fixture_diagnostic(
+            vec![turn.addr().unwrap().to_string()], peer, "good", None,
+            BTreeMap::new(), true, None, hosts,
+        );
+        assert_eq!(without_key.code, "no_reply");
+        drop(stun);
+    }
+
+    #[test]
+    fn go_diagnose_old_server_while_tunnel_receives() {
+        let turn = fake_turn("127.0.0.1:0", Vec::new());
+        let dead = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let peer = dead.local_addr().unwrap();
+        drop(dead);
+        let result = run_fixture_diagnostic(
+            vec![turn.addr().unwrap().to_string()], peer, "good", None,
+            BTreeMap::new(), true, Some(Arc::new(|| true)), Vec::new(),
+        );
+        assert_eq!(result.code, "server_old");
+        assert_eq!(result.severity, "warn");
+    }
+
+    #[test]
+    fn go_diagnose_relay_blocked() {
+        let (stun, hosts) = fixture_stun();
+        let turn = fake_turn("127.0.0.1:0", vec![stun.addr().unwrap().ip()]);
+        let dead = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let peer = dead.local_addr().unwrap();
+        drop(dead);
+        let result = run_fixture_diagnostic(
+            vec![turn.addr().unwrap().to_string()], peer, "good", None,
+            BTreeMap::new(), true, None, hosts,
+        );
+        assert_eq!(result.code, "relay_blocked");
+    }
+
+    #[test]
+    fn go_diagnose_bad_relay_uses_alternate_turn() {
+        let (stun, hosts) = fixture_stun();
+        let server = FakeDiagServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            vec![crate::wrap::derive_wrap_key("good").unwrap().to_vec()],
+            "ok", None, 65536, 65536,
+        ).unwrap();
+        let bad = fake_turn("127.0.0.1:0", vec![server.addr().unwrap().ip()]);
+        let good = fake_turn("127.0.0.3:0", Vec::new());
+        let result = run_fixture_diagnostic(
+            vec![bad.addr().unwrap().to_string(), good.addr().unwrap().to_string()],
+            server.addr().unwrap(), "good", None, BTreeMap::new(), true, None, hosts,
+        );
+        assert_eq!(result.code, "bad_relay");
+        assert_eq!(result.facts.get("good_turn").map(String::as_str), Some(good.addr().unwrap().ip().to_string().as_str()));
+        drop(stun);
+    }
+
+    #[test]
+    fn go_diagnose_turn_unreachable() {
+        let dead = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let dead_addr = dead.local_addr().unwrap();
+        drop(dead);
+        let server = FakeDiagServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            vec![crate::wrap::derive_wrap_key("good").unwrap().to_vec()],
+            "ok", None, 65536, 65536,
+        ).unwrap();
+        let result = run_fixture_diagnostic(
+            vec![dead_addr.to_string()], server.addr().unwrap(), "good", None,
+            BTreeMap::new(), true, None, Vec::new(),
+        );
+        assert_eq!(result.code, "turn_unreachable");
+    }
+
     #[test]
     fn diagnostic_probe_uses_password_key_and_returns_server_status() {
         let turn = crate::client_diag_test_harness::FakeTurnServer::start(
