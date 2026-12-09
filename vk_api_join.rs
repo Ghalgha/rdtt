@@ -1,0 +1,210 @@
+use md5::{Digest, Md5};
+use serde_json::Value;
+use url::form_urlencoded;
+use wreq::{Client, Method};
+use wreq_util::{Emulation, Profile};
+
+const API_VERSION: &str = "5.275";
+const OK_APP_KEY: &str = "CGMMEJLGDIHBABABA";
+const DEFAULT_OK_BASE: &str = "https://calls.okcdn.ru/";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VkTurnCreds {
+    pub username: String,
+    pub password: String,
+    pub urls: Vec<String>,
+}
+
+fn form_body(fields: &[(&str, &str)]) -> String {
+    let mut serializer = form_urlencoded::Serializer::new(String::new());
+    for (key, value) in fields {
+        serializer.append_pair(key, value);
+    }
+    serializer.finish()
+}
+
+fn json_string(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(value)) => value.clone(),
+        Some(value) => value.to_string(),
+    }
+}
+
+fn scrub(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let start = index;
+        while index < bytes.len()
+            && (bytes[index].is_ascii_alphanumeric() || matches!(bytes[index], b'_' | b'$' | b'-'))
+        {
+            index += 1;
+        }
+        if index - start >= 32 {
+            out.push_str("<…>");
+        } else {
+            out.push_str(&text[start..index]);
+        }
+        if index == start {
+            let ch = text[index..].chars().next().unwrap();
+            out.push(ch);
+            index += ch.len_utf8();
+        }
+    }
+    out
+}
+
+/// Selects the OK endpoint only when VK supplied a trusted HTTPS OK host.
+pub fn ok_endpoint(api_base_url: &str) -> String {
+    let host = url::Url::parse(api_base_url).ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_default();
+    let trusted = host.ends_with(".okcdn.ru") || host.ends_with(".ok.ru") || host == "ok.ru";
+    let base = if api_base_url.starts_with("https://") && trusted {
+        api_base_url
+    } else {
+        DEFAULT_OK_BASE
+    };
+    format!("{}/fb.do", base.trim_end_matches('/'))
+}
+
+/// Matches java.util.UUID.nameUUIDFromBytes for the Android device/hash pair.
+pub fn device_id(android_id: &str, hash: &str) -> String {
+    let input = format!("qwdtt:{android_id}:{hash}");
+    let mut digest = Md5::digest(input.as_bytes());
+    digest[6] = (digest[6] & 0x0f) | 0x30;
+    digest[8] = (digest[8] & 0x3f) | 0x80;
+    let b = digest.as_slice();
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    )
+}
+
+async fn post_json(client: &Client, url: &str, fields: &[(&str, &str)], user_agent: &str)
+    -> Result<Value, String>
+{
+    let body = form_body(fields);
+    let response = client.request(Method::POST, url)
+        .header("User-Agent", user_agent)
+        .header("Origin", "https://vk.ru")
+        .header("Referer", "https://vk.ru/")
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(body)
+        .send().await.map_err(|error| format!("request failed: {error}"))?;
+    let bytes = response.bytes().await.map_err(|error| format!("read response: {error}"))?;
+    let text = String::from_utf8_lossy(&bytes);
+    serde_json::from_slice(&bytes).map_err(|_| format!("не JSON ({} симв.)", text.len()))
+}
+
+fn api_error(json: &Value) -> Option<String> {
+    let raw = if let Some(error) = json.get("error").and_then(Value::as_object) {
+        Some(format!(
+            "{} {}",
+            error.get("error_code").and_then(Value::as_i64).unwrap_or(0),
+            json_string(error.get("error_msg"))
+        ))
+    } else if json.get("error_code").is_some() {
+        Some(format!(
+            "{} {}",
+            json.get("error_code").and_then(Value::as_i64).unwrap_or(0),
+            json_string(json.get("error_msg"))
+        ))
+    } else {
+        None
+    };
+    raw.map(|value| scrub(&value).chars().take(120).collect())
+}
+
+/// Parses the OK turn_server object using the Android VkApiJoin field fallbacks.
+pub fn parse_turn(turn_server: Option<&Value>) -> Option<VkTurnCreds> {
+    let turn_server = turn_server?;
+    let username = json_string(turn_server.get("username"));
+    let password = {
+        let credential = json_string(turn_server.get("credential"));
+        if credential.is_empty() { json_string(turn_server.get("password")) } else { credential }
+    };
+    let mut urls = Vec::new();
+    if let Some(array) = turn_server.get("urls").and_then(Value::as_array) {
+        for value in array {
+            let value = json_string(Some(value));
+            if !value.trim().is_empty() { urls.push(value); }
+        }
+    }
+    let url = json_string(turn_server.get("url"));
+    if !url.trim().is_empty() { urls.push(url); }
+    if username.trim().is_empty() || password.trim().is_empty() || urls.is_empty() {
+        return None;
+    }
+    Some(VkTurnCreds { username, password, urls })
+}
+
+/// Executes the authenticated VK -> OK three-request flow from VkApiJoin.kt.
+/// The Android layer supplies its WebView session token and platform User-Agent.
+pub async fn join(
+    hash: &str,
+    vk_access_token: &str,
+    android_id: &str,
+    user_agent: &str,
+) -> Result<VkTurnCreds, String> {
+    let clean = crate::client_main::strip_vk_url_static(hash.trim());
+    let device = device_id(android_id, &clean);
+    let emulation = Emulation::builder().profile(Profile::Chrome146).build();
+    let client = crate::dns_chain::configure_wreq_builder(
+        Client::builder(),
+        &["api.vk.ru", "calls.okcdn.ru", "ok.ru", "vk.ru"],
+        &tokio_util::sync::CancellationToken::new(),
+    )
+    .timeout(std::time::Duration::from_secs(10))
+    .emulation(emulation)
+    .build()
+    .map_err(|error| format!("create HTTP client: {error}"))?;
+
+    let call_token_url = format!("https://api.vk.ru/method/messages.getCallToken?v={API_VERSION}");
+    let call_token_response = post_json(
+        &client, &call_token_url, &[("access_token", vk_access_token)], user_agent
+    ).await?;
+    if let Some(error) = api_error(&call_token_response) {
+        return Err(format!("getCallToken: {error}"));
+    }
+    let call_response = call_token_response.get("response")
+        .ok_or_else(|| "getCallToken: нет response".to_owned())?;
+    let call_token = json_string(call_response.get("token"));
+    if call_token.trim().is_empty() { return Err("getCallToken: нет token".to_owned()); }
+    let endpoint = ok_endpoint(&json_string(call_response.get("api_base_url")));
+    let client_version = "1.1";
+    let session_data = serde_json::json!({
+        "version": 3,
+        "device_id": device,
+        "client_version": 1.1,
+        "client_type": "SDK_JS",
+        "auth_token": call_token,
+    }).to_string();
+
+    let login = post_json(&client, &endpoint, &[
+        ("session_data", &session_data),
+        ("method", "auth.anonymLogin"),
+        ("format", "JSON"),
+        ("application_key", OK_APP_KEY),
+    ], user_agent).await?;
+    if let Some(error) = api_error(&login) { return Err(format!("anonymLogin: {error}")); }
+    let session_key = json_string(login.get("session_key"));
+    if session_key.trim().is_empty() { return Err("anonymLogin: нет session_key".to_owned()); }
+
+    let joined = post_json(&client, &endpoint, &[
+        ("joinLink", &clean),
+        ("isVideo", "false"),
+        ("protocolVersion", "5"),
+        ("capabilities", "2F7F"),
+        ("method", "vchat.joinConversationByLink"),
+        ("format", "JSON"),
+        ("application_key", OK_APP_KEY),
+        ("session_key", &session_key),
+    ], user_agent).await?;
+    if let Some(error) = api_error(&joined) { return Err(format!("join: {error}")); }
+    parse_turn(joined.get("turn_server"))
+        .ok_or_else(|| "join: нет turn_server".to_owned())
+}
