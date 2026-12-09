@@ -226,3 +226,102 @@ pub async fn join(
     parse_turn(joined.get("turn_server"))
         .ok_or_else(|| "join: нет turn_server".to_owned())
 }
+
+/// Extracts the OAuth access_token from either a URL query or fragment.
+pub fn extract_access_token(url: &str) -> Option<String> {
+    if !url.contains("access_token=") { return None; }
+    let part = if let Some((_, fragment)) = url.split_once('#') {
+        fragment
+    } else if let Some((_, query)) = url.split_once('?') {
+        query
+    } else {
+        url
+    };
+    part.split('&')
+        .find_map(|item| item.strip_prefix("access_token="))
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned)
+}
+
+/// Builds the same mobile OAuth URL used by VkCallHashGenerator.
+pub fn build_authorize_url() -> String {
+    let redirect = url::form_urlencoded::byte_serialize(
+        b"https://oauth.vk.com/blank.html"
+    ).collect::<String>();
+    format!(
+        "https://oauth.vk.com/authorize?client_id=6287487&display=mobile&redirect_uri={redirect}&response_type=token&scope=messages&state=wdtt&v=5.199"
+    )
+}
+
+async fn start_call(client: &Client, access_token: &str) -> Result<Option<String>, String> {
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    serializer.append_pair("access_token", access_token);
+    serializer.append_pair("v", "5.199");
+    let url = format!("https://api.vk.ru/method/calls.start?{}", serializer.finish());
+    let response = client.get(url).send().await.map_err(|error| error.to_string())?;
+    let body = response.bytes().await.map_err(|error| error.to_string())?;
+    if body.is_empty() { return Ok(None); }
+    let json: Value = serde_json::from_slice(&body).map_err(|error| error.to_string())?;
+    if let Some(error) = json.get("error").and_then(Value::as_object) {
+        let message = json_string(error.get("error_msg"));
+        return Err(if message.is_empty() { "VK API error".to_owned() } else { message });
+    }
+    let link = json.get("response").and_then(|v| v.get("join_link"));
+    let link = json_string(link);
+    Ok((!link.is_empty()).then_some(link))
+}
+
+async fn start_call_with_retry(client: &Client, token: &str) -> Result<Option<String>, String> {
+    const PAUSES_MS: [u64; 3] = [5_000, 10_000, 20_000];
+    let mut attempt = 0;
+    loop {
+        match start_call(client, token).await {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                if !error.to_ascii_lowercase().contains("internal server error")
+                    || attempt >= PAUSES_MS.len()
+                {
+                    return Err(error);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(PAUSES_MS[attempt])).await;
+                attempt += 1;
+            }
+        }
+    }
+}
+
+/// Creates up to ten VK call links, preserving already-created links on later failure.
+pub async fn generate_hashes(access_token: &str, count: usize) -> Result<Vec<String>, String> {
+    if access_token.is_empty() {
+        return Err("Не удалось получить токен VK. Перелогиньтесь в аккаунт VK.".to_owned());
+    }
+    let total = count.clamp(1, 10);
+    let emulation = Emulation::builder().profile(Profile::Chrome146).build();
+    let client = Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .emulation(emulation)
+        .build().map_err(|error| error.to_string())?;
+    let mut hashes = Vec::new();
+    for index in 0..total {
+        if index > 0 {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        }
+        let link = match start_call_with_retry(&client, access_token).await {
+            Ok(Some(link)) => link,
+            Ok(None) => {
+                if !hashes.is_empty() { return Ok(hashes); }
+                return Err(format!("Не удалось создать звонок VK ({}/{total})", index + 1));
+            }
+            Err(error) => {
+                if !hashes.is_empty() { return Ok(hashes); }
+                return Err(format!("VK не создал звонок: {error}"));
+            }
+        };
+        let hash = strip_vk_url_static(&link);
+        if hash.len() < 16 {
+            return Err("VK вернул некорректную ссылку на звонок".to_owned());
+        }
+        hashes.push(hash);
+    }
+    Ok(hashes)
+}
