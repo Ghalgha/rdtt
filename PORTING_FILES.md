@@ -1,6 +1,6 @@
-# Полный перечень файлов оригинала для переноса в RDTT
+# Перечень файлов оригинала, необходимых для работоспособности RDTT
 
-Перечень составлен по полному дереву исходного репозитория `SpaceNeuroX/proxy-turn-vk-android` (194 файла). Включены исходники, Android/Kotlin-компоненты, ресурсы, тесты, документация, скрипты и конфигурация. Наличие файла в списке не означает, что он уже перенесён.
+Список включает исходный код, Android-компоненты, ресурсы приложения, тесты и файлы сборки/конфигурации, относящиеся к сборке, запуску и работе приложения. Документация, лицензия и материалы для публикации приложения в список не входят. Наличие файла в списке не означает, что он уже перенесён.
 
 ## Реализации Go, подлежащие переносу на Rust
 
@@ -54,7 +54,7 @@
 48. `server/utilities.go`
 49. `server/wireguard.go`
 
-## Исходники Android/Kotlin, подлежащие переносу без переписывания
+## Исходники Android/Kotlin, сохраняемые в Android-части приложения
 
 50. `app/src/main/java/com/wdtt/client/AppLinks.kt`
 51. `app/src/main/java/com/wdtt/client/AppShortcuts.kt`
@@ -123,7 +123,7 @@
 114. `app/src/main/java/com/wdtt/client/vk/VkCaptchaWebViewUa.kt`
 115. `app/src/main/java/com/wdtt/client/vk/VkWebViewCookies.kt`
 
-## Ресурсы и манифест приложения
+## Ресурсы и манифест, необходимые приложению
 
 116. `app/src/main/AndroidManifest.xml`
 117. `app/src/main/assets/deploy.sh`
@@ -165,7 +165,7 @@
 153. `app/src/main/res/xml/shortcuts.xml`
 154. `app/src/main/res/xml/tunnel_widget_info.xml`
 
-## Тесты исходного проекта
+## Тесты, относящиеся к проверке работоспособности
 
 155. `app/src/test/java/com/wdtt/client/AccountWorkersTest.kt`
 156. `app/src/test/java/com/wdtt/client/ReplaceHashListTest.kt`
@@ -187,36 +187,25 @@
 
 ## Документация
 
-172. `LICENSE`
-173. `README.md`
-174. `docs/vk-teams-turn/README.md`
-175. `docs/vk-teams-turn/apk_dis.go.txt`
-176. `docs/vk-teams-turn/teams_test.py`
 
-## Сборка, конфигурация и скрипты
+## Сборка, конфигурация и скрипты, необходимые для сборки и запуска
 
-177. `.github/workflows/android-debug.yml`
-178. `.github/workflows/android-release.yml`
-179. `.gitignore`
-180. `app/build.gradle.kts`
-181. `build.gradle.kts`
-182. `go.mod`
-183. `go.sum`
-184. `gradle.properties`
-185. `gradle/gradle-daemon-jvm.properties`
-186. `gradle/wrapper/gradle-wrapper.jar`
-187. `gradle/wrapper/gradle-wrapper.properties`
-188. `gradlew`
-189. `scripts/build-go-lib.sh`
-190. `scripts/build-native-libs.sh`
-191. `settings.gradle.kts`
+172. `.github/workflows/android-debug.yml`
+173. `.github/workflows/android-release.yml`
+174. `.gitignore`
+175. `app/build.gradle.kts`
+176. `build.gradle.kts`
+177. `go.mod`
+178. `go.sum`
+179. `gradle.properties`
+180. `gradle/gradle-daemon-jvm.properties`
+181. `gradle/wrapper/gradle-wrapper.jar`
+182. `gradle/wrapper/gradle-wrapper.properties`
+183. `gradlew`
+184. `scripts/build-go-lib.sh`
+185. `scripts/build-native-libs.sh`
+186. `settings.gradle.kts`
+187. `app/proguard-rules.pro`
+188. `go_client/go.mod`
 
-## Прочие файлы оригинала
-
-192. `app/proguard-rules.pro`
-193. `app/src/main/ic_launcher-playstore.png`
-194. `go_client/go.mod`
-
-Всего: 194 файлов.
-
-`app/src/main/java/com/wdtt/client/update/AppUpdate.kt` включён в перечень; его перенос остаётся отложенным до отдельного указания.
+Всего: 188 файлов.
