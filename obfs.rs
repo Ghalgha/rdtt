@@ -31,7 +31,7 @@ pub fn new_obfs_config(mode: &str) -> Result<ObfsConfig, String> {
     rand::rngs::OsRng
         .try_fill_bytes(&mut bytes)
         .map_err(|error| error.to_string())?;
-    let normalized = match mode.to_ascii_lowercase().as_str() {
+    let normalized = match mode.trim().to_ascii_lowercase().as_str() {
         "video" => "video",
         "unified" => "unified",
         _ => "audio",
@@ -220,7 +220,7 @@ mod tests {
     fn obfs_mode_normalization_matches_settings_store() {
         assert_eq!(new_obfs_config("VIDEO").unwrap().payload_type, 96);
         assert!(new_obfs_config("UNIFIED").unwrap().unified);
-        assert_eq!(new_obfs_config(" video ").unwrap().payload_type, 111);
+        assert_eq!(new_obfs_config(" video ").unwrap().payload_type, 96);
     }
 
     #[test]
