@@ -2276,6 +2276,7 @@ use tokio_util::sync::CancellationToken;
 use url::form_urlencoded;
 use uuid::Uuid;
 use wreq::Client;
+use wreq::cookie::Jar;
 use wreq_util::{Emulation, Profile as HttpProfile};
 
 use crate::profiles::{self, Profile, SavedProfile};
@@ -2319,7 +2320,7 @@ async fn cancellable_delay(
     }
 }
 
-fn new_client(cancellation: &CancellationToken) -> Result<Client, String> {
+fn new_client(cancellation: &CancellationToken, cookie_jar: Arc<Jar>) -> Result<Client, String> {
     let emulation = Emulation::builder()
         .profile(HttpProfile::Chrome146)
         .headers(false)
@@ -2331,7 +2332,7 @@ fn new_client(cancellation: &CancellationToken) -> Result<Client, String> {
     )
     .timeout(Duration::from_secs(20))
     .emulation(emulation)
-    .cookie_store(true)
+    .cookie_provider(cookie_jar)
     .build()
     .map_err(|error| format!("failed to initialize tls_client: {error}"))
 }
@@ -2357,6 +2358,8 @@ async fn do_request(
             .header("sec-ch-ua", &profile.sec_ch_ua)
             .header("sec-ch-ua-mobile", &profile.sec_ch_ua_mobile)
             .header("sec-ch-ua-platform", &profile.sec_ch_ua_platform)
+            .header("Accept-Language", crate::captcha_v2::captcha_v2_accept_language(profile))
+            .header("DNT", "1")
             .header("Content-Type", "application/x-www-form-urlencoded")
             .header("Accept", "*/*")
             .header("Origin", "https://vk.ru")
@@ -2453,7 +2456,7 @@ async fn solve_v2(
 }
 
 async fn request_webview_captcha(
-    cancellation: &CancellationToken,
+    _cancellation: &CancellationToken,
     stream_id: i64,
     captcha: &VkCaptchaError,
     mode: &str,
@@ -2471,9 +2474,6 @@ async fn request_webview_captcha(
     println!("CAPTCHA_SOLVE|{mode}|{}|{}", captcha.redirect_uri, captcha.session_token);
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
-        if cancellation.is_cancelled() {
-            return Err("context canceled".to_owned());
-        }
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err("webview captcha timed out".to_owned());
@@ -2577,7 +2577,7 @@ async fn solve_captcha_by_selected_mode(
                 }
             }
         }
-        cancellable_delay(cancellation, random_delay(250, 499)).await?;
+        tokio::time::sleep(random_delay(250, 499)).await;
     }
 
     eprintln!("[STREAM {stream_id}] [КАПЧА] AUTO: финальная Go v2 попытка после WBV");
@@ -2627,7 +2627,7 @@ async fn get_token_chain(
     let token1 = response.pointer("/data/access_token").and_then(Value::as_str)
         .ok_or_else(|| format!("missing access_token in response: {response}"))?.to_owned();
 
-    cancellable_delay(cancellation, random_delay(100, 150)).await?;
+    tokio::time::sleep(random_delay(100, 150)).await;
 
     let data = format!("vk_join_link=https://vk.com/call/join/{link}&fields=photo_200&access_token={token1}");
     let preview_url = format!("https://api.vk.ru/method/calls.getCallPreview?v=5.275&client_id={client_id}");
@@ -2638,11 +2638,10 @@ async fn get_token_chain(
                 return Err(error);
             }
         }
-        Err(error) if cancellation.is_cancelled() => return Err(error),
         Err(error) => eprintln!("[STREAM {stream_id}] [VK Auth] getCallPreview не ответил: {error}"),
     }
 
-    cancellable_delay(cancellation, random_delay(200, 400)).await?;
+    tokio::time::sleep(random_delay(200, 400)).await;
 
     let original_data = format!("vk_join_link=https://vk.com/call/join/{link}&name={escaped_name}&access_token={token1}");
     let mut data = original_data.clone();
@@ -2651,7 +2650,7 @@ async fn get_token_chain(
     let mut attempt = 0usize;
     let token2 = loop {
         let response = do_request(client, cancellation, &data, &anonymous_url, &profile).await?;
-        if let Some(error) = response.get("error") {
+        if let Some(error) = response.get("error").filter(|value| value.is_object()) {
             if let Some(call_error) = fatal_call_error(&response) {
                 eprintln!("[STREAM {stream_id}] [VK Auth] getAnonymousToken: ошибка звонка, повтор бесполезен: {call_error}");
                 return Err(call_error);
@@ -2673,7 +2672,7 @@ async fn get_token_chain(
                         eprintln!("[STREAM {stream_id}] [КАПЧА] Сессия капчи кончилась, запрашиваю новую у VK");
                         saved_profile = profiles::load_profile_from_disk().ok();
                         data = original_data.clone();
-                        cancellable_delay(cancellation, random_delay(800, 1500)).await?;
+                        tokio::time::sleep(random_delay(800, 1500)).await;
                         attempt += 1;
                         continue;
                     }
@@ -2703,7 +2702,7 @@ async fn get_token_chain(
             .ok_or_else(|| format!("missing token in response: {response}"))?.to_owned();
     };
 
-    cancellable_delay(cancellation, random_delay(100, 150)).await?;
+    tokio::time::sleep(random_delay(100, 150)).await;
 
     let session_data = format!(
         r#"{{"version":2,"device_id":"{}","client_version":1.1,"client_type":"SDK_JS"}}"#,
@@ -2717,7 +2716,7 @@ async fn get_token_chain(
     let session_key = response.get("session_key").and_then(Value::as_str)
         .ok_or_else(|| format!("missing session_key in response: {response}"))?.to_owned();
 
-    cancellable_delay(cancellation, random_delay(100, 150)).await?;
+    tokio::time::sleep(random_delay(100, 150)).await;
 
     let data = format!(
         "joinLink={link}&isVideo=false&protocolVersion=5&capabilities=2F7F&anonymToken={token2}&method=vchat.joinConversationByLink&format=JSON&application_key={OK_APPLICATION_KEY}&session_key={session_key}"
@@ -2753,7 +2752,7 @@ pub async fn fetch_vk_creds(
     if now_unix() < GLOBAL_CAPTCHA_LOCKOUT.load(Ordering::SeqCst) {
         return Err("CAPTCHA_WAIT_REQUIRED: global lockout active".to_owned());
     }
-    let client = new_client(&cancellation)?;
+    let cookie_jar = Arc::new(Jar::default());
     let mut last_error = String::new();
     for attempt in 0..VK_CREDENTIAL_ATTEMPT_LIMIT {
         if cancellation.is_cancelled() {
@@ -2764,6 +2763,7 @@ pub async fn fetch_vk_creds(
             "[STREAM {stream_id}] [VK Auth] Вход с client_id={client_id} (попытка {}/{VK_CREDENTIAL_ATTEMPT_LIMIT})",
             attempt + 1
         );
+        let client = new_client(&cancellation, Arc::clone(&cookie_jar))?;
         match get_token_chain(&cancellation, &client, link, stream_id, client_id, client_secret).await {
             Ok(credentials) => {
                 eprintln!("[STREAM {stream_id}] [VK Auth] Вход с client_id={client_id} прошёл");
