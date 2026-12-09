@@ -68,7 +68,7 @@ pub fn init_db(
 
     let path = directory.join("passwords.json");
     let mut db = server_db::load_database(&path)?;
-    db.main_password = main_password.to_owned();
+    db.main_password = server_db::encode_go_string_bytes(main_password.as_bytes());
     db.admin_id = admin_id.to_owned();
     db.bot_token = bot_token.to_owned();
     server_db::save_database(&path, &db)?;
