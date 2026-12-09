@@ -167,8 +167,9 @@ pub async fn run_socks5_server(
     .with_allowed_ips(allowed_ips);
     peer.keepalive = if cfg.keepalive == 0 { None } else { Some(cfg.keepalive) };
 
-    let mtu = u16::try_from(cfg.mtu)
-        .map_err(|_| format!("WireGuard MTU {} is out of range", cfg.mtu))?;
+    // IP packet lengths are bounded by the 16-bit length fields, while
+    // the original Go netstack accepts MTU values larger than u16.
+    let mtu = cfg.mtu.min(usize::from(u16::MAX)) as u16;
     let (wg_to_stack_tx, wg_to_stack_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(256);
     let (stack_to_wg_tx, stack_to_wg_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(256);
 
