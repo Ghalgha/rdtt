@@ -110,14 +110,11 @@ where
 {
     eprintln!("[CHECK] Проверка VK-хешей: {}", hashes.len());
     for (index, hash) in hashes.iter().enumerate() {
-        if cancellation.is_cancelled() {
-            return;
-        }
         let number = index + 1;
         println!("HASH_CHECK_START|{number}|{hash}");
         let stream_id = 9000 + index as i64;
         let result = tokio::select! {
-            _ = cancellation.cancelled() => return,
+            _ = cancellation.cancelled() => Ok(Err("context canceled".to_owned())),
             result = tokio::time::timeout(Duration::from_secs(90), fetch(hash.clone(), stream_id)) => result,
         };
         let (status, message) = match result {
