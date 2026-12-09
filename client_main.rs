@@ -1130,7 +1130,7 @@ fn client_diag_verdict(
 /// Runs the Go client's TURN, server-port, password, MTU, STUN and alternate
 /// TURN diagnostics. The caller supplies the same connection parameters used
 /// by the active client session.
-pub async fn run_client_diagnostics(
+async fn run_client_diagnostics_with_credentials(
     cancellation: &CancellationToken,
     params: crate::turn_endpoint::TurnParams,
     peer: std::net::SocketAddr,
@@ -1142,6 +1142,8 @@ pub async fn run_client_diagnostics(
     ports: std::collections::BTreeMap<String, u16>,
     trigger: &str,
     tunnel_receiving: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    credentials_future: impl std::future::Future<Output = Result<TurnCredentials, String>>,
+    stun_hosts: &[String],
 ) -> ClientDiagVerdict {
     use std::collections::BTreeMap;
     use std::net::SocketAddr;
@@ -1180,7 +1182,7 @@ pub async fn run_client_diagnostics(
     }
 
     reporter.step("turn", "TURN-сервер VK", "run", "Получаем relay…");
-    let mut credentials = match get_turn_credentials(cancellation.clone(), link, stream_id).await {
+    let mut credentials = match credentials_future.await {
         Ok(credentials) => credentials,
         Err(error) => {
             let short = client_diag_short_error(&error);
@@ -1436,8 +1438,7 @@ pub async fn run_client_diagnostics(
     reporter.step("relay", "Выход VK в интернет", "run", "STUN-запрос через relay к публичным серверам…");
     let family4 = peer.is_ipv4();
     let mut stun_addresses = Vec::new();
-    let stun_hosts = ["stun.l.google.com:19302", "stun.cloudflare.com:3478", "stun1.l.google.com:19302"];
-    for host in stun_hosts {
+    for host in stun_hosts.iter().cloned() {
         let host = host.to_owned();
         let cancellation = cancellation.clone();
         let resolved = tokio::task::spawn_blocking(move || {
@@ -1529,6 +1530,33 @@ pub async fn run_client_diagnostics(
     };
     relay.close();
     client_diag_finish(&reporter, verdict, trigger)
+}
+
+
+
+pub async fn run_client_diagnostics(
+    cancellation: &CancellationToken,
+    params: crate::turn_endpoint::TurnParams,
+    peer: std::net::SocketAddr,
+    link: &str,
+    stream_id: i64,
+    password: &str,
+    diag_secret: Option<Vec<u8>>,
+    device_id: &str,
+    ports: std::collections::BTreeMap<String, u16>,
+    trigger: &str,
+    tunnel_receiving: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+) -> ClientDiagVerdict {
+    let hosts = vec![
+        "stun.l.google.com:19302".to_owned(),
+        "stun.cloudflare.com:3478".to_owned(),
+        "stun1.l.google.com:19302".to_owned(),
+    ];
+    run_client_diagnostics_with_credentials(
+        cancellation, params, peer, link, stream_id, password, diag_secret,
+        device_id, ports, trigger, tunnel_receiving,
+        get_turn_credentials(cancellation.clone(), link, stream_id), &hosts,
+    ).await
 }
 
 
