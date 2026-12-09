@@ -472,6 +472,26 @@ fn trim_space_bytes(mut value: &[u8]) -> &[u8] {
     value
 }
 
+pub(crate) fn parse_raw_initial_request(packet: &[u8]) -> Option<(bool, String, String)> {
+    let (is_get_config, payload) = if let Some(payload) = packet.strip_prefix(b"GETCONF_RAW:") {
+        (true, payload)
+    } else if let Some(payload) = packet.strip_prefix(b"AUTH:") {
+        (false, payload)
+    } else {
+        return None;
+    };
+    let parts: Vec<&[u8]> = trim_space_bytes(payload)
+        .split(|byte| *byte == b'|')
+        .collect();
+    let device_id = parts.first().copied().unwrap_or(b"unknown");
+    let password = parts.get(1).copied().unwrap_or_default();
+    Some((
+        is_get_config,
+        crate::server_db::encode_go_string_bytes(device_id),
+        crate::server_db::encode_go_string_bytes(password),
+    ))
+}
+
 fn parse_initial_request_bytes(packet: &[u8]) -> InitialRequestBytes {
     fn fields(value: &[u8]) -> Vec<Vec<u8>> {
         trim_space_bytes(value).split(|byte| *byte == b'|').map(<[u8]>::to_vec).collect()
