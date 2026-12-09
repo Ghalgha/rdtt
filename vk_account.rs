@@ -67,7 +67,7 @@ pub fn get_vk_auth_mode() -> String {
     auth_mode().read().unwrap().clone()
 }
 pub fn set_vk_anon_path(path: &str) -> String {
-    let value = if path.eq_ignore_ascii_case(VK_ANON_PATH_LEGACY) {
+    let value = if path.trim().eq_ignore_ascii_case(VK_ANON_PATH_LEGACY) {
         VK_ANON_PATH_LEGACY
     } else {
         VK_ANON_PATH_VKCALLS
@@ -207,7 +207,7 @@ mod settings_normalization_tests {
     fn anonymous_path_normalization_matches_settings_store() {
         assert_eq!(set_vk_anon_path("legacy"), VK_ANON_PATH_LEGACY);
         assert_eq!(set_vk_anon_path("LEGACY"), VK_ANON_PATH_LEGACY);
-        assert_eq!(set_vk_anon_path(" legacy "), VK_ANON_PATH_VKCALLS);
+        assert_eq!(set_vk_anon_path(" LEGACY "), VK_ANON_PATH_LEGACY);
         assert_eq!(set_vk_anon_path("unknown"), VK_ANON_PATH_VKCALLS);
     }
 }
