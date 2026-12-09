@@ -187,7 +187,7 @@ impl FakeTurnServer {
                                         if !denied_peer_ips.contains(&normalize_ip(peer.ip()))
                                             && allocation.permissions.get(&normalize_ip(peer.ip())).is_some_and(|expires_at| *expires_at > Instant::now())
                                         {
-                                            let _ = allocation.relay.send_to(data, peer);
+                                            let _ = allocation.relay.send_to(data, normalize_socket_addr(peer));
                                         }
                                     }
                                 }
@@ -371,7 +371,7 @@ impl FakeTurnServer {
                                                 if !denied_peer_ips.contains(&normalize_ip(peer.ip()))
                                                     && allocation.permissions.get(&normalize_ip(peer.ip())).is_some_and(|expires_at| *expires_at > Instant::now())
                                                 {
-                                                    let _ = allocation.relay.send_to(data, peer);
+                                                    let _ = allocation.relay.send_to(data, normalize_socket_addr(peer));
                                                 }
                                             }
                                         }
@@ -396,7 +396,7 @@ impl FakeTurnServer {
                         if let Some(allocation) = allocations.get(&client) {
                             if let Some((peer, _)) = allocation.channels.get(&channel).copied() {
                                 if size <= n.saturating_sub(4) && !denied_peer_ips.contains(&normalize_ip(peer.ip())) {
-                                    let _ = allocation.relay.send_to(&input[4..4 + size], peer);
+                                    let _ = allocation.relay.send_to(&input[4..4 + size], normalize_socket_addr(peer));
                                     worker_channel_data_packets.fetch_add(1, Ordering::Relaxed);
                                 }
                             }
