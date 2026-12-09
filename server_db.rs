@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rand::{RngCore, rngs::OsRng};
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Serialize, Serializer};
 
 const PASS_CHARS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
 pub const GENERATED_PASSWORD_LEN: usize = 16;
@@ -18,7 +19,7 @@ struct GoJsonString<'a>(&'a str);
 impl Serialize for GoJsonString<'_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
-        S: serde::Serializer,
+        S: Serializer,
     {
         serializer.serialize_str(&go_json_string(self.0))
     }
@@ -26,7 +27,7 @@ impl Serialize for GoJsonString<'_> {
 
 pub(crate) fn serialize_go_string<S>(value: &String, serializer: S) -> Result<S::Ok, S::Error>
 where
-    S: serde::Serializer,
+    S: Serializer,
 {
     serializer.serialize_str(&go_json_string(value))
 }
@@ -65,11 +66,11 @@ where
     entries.sort_by(|(left, _), (right, _)| {
         decode_go_string_bytes(left).cmp(&decode_go_string_bytes(right))
     });
-    let mut map = serde::Serializer::serialize_map(serializer, Some(entries.len()))?;
+    let mut map = serializer.serialize_map(Some(entries.len()))?;
     for (key, value) in entries {
-        serde::ser::SerializeMap::serialize_entry(&mut map, &GoJsonString(key), value)?;
+        map.serialize_entry(&GoJsonString(key), value)?;
     }
-    serde::ser::SerializeMap::end(map)
+    map.end()
 }
 
 const GO_STRING_MARKER: char = '\u{f0000}';
