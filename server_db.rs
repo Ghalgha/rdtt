@@ -275,7 +275,11 @@ pub fn save_database(path: impl AsRef<Path>, db: &Database) -> Result<(), String
     // can map to the same replacement-rune JSON key, and JSON objects must retain
     // both entries (Go encoding/json emits duplicate object keys in that case).
     let mut output = String::from("{\n  \"passwords\": {");
-    for (index, (password, entry)) in db.passwords.iter().enumerate() {
+    let mut passwords: Vec<_> = db.passwords.iter().collect();
+    passwords.sort_by(|(left, _), (right, _)| {
+        decode_go_string_bytes(left).cmp(&decode_go_string_bytes(right))
+    });
+    for (index, (password, entry)) in passwords.into_iter().enumerate() {
         output.push_str(if index == 0 { "\n    " } else { ",\n    " });
         output.push_str(&serde_json::to_string(&go_json_string(password))
             .map_err(|e| format!("serialize db password key: {e}"))?);
@@ -296,7 +300,11 @@ pub fn save_database(path: impl AsRef<Path>, db: &Database) -> Result<(), String
     }
     if !db.passwords.is_empty() { output.push_str("\n  "); }
     output.push_str("},\n  \"devices\": {");
-    for (index, (device_id, device)) in db.devices.iter().enumerate() {
+    let mut devices: Vec<_> = db.devices.iter().collect();
+    devices.sort_by(|(left, _), (right, _)| {
+        decode_go_string_bytes(left).cmp(&decode_go_string_bytes(right))
+    });
+    for (index, (device_id, device)) in devices.into_iter().enumerate() {
         output.push_str(if index == 0 { "\n    " } else { ",\n    " });
         output.push_str(&serde_json::to_string(&go_json_string(device_id))
             .map_err(|e| format!("serialize db device key: {e}"))?);
