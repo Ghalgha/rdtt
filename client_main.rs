@@ -1144,6 +1144,7 @@ async fn run_client_diagnostics_with_credentials(
     tunnel_receiving: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     credentials_future: impl std::future::Future<Output = Result<TurnCredentials, String>>,
     stun_hosts: &[String],
+    legacy_ping_override: Option<Arc<dyn Fn() -> Option<i64> + Send + Sync>>,
 ) -> ClientDiagVerdict {
     use std::collections::BTreeMap;
     use std::net::SocketAddr;
@@ -1390,10 +1391,14 @@ async fn run_client_diagnostics_with_credentials(
             let mut legacy_params = params.clone();
             legacy_params.no_dtls = false;
             legacy_params.raw_mode = false;
-            let legacy_result = tokio::time::timeout(
-                Duration::from_secs(20),
-                run_ping(cancellation, legacy_params, legacy_peer, link, stream_id),
-            ).await;
+            let legacy_result = if let Some(check) = legacy_ping_override.as_ref() {
+                Ok(check().ok_or_else(|| "fixture legacy handshake failed".to_owned()))
+            } else {
+                tokio::time::timeout(
+                    Duration::from_secs(20),
+                    run_ping(cancellation, legacy_params, legacy_peer, link, stream_id),
+                ).await
+            };
             match legacy_result {
                 Ok(Ok(rtt)) => {
                     reporter.step("server", "Ответ сервера через VK", "skip", "на пробы не отвечает — старая версия сервера");
@@ -1555,7 +1560,7 @@ pub async fn run_client_diagnostics(
     run_client_diagnostics_with_credentials(
         cancellation, params, peer, link, stream_id, password, diag_secret,
         device_id, ports, trigger, tunnel_receiving,
-        get_turn_credentials(cancellation.clone(), link, stream_id), &hosts,
+        get_turn_credentials(cancellation.clone(), link, stream_id), &hosts, None,
     ).await
 }
 
@@ -1840,6 +1845,23 @@ mod diagnostic_network_integration_tests {
         tunnel_receiving: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
         stun_hosts: Vec<String>,
     ) -> ClientDiagVerdict {
+        run_fixture_diagnostic_with_legacy(
+            turn_addrs, peer, password, diag_secret, ports, raw_mode,
+            tunnel_receiving, stun_hosts, None,
+        )
+    }
+
+    fn run_fixture_diagnostic_with_legacy(
+        turn_addrs: Vec<String>,
+        peer: SocketAddr,
+        password: &str,
+        diag_secret: Option<Vec<u8>>,
+        ports: BTreeMap<String, u16>,
+        raw_mode: bool,
+        tunnel_receiving: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+        stun_hosts: Vec<String>,
+        legacy_ping_override: Option<Arc<dyn Fn() -> Option<i64> + Send + Sync>>,
+    ) -> ClientDiagVerdict {
         let credentials = TurnCredentials {
             username: "u".into(),
             password: "p".into(),
@@ -1857,7 +1879,7 @@ mod diagnostic_network_integration_tests {
         runtime.block_on(run_client_diagnostics_with_credentials(
             &cancellation, params, peer, "fixture-link", 0, password, diag_secret,
             "dev-1", ports, "manual", tunnel_receiving,
-            std::future::ready(Ok(credentials)), &stun_hosts,
+            std::future::ready(Ok(credentials)), &stun_hosts, legacy_ping_override,
         ))
     }
 
