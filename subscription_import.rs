@@ -209,7 +209,8 @@ pub async fn fetch(url: &str) -> Result<ParsedRemoteSubscription, String> {
         return Err("Адрес подписки должен начинаться с http:// или https://".to_owned());
     }
     let client = Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|error| error.to_string())?;
     let response = client.get(trimmed)
@@ -221,7 +222,7 @@ pub async fn fetch(url: &str) -> Result<ParsedRemoteSubscription, String> {
         return Err(format!("HTTP {}", status.as_u16()));
     }
     let body = response.bytes().await.map_err(|error| error.to_string())?;
-    let body = String::from_utf8(body.to_vec()).map_err(|error| error.to_string())?;
+    let body = String::from_utf8_lossy(&body).into_owned();
     let parsed = parse_payload(&body)
         .ok_or_else(|| "Неверный формат подписки".to_owned())?;
     if parsed.profiles.is_empty() {
