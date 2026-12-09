@@ -244,6 +244,25 @@ pub const ADMIN_API_READ_TIMEOUT: std::time::Duration = std::time::Duration::fro
 pub const ADMIN_API_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
 #[cfg(test)]
+mod response_root_tests {
+    use super::*;
+
+    #[test]
+    fn password_list_rejects_non_object_roots_like_android_jsonobject() {
+        assert!(parse_password_list(r#"[]"#).is_err());
+        assert!(parse_password_list(r#"null"#).is_err());
+        assert!(parse_password_list(r#""text""#).is_err());
+    }
+
+    #[test]
+    fn password_response_rejects_non_object_roots_like_android_jsonobject() {
+        assert!(parse_password_response(r#"[]"#).is_err());
+        assert!(parse_password_response(r#"null"#).is_err());
+        assert!(parse_password_response(r#"1"#).is_err());
+    }
+}
+
+#[cfg(test)]
 mod certificate_pin_tests {
     use super::*;
     use base64::Engine;
