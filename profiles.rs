@@ -1,6 +1,8 @@
 use rand::{Rng, thread_rng};
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use chrono::Local;
 
 pub const PROFILE_FILE: &str = "vk_profile.json";
@@ -108,15 +110,25 @@ pub fn rotate_captcha_profile() -> Result<SavedProfile, String> {
         browser_fp: browser_fp.clone(),
     };
     let data = serde_json::to_vec(&saved).map_err(|error| error.to_string())?;
-    fs::write(PROFILE_FILE, data).map_err(|error| error.to_string())?;
-    fs::write(CAPTCHA_BROWSER_FP_FILE, browser_fp.as_bytes())
-        .map_err(|error| error.to_string())?;
+    write_profile_file(PROFILE_FILE, &data)?;
+    write_profile_file(CAPTCHA_BROWSER_FP_FILE, browser_fp.as_bytes())?;
     eprintln!(
         "{} [КАПЧА] Новый профиль капчи (отпечаток {}…)",
         Local::now().format("%Y/%m/%d %H:%M:%S"),
         &browser_fp[..8]
     );
     Ok(saved)
+}
+
+fn write_profile_file(path: &str, data: &[u8]) -> Result<(), String> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o644)
+        .open(path)
+        .map_err(|error| error.to_string())?;
+    file.write_all(data).map_err(|error| error.to_string())
 }
 
 const CAPTCHA_V2_DEVICE_INFO: &str = r#"{"screenWidth":1920,"screenHeight":1080,"screenAvailWidth":1920,"screenAvailHeight":1080,"innerWidth":1920,"innerHeight":951,"devicePixelRatio":1,"language":"en-US","languages":["en-US","en"],"webdriver":false,"hardwareConcurrency":8,"notificationsPermission":"denied"}"#;
