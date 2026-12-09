@@ -838,7 +838,7 @@ impl ClientDiagRelay {
         request_size: usize,
         reply_size: usize,
     ) -> Option<ClientDiagProbeResult> {
-        self.probe_inner(peer, key, pass_id, device, request_size, reply_size, None)
+        self.probe_inner(peer, key, pass_id, device, request_size, reply_size, None, &CancellationToken::new())
     }
 
     fn probe_inner(
