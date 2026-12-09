@@ -14,6 +14,7 @@ pub mod session;
 pub const WRAP_KEY_LEN: usize = 32;
 pub mod server_keys;
 pub mod admin_api;
+pub mod app_version;
 pub mod server_bot;
 pub mod server_main;
 pub mod server_core;
