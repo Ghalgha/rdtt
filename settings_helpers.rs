@@ -14,8 +14,8 @@ pub fn normalize_connection_mode(mode: &str) -> &'static str {
 }
 
 /// Port of SettingsStore.normalizeSocksPort.
-pub fn normalize_socks_port(port: i32) -> u16 {
-    port.clamp(1, 65_535) as u16
+pub fn normalize_socks_port(port: i32) -> i32 {
+    port.clamp(1, 65_535)
 }
 
 /// Port of SettingsStore.socksListenAddress.
