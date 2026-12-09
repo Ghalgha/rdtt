@@ -382,11 +382,20 @@ where
                     continue;
                 }
                 reader_liveness.note_rx(unix_millis());
-                let packet = buffer[..size].to_vec();
-                if let Err(error) = return_channel.try_send(packet) {
-                    if matches!(error, crossbeam_channel::TrySendError::Disconnected(_)) {
-                        report_session_error(&reader_error, &reader_cancel, "dispatcher return channel closed");
+                let mut packet = buffer[..size].to_vec();
+                loop {
+                    if reader_cancel.is_cancelled() {
                         return;
+                    }
+                    match return_channel.send_timeout(packet, Duration::from_millis(100)) {
+                        Ok(()) => break,
+                        Err(crossbeam_channel::SendTimeoutError::Timeout(returned)) => {
+                            packet = returned;
+                        }
+                        Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => {
+                            report_session_error(&reader_error, &reader_cancel, "dispatcher return channel closed");
+                            return;
+                        }
                     }
                 }
             }
