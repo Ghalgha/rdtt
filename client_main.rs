@@ -130,7 +130,7 @@ where
         let mut stdout = std::io::stdout().lock();
         let _ = std::io::Write::write_all(&mut stdout, prefix.as_bytes());
         let _ = std::io::Write::write_all(&mut stdout, &sanitized);
-        let _ = std::io::Write::write_all(&mut stdout, b"\\n");
+        let _ = std::io::Write::write_all(&mut stdout, b"\n");
     }
 }
 
