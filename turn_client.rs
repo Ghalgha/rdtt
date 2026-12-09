@@ -159,6 +159,15 @@ impl TurnClient {
         message: Message,
         ignore_result: bool,
     ) -> Result<TransactionResult, TurnError> {
+        self.perform_transaction_until(message, ignore_result, None)
+    }
+
+    fn perform_transaction_until(
+        self: &Arc<Self>,
+        message: Message,
+        ignore_result: bool,
+        deadline: Option<Instant>,
+    ) -> Result<TransactionResult, TurnError> {
         let raw = message.encode()?;
         let key = Self::transaction_key(&message.transaction_id);
         let transaction = Transaction::new(TransactionConfig {
@@ -169,14 +178,24 @@ impl TurnClient {
             ignore_result,
         });
         self.transactions.insert(key.clone(), Arc::clone(&transaction));
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            self.transactions.delete(&key);
+            return Err(TurnError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "TURN write deadline exceeded")));
+        }
         if let Err(error) = self.conn.send_to(&raw, self.config.server_addr) {
+            self.transactions.delete(&key);
             return Err(TurnError::Io(error));
         }
         transaction.start_retransmission_timer(self.retransmission_callback());
         if ignore_result {
             return Ok(TransactionResult { message: None, from: None, retries: 0, error: None });
         }
-        let result = transaction.wait_for_result();
+        let result = transaction.wait_for_result_until(deadline);
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            transaction.stop_retransmission_timer();
+            self.transactions.delete(&key);
+            return Err(TurnError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "TURN write deadline exceeded")));
+        }
         if let Some(error) = result.error.as_ref() {
             return Err(TurnError::Transaction(error.clone()));
         }
@@ -392,6 +411,7 @@ struct TurnRelayInner {
     permissions: Mutex<HashMap<IpAddr, Arc<Permission>>>,
     bindings: Mutex<BindingManager>,
     read_state: Mutex<ReadState>,
+    write_deadline: Mutex<Option<Instant>>,
     read_ready: Condvar,
     timer_stop: Arc<(Mutex<bool>, Condvar)>,
     closed: AtomicBool,
@@ -405,6 +425,7 @@ impl TurnRelayInner {
             nonce: Mutex::new(nonce), lifetime: Mutex::new(lifetime),
             permissions: Mutex::new(HashMap::new()), bindings: Mutex::new(BindingManager::new()),
             read_state: Mutex::new(ReadState { queue: VecDeque::with_capacity(1024), deadline: None }),
+            write_deadline: Mutex::new(None),
             read_ready: Condvar::new(),
             timer_stop: Arc::new((Mutex::new(false), Condvar::new())),
             closed: AtomicBool::new(false),
@@ -443,7 +464,14 @@ impl TurnRelayInner {
     }
 
     fn create_permissions(&self, peers: &[SocketAddr]) -> Result<(), TurnError> {
+        self.create_permissions_until(peers, None)
+    }
+
+    fn create_permissions_until(&self, peers: &[SocketAddr], deadline: Option<Instant>) -> Result<(), TurnError> {
         if peers.is_empty() { return Ok(()); }
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(TurnError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "TURN write deadline exceeded")));
+        }
         let client = self.client()?;
         let mut message = client.new_message(METHOD_CREATE_PERMISSION, CLASS_REQUEST)?;
         for peer in peers {
@@ -451,7 +479,7 @@ impl TurnRelayInner {
         }
         self.append_authentication(&mut message)?;
         message.add_fingerprint()?;
-        let result = self.client()?.perform_transaction(message, false)?;
+        let result = self.client()?.perform_transaction_until(message, false, deadline)?;
         let response = Message::decode(result.message.as_deref().ok_or_else(|| TurnError::Transaction("missing CreatePermission response".into()))?)?;
         if response.class == CLASS_ERROR {
             let (code, reason) = turn_stun::decode_error_code(response.get(ATTR_ERROR_CODE)?)?;
@@ -640,7 +668,14 @@ impl TurnRelayInner {
     }
 
     fn write_to(self: &Arc<Self>, payload: &[u8], peer: SocketAddr) -> Result<usize, TurnError> {
+        self.write_to_until(payload, peer, None)
+    }
+
+    fn write_to_until(self: &Arc<Self>, payload: &[u8], peer: SocketAddr, deadline: Option<Instant>) -> Result<usize, TurnError> {
         if self.closed.load(Ordering::Acquire) { return Err(TurnError::Closed); }
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(TurnError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "TURN write deadline exceeded")));
+        }
         let permission = {
             let mut permissions = self.permissions.lock().unwrap_or_else(|e| e.into_inner());
             permissions.entry(peer.ip()).or_insert_with(|| Arc::new(Permission {
@@ -654,7 +689,7 @@ impl TurnRelayInner {
             if !permission.permitted.load(Ordering::Acquire) {
                 let mut result = Ok(());
                 for _ in 0..MAX_RETRY_ATTEMPTS {
-                    result = self.create_permissions(&[peer]);
+                    result = self.create_permissions_until(&[peer], deadline);
                     if !result.as_ref().err().is_some_and(|error| error.to_string().contains("STALE_NONCE")) {
                         break;
                     }
@@ -685,7 +720,13 @@ impl TurnRelayInner {
         frame.extend_from_slice(payload);
         frame.resize(4 + padded_length, 0);
         let client = self.client()?;
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(TurnError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "TURN write deadline exceeded")));
+        }
         client.conn.send_to(&frame, self.server_addr)?;
+        if deadline.is_some_and(|end| Instant::now() > end) {
+            return Err(TurnError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "TURN write deadline exceeded")));
+        }
         Ok(payload.len())
     }
 }
@@ -699,7 +740,8 @@ impl TurnRelay {
     pub fn local_addr(&self) -> SocketAddr { self.inner.relayed_addr }
 
     pub fn write_to(&self, payload: &[u8], peer: SocketAddr) -> Result<usize, TurnError> {
-        self.inner.write_to(payload, peer)
+        let deadline = *self.inner.write_deadline.lock().unwrap_or_else(|e| e.into_inner());
+        self.inner.write_to_until(payload, peer, deadline)
     }
 
     pub fn read_from(&self, buffer: &mut [u8], timeout: Option<Duration>) -> Result<(usize, SocketAddr), TurnError> {
@@ -756,7 +798,13 @@ impl TurnRelay {
         self.set_deadline(deadline);
     }
 
-    pub fn set_write_deadline(&self, _deadline: Option<Instant>) {}
+    pub fn set_write_deadline(&self, deadline: Option<Instant>) {
+        *self.inner.write_deadline.lock().unwrap_or_else(|e| e.into_inner()) = deadline;
+    }
+
+    pub fn write_to_until(&self, payload: &[u8], peer: SocketAddr, deadline: Option<Instant>) -> Result<usize, TurnError> {
+        self.inner.write_to_until(payload, peer, deadline)
+    }
 
     pub fn close(&self) -> Result<(), TurnError> { self.inner.close() }
 }
