@@ -53,8 +53,9 @@ fn opt_string(value: Option<&Value>, default: &str) -> String {
 
 fn opt_i32(value: Option<&Value>, default: i32) -> i32 {
     value.and_then(|v| {
-        v.as_i64().and_then(|n| i32::try_from(n).ok())
-            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        v.as_i64().map(|number| number as i32)
+            .or_else(|| v.as_f64().map(|number| number as i32))
+            .or_else(|| v.as_str().and_then(|text| text.parse().ok()))
     }).unwrap_or(default)
 }
 
@@ -82,7 +83,7 @@ fn parse_profile_object(object: &Value) -> Option<ImportedConnectionProfile> {
         workers_per_hash: workers,
         listen_port: port,
         password,
-        traffic_mb: traffic.max(0.0),
+        traffic_mb: if traffic < 0.0 { 0.0 } else { traffic },
         group_id: String::new(),
         use_global_hashes: hashes.trim().is_empty(),
         diag_key: opt_string(object.get("diagKey"), &opt_string(object.get("dk"), "")).trim().to_owned(),
@@ -152,7 +153,7 @@ pub fn parse_payload(raw_text: &str) -> Option<ParsedRemoteSubscription> {
         if let Ok(root) = serde_json::from_str::<Value>(&json_text) {
             suggested_name = {
                 let name = opt_string(root.get("subscriptionName"), &opt_string(root.get("groupName"), ""));
-                if name.is_empty() { None } else { Some(name) }
+                if name.trim().is_empty() { None } else { Some(name) }
             };
             description = opt_string(root.get("description"), &opt_string(root.get("info"), ""));
             traffic_used = opt_f64(root.get("trafficUsedMb"), opt_f64(root.get("trafficMb"), 0.0));
@@ -224,4 +225,31 @@ pub async fn fetch(url: &str) -> Result<ParsedRemoteSubscription, String> {
         return Err("В подписке нет профилей".to_owned());
     }
     Ok(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn android_opt_int_truncates_json_fractional_numbers() {
+        let value: Value = serde_json::json!({"workers": 2.9, "port": -3.8});
+        assert_eq!(opt_i32(value.get("workers"), 9), 2);
+        assert_eq!(opt_i32(value.get("port"), 9000), -3);
+    }
+
+    #[test]
+    fn subscription_name_with_only_whitespace_is_absent() {
+        let parsed = parse_payload(r#"{"subscriptionName":"   ","profiles":[{"peer":"peer"}]}"#).unwrap();
+        assert_eq!(parsed.subscription_name, None);
+    }
+
+    #[test]
+    fn negative_profile_traffic_is_clamped_but_nan_is_preserved() {
+        let negative: Value = serde_json::json!({"peer":"peer","trafficMb":-1.0});
+        assert_eq!(parse_profile_object(&negative).unwrap().traffic_mb, 0.0);
+        let nan = Value::String("NaN".to_owned());
+        let profile = parse_profile_object(&serde_json::json!({"peer":"peer","trafficMb":nan})).unwrap();
+        assert!(profile.traffic_mb.is_nan());
+    }
 }
