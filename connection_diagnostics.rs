@@ -63,7 +63,7 @@ impl DiagnosticsState {
 fn opt_string(value: Option<&Value>) -> String {
     match value {
         None => String::new(),
-        Some(Value::Null) => "null".into(),
+        Some(Value::Null) => String::new(),
         Some(Value::String(value)) => value.clone(),
         Some(value) => value.to_string(),
     }
@@ -73,7 +73,6 @@ fn opt_long(value: Option<&Value>, default: i64) -> i64 {
     match value {
         Some(Value::Number(number)) => number.as_i64().or_else(|| number.as_f64().map(|n| n as i64)).unwrap_or(default),
         Some(Value::String(value)) => value.parse().unwrap_or(default),
-        Some(Value::Bool(value)) => if *value { 1 } else { 0 },
         _ => default,
     }
 }
@@ -239,4 +238,39 @@ pub fn report_text(state: &DiagnosticsState) -> String {
         }
     }
     output.trim_end().to_owned()
+}
+
+#[cfg(test)]
+mod android_json_parity_tests {
+    use super::*;
+
+    #[test]
+    fn opt_string_null_uses_android_empty_default() {
+        assert_eq!(opt_string(Some(&Value::Null)), "");
+        assert_eq!(opt_string(None), "");
+    }
+
+    #[test]
+    fn opt_long_does_not_convert_boolean_values() {
+        assert_eq!(opt_long(Some(&Value::Bool(true)), 17), 17);
+        assert_eq!(opt_long(Some(&Value::Bool(false)), 17), 17);
+    }
+
+    #[test]
+    fn null_actions_and_facts_are_empty_strings() {
+        let state = DiagnosticsState::default();
+        let line = r#"DIAG|{"run":0,"ev":"verdict","actions":[null,"reconnect"],"facts":{"server":null},"code":null}"#;
+        let next = apply(&state, line, 123).unwrap();
+        let verdict = next.verdict.unwrap();
+        assert_eq!(verdict.actions, vec!["reconnect".to_owned()]);
+        assert_eq!(verdict.facts.get("server").map(String::as_str), Some(""));
+        assert_eq!(verdict.code, "");
+    }
+
+    #[test]
+    fn fractional_run_number_uses_json_number_long_conversion() {
+        let line = r#"DIAG|{"run":4.9,"ev":"start"}"#;
+        let next = apply(&DiagnosticsState::default(), line, 123).unwrap();
+        assert_eq!(next.run_id, 4);
+    }
 }
