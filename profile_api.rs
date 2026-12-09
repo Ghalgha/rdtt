@@ -76,8 +76,15 @@ pub fn profile_key_id(password: &str) -> String {
 
 pub fn profile_proof(password: &str, action: &str, device_id: &str, nonce: &str) -> Vec<u8> {
     let password_bytes = crate::server_db::decode_go_string_bytes(password);
+    let device_id_bytes = crate::server_db::decode_go_string_bytes(device_id);
     let mut mac = HmacSha256Mac::new_from_slice(&password_bytes).expect("HMAC accepts keys of any length");
-    mac.update(format!("{action}\n{device_id}\n{nonce}").as_bytes());
+    let mut message = Vec::with_capacity(action.len() + device_id_bytes.len() + nonce.len() + 2);
+    message.extend_from_slice(action.as_bytes());
+    message.push(b'\n');
+    message.extend_from_slice(&device_id_bytes);
+    message.push(b'\n');
+    message.extend_from_slice(nonce.as_bytes());
+    mac.update(&message);
     mac.finalize().into_bytes().to_vec()
 }
 
@@ -96,10 +103,7 @@ pub fn authenticate_profile_request(
             || is_password_expired(Some(entry), unix_now()) || entry.is_deactivated { continue; }
         let expected = profile_proof(password, action, device_id, nonce);
         if expected.as_slice().ct_eq(proof.as_slice()).unwrap_u8() == 1 {
-            matched = Some((
-                password.clone(),
-                crate::server_db::encode_go_string_bytes(device_id.as_bytes()),
-            ));
+            matched = Some((password.clone(), device_id.to_owned()));
             break;
         }
         return None;
