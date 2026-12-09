@@ -100,6 +100,7 @@ pub fn parse_password(value: &Value) -> AdminPassword {
 pub fn parse_password_list(body: &str) -> Result<Vec<AdminPassword>, String> {
     let root: Value = serde_json::from_str(if body.is_empty() { "{}" } else { body })
         .map_err(|error| error.to_string())?;
+    let root = root.as_object().ok_or_else(|| "response must be a JSON object".to_owned())?;
     let Some(items) = root.get("passwords").and_then(Value::as_array) else {
         return Ok(Vec::new());
     };
@@ -117,6 +118,9 @@ pub fn parse_password_list(body: &str) -> Result<Vec<AdminPassword>, String> {
 pub fn parse_password_response(body: &str) -> Result<AdminPassword, String> {
     let root: Value = serde_json::from_str(if body.is_empty() { "{}" } else { body })
         .map_err(|error| error.to_string())?;
+    if !root.is_object() {
+        return Err("response must be a JSON object".to_owned());
+    }
     Ok(parse_password(&root))
 }
 
