@@ -63,17 +63,11 @@ pub fn handle_conn_raw(
     };
     let _ = client_conn.set_read_deadline(None);
 
-    let first = String::from_utf8_lossy(&handshake[..received]);
-    let (is_get_conf, payload) = if let Some(value) = first.strip_prefix("GETCONF_RAW:") {
-        (true, value)
-    } else if let Some(value) = first.strip_prefix("AUTH:") {
-        (false, value)
-    } else {
+    let Some((is_get_conf, device_id, password)) =
+        crate::server_connections::parse_raw_initial_request(&handshake[..received])
+    else {
         return;
     };
-    let parts: Vec<&str> = payload.trim().split('|').collect();
-    let device_id = parts.first().copied().unwrap_or("unknown");
-    let password = parts.get(1).copied().unwrap_or("");
 
     let local = client_conn.local_addr_string().ok();
     let remote = Some(client_conn.remote_addr_string());
