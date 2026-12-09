@@ -81,7 +81,29 @@ pub fn decode_go_string_bytes(value: &str) -> Vec<u8> {
 }
 
 fn go_json_string(value: &str) -> String {
-    String::from_utf8_lossy(&decode_go_string_bytes(value)).into_owned()
+    let bytes = decode_go_string_bytes(value);
+    let mut output = String::new();
+    let mut rest = bytes.as_slice();
+    while !rest.is_empty() {
+        match std::str::from_utf8(rest) {
+            Ok(valid) => {
+                output.push_str(valid);
+                break;
+            }
+            Err(error) => {
+                let valid_len = error.valid_up_to();
+                if valid_len > 0 {
+                    output.push_str(std::str::from_utf8(&rest[..valid_len]).unwrap());
+                    rest = &rest[valid_len..];
+                }
+                // Go's utf8.DecodeRuneInString consumes one byte for each
+                // invalid encoding byte, including an incomplete final sequence.
+                output.push('\\u{fffd}');
+                rest = &rest[1..];
+            }
+        }
+    }
+    output
 }
 
 fn normalize_database_go_strings(db: &mut Database) {
@@ -339,6 +361,12 @@ mod go_string_compatibility_tests {
         assert_ne!(invalid, replacement);
         assert_eq!(decode_go_string_bytes(&invalid), vec![0xff]);
         assert_eq!(decode_go_string_bytes(&replacement), "\u{fffd}".as_bytes());
+    }
+
+    #[test]
+    fn incomplete_utf8_is_replaced_one_byte_at_a_time_like_go() {
+        let value = encode_go_string_bytes(&[0xe2, 0x82]);
+        assert_eq!(go_json_string(&value), "\\u{fffd}\\u{fffd}");
     }
 
     #[test]
