@@ -348,6 +348,9 @@ impl FakeTurnServer {
                         }
                     } else if n >= 4 {
                         let channel = u16::from_be_bytes([input[0], input[1]]);
+                        if !(0x4000..=0x7fff).contains(&channel) {
+                            continue;
+                        }
                         let size = u16::from_be_bytes([input[2], input[3]]) as usize;
                         if let Some(allocation) = allocations.get(&client) {
                             if let Some((peer, _)) = allocation.channels.get(&channel).copied() {
