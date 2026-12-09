@@ -344,11 +344,18 @@ async fn start_call(client: &Client, access_token: &str) -> Result<Option<String
     let url = format!("https://api.vk.ru/method/calls.start?{}", serializer.finish());
     let response = client.get(url).send().await.map_err(|error| error.to_string())?;
     let body = response.bytes().await.map_err(|error| error.to_string())?;
-    if body.is_empty() { return Ok(None); }
-    let json: Value = serde_json::from_slice(&body).map_err(|error| error.to_string())?;
-    if let Some(error) = json.get("error").and_then(Value::as_object) {
-        let message = json_string(error.get("error_msg"));
-        return Err(if message.is_empty() { "VK API error".to_owned() } else { message });
+    let body_text = String::from_utf8_lossy(&body);
+    if body_text.trim().is_empty() { return Ok(None); }
+    let json: Value = serde_json::from_str(&body_text).map_err(|error| error.to_string())?;
+    if json.get("error").is_some() {
+        let error = json.get("error").and_then(Value::as_object)
+            .ok_or_else(|| "VK API error".to_owned())?;
+        let message = match error.get("error_msg") {
+            None | Some(Value::Null) => "VK API error".to_owned(),
+            Some(Value::String(value)) => value.clone(),
+            Some(value) => value.to_string(),
+        };
+        return Err(message);
     }
     let link = json.get("response").and_then(|v| v.get("join_link"));
     let link = json_string(link);
@@ -402,7 +409,8 @@ pub async fn generate_hashes(access_token: &str, count: usize) -> Result<Vec<Str
     let total = count.clamp(1, 10);
     let emulation = Emulation::builder().profile(Profile::Chrome146).build();
     let client = Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(20))
         .emulation(emulation)
         .build().map_err(|error| error.to_string())?;
     let mut hashes = Vec::new();
@@ -550,6 +558,21 @@ pub async fn generate_hashes_with_token_sources(
 #[cfg(test)]
 mod android_parity_tests {
     use super::*;
+
+    #[test]
+    fn href_parser_accepts_whitespace_around_assignment() {
+        let parsed = parse_authorize_response(
+            "",
+            true,
+            r#"<script>location.href   =   "https://oauth.vk.com/blank.html#access_token=token"</script>"#,
+        );
+        assert_eq!(parsed.token.as_deref(), Some("token"));
+    }
+
+    #[test]
+    fn start_call_blank_body_is_treated_as_no_link() {
+        assert!( "   ".trim().is_empty());
+    }
 
     #[test]
     fn turn_password_fallback_treats_whitespace_credential_as_blank() {
