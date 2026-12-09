@@ -5,7 +5,7 @@ use std::{
     net::{SocketAddr, UdpSocket},
     sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Arc},
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use crate::{obfs, server_netdiag::{DiagReply, DiagRequest, DIAG_REPLY_MAGIC, DIAG_REQUEST_MAGIC}};
 
@@ -137,19 +137,25 @@ impl FakeTurnServer {
             const REALM: &str = "test";
             const NONCE: &str = "rdtt-test-nonce";
             let mut allocation: Option<SocketAddr> = None;
-            let mut permissions = std::collections::HashSet::<std::net::IpAddr>::new();
-            let mut channels = std::collections::HashMap::<u16, SocketAddr>::new();
-            let mut channels_by_peer = std::collections::HashMap::<SocketAddr, u16>::new();
+            const PERMISSION_LIFETIME: Duration = Duration::from_secs(5 * 60);
+            const CHANNEL_BIND_LIFETIME: Duration = Duration::from_secs(10 * 60);
+            let mut permissions = std::collections::HashMap::<std::net::IpAddr, Instant>::new();
+            let mut channels = std::collections::HashMap::<u16, (SocketAddr, Instant)>::new();
+            let mut channels_by_peer = std::collections::HashMap::<SocketAddr, (u16, Instant)>::new();
             let mut input = [0u8; 65536];
             let mut relay_input = [0u8; 65536];
             while !worker_stop.load(Ordering::Acquire) {
+                let now = Instant::now();
+                permissions.retain(|_, expires_at| *expires_at > now);
+                channels.retain(|_, (_, expires_at)| *expires_at > now);
+                channels_by_peer.retain(|_, (_, expires_at)| *expires_at > now);
                 if let Ok((n, client)) = worker_socket.recv_from(&mut input) {
                     if is_stun_message(&input[..n]) {
                         let Ok(request) = Message::decode(&input[..n]) else { continue };
                         if request.method == METHOD_SEND && request.class == CLASS_INDICATION {
                             if let (Ok(peer_raw), Ok(data)) = (request.get(ATTR_XOR_PEER_ADDRESS), request.get(ATTR_DATA)) {
                                 if let Ok(peer) = decode_xor_address(peer_raw, &request.transaction_id) {
-                                    if !denied_peer_ips.contains(&peer.ip()) && permissions.contains(&peer.ip()) {
+                                    if !denied_peer_ips.contains(&peer.ip()) && permissions.get(&peer.ip()).is_some_and(|expires_at| *expires_at > Instant::now()) {
                                         let _ = worker_relay.send_to(data, peer);
                                     }
                                 }
@@ -193,7 +199,7 @@ impl FakeTurnServer {
                                                 permission_error = Some((403, "Forbidden"));
                                                 break;
                                             }
-                                            Ok(peer) => { permissions.insert(peer.ip()); }
+                                            Ok(peer) => { permissions.insert(peer.ip(), Instant::now() + PERMISSION_LIFETIME); }
                                             Err(_) => {
                                                 permission_error = Some((400, "Bad Request"));
                                                 break;
@@ -223,9 +229,21 @@ impl FakeTurnServer {
                                                 }
                                             } else {
                                                 let channel = u16::from_be_bytes([channel_raw[0], channel_raw[1]]);
-                                                permissions.insert(peer.ip());
-                                                channels.insert(channel, peer);
-                                                channels_by_peer.insert(peer, channel);
+                                                let peer_channel = channels_by_peer.get(&peer).map(|(number, _)| *number);
+                                                let channel_peer = channels.get(&channel).map(|(bound_peer, _)| *bound_peer);
+                                                if peer_channel.is_some_and(|number| number != channel)
+                                                    || channel_peer.is_some_and(|bound_peer| bound_peer != peer)
+                                                {
+                                                    response.class = CLASS_ERROR;
+                                                    if let Ok(error) = encode_error_code(400, "Bad Request") {
+                                                        response.add(ATTR_ERROR_CODE, error);
+                                                    }
+                                                } else {
+                                                    let expires_at = Instant::now() + CHANNEL_BIND_LIFETIME;
+                                                    permissions.insert(peer.ip(), Instant::now() + PERMISSION_LIFETIME);
+                                                    channels.insert(channel, (peer, expires_at));
+                                                    channels_by_peer.insert(peer, (channel, expires_at));
+                                                }
                                             }
                                         }
                                     }
@@ -253,10 +271,9 @@ impl FakeTurnServer {
                     } else if n >= 4 {
                         let channel = u16::from_be_bytes([input[0], input[1]]);
                         let size = u16::from_be_bytes([input[2], input[3]]) as usize;
-                        if let Some(peer) = channels.get(&channel).copied() {
+                        if let Some((peer, _)) = channels.get(&channel).copied() {
                             if size <= n.saturating_sub(4)
                                 && !denied_peer_ips.contains(&peer.ip())
-                                && permissions.contains(&peer.ip())
                             {
                                 if worker_relay.send_to(&input[4..4 + size], peer).is_ok() {
                                     worker_channel_data_packets.fetch_add(1, Ordering::Relaxed);
@@ -266,16 +283,16 @@ impl FakeTurnServer {
                     }
                 }
                 if let Ok((n, peer)) = worker_relay.recv_from(&mut relay_input) {
-                    if denied_peer_ips.contains(&peer.ip()) || !permissions.contains(&peer.ip()) { continue; }
+                    if denied_peer_ips.contains(&peer.ip()) { continue; }
                     if let Some(client) = allocation {
-                        if let Some(channel) = channels_by_peer.get(&peer).copied() {
+                        if let Some((channel, _)) = channels_by_peer.get(&peer).copied() {
                             let mut frame = Vec::with_capacity(n + 4);
                             frame.extend_from_slice(&channel.to_be_bytes());
                             frame.extend_from_slice(&(n as u16).to_be_bytes());
                             frame.extend_from_slice(&relay_input[..n]);
                             frame.resize(4 + ((n + 3) & !3), 0);
                             let _ = worker_socket.send_to(&frame, client);
-                        } else {
+                        } else if permissions.get(&peer.ip()).is_some_and(|expires_at| *expires_at > Instant::now()) {
                             let mut indication = Message::new(METHOD_DATA, CLASS_INDICATION, [0; 12]);
                             indication.add(ATTR_XOR_PEER_ADDRESS, encode_xor_address(peer, &indication.transaction_id));
                             indication.add(ATTR_DATA, &relay_input[..n]);
