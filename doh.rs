@@ -22,7 +22,7 @@ pub fn go_doh_endpoints_for_preset(preset: &str) -> Vec<String> {
     }
 }
 
-fn decode_doh_path(path: &str) -> Option<String> {
+fn decode_doh_path(path: &str) -> Option<Vec<u8>> {
     let bytes = path.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -40,7 +40,70 @@ fn decode_doh_path(path: &str) -> Option<String> {
             index += 1;
         }
     }
-    String::from_utf8(decoded).ok()
+    Some(decoded)
+}
+
+fn trim_go_space_bytes(mut bytes: &[u8]) -> &[u8] {
+    loop {
+        let valid = match std::str::from_utf8(bytes) {
+            Ok(value) => value,
+            Err(error) if error.valid_up_to() > 0 => {
+                std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap()
+            }
+            Err(_) => break,
+        };
+        let Some(character) = valid.chars().next() else { break };
+        if !character.is_whitespace() {
+            break;
+        }
+        bytes = &bytes[character.len_utf8()..];
+    }
+
+    loop {
+        let mut trailing = None;
+        for start in (bytes.len().saturating_sub(4)..bytes.len()).rev() {
+            if let Ok(value) = std::str::from_utf8(&bytes[start..]) {
+                let mut characters = value.chars();
+                if let Some(character) = characters.next() {
+                    if characters.next().is_none() {
+                        trailing = Some((start, character));
+                        break;
+                    }
+                }
+            }
+        }
+        let Some((start, character)) = trailing else { break };
+        if !character.is_whitespace() {
+            break;
+        }
+        bytes = &bytes[..start];
+    }
+    bytes
+}
+
+fn path_bytes_for_url(bytes: &[u8]) -> String {
+    let mut output = String::new();
+    let mut remaining = bytes;
+    while !remaining.is_empty() {
+        match std::str::from_utf8(remaining) {
+            Ok(valid) => {
+                output.push_str(valid);
+                break;
+            }
+            Err(error) => {
+                let valid_length = error.valid_up_to();
+                if valid_length > 0 {
+                    output.push_str(std::str::from_utf8(&remaining[..valid_length]).unwrap());
+                }
+                let invalid_length = error.error_len().unwrap_or(1);
+                for byte in &remaining[valid_length..valid_length + invalid_length] {
+                    output.push_str(&format!("%{byte:02X}"));
+                }
+                remaining = &remaining[valid_length + invalid_length..];
+            }
+        }
+    }
+    output
 }
 
 pub fn normalize_doh_endpoint(raw: &str) -> Option<String> {
@@ -49,11 +112,11 @@ pub fn normalize_doh_endpoint(raw: &str) -> Option<String> {
     let mut url = Url::parse(raw).ok()?;
     if url.scheme() != "https" || url.host_str().is_none() { return None; }
     if let Some(decoded_path) = decode_doh_path(url.path()) {
-        let path = decoded_path.trim();
-        if path.is_empty() || path == "/" {
+        let path = trim_go_space_bytes(&decoded_path);
+        if path.is_empty() || path == b"/" {
             url.set_path("/dns-query");
         } else if path != decoded_path {
-            url.set_path(path);
+            url.set_path(&path_bytes_for_url(path));
         }
     }
     let force_query = url.query() == Some("");
