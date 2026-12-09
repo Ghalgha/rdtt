@@ -30,7 +30,7 @@ fn opt_string(value: Option<&Value>, default: &str) -> String {
         Some(Value::String(value)) => value.clone(),
         Some(Value::Bool(value)) => value.to_string(),
         Some(Value::Number(value)) => value.to_string(),
-        Some(Value::Array(_)) | Some(Value::Object(_)) => default.to_owned(),
+        Some(value @ (Value::Array(_) | Value::Object(_))) => value.to_string(),
     }
 }
 
@@ -97,7 +97,14 @@ pub fn parse_password_list(body: &str) -> Result<Vec<AdminPassword>, String> {
     let Some(items) = root.get("passwords").and_then(Value::as_array) else {
         return Ok(Vec::new());
     };
-    Ok(items.iter().map(parse_password).collect())
+    let mut passwords = Vec::with_capacity(items.len());
+    for item in items {
+        if !item.is_object() {
+            return Err("password entry is not a JSONObject".to_owned());
+        }
+        passwords.push(parse_password(item));
+    }
+    Ok(passwords)
 }
 
 /// Parses create/update/action responses, where the response body is one object.
