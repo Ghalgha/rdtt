@@ -358,20 +358,20 @@ async fn run() -> Result<(), String> {
         Some(tunnel_receiving),
     );
 
-    let (config_tx, mut config_rx) = mpsc::channel::<String>(1);
+    let (config_tx, mut config_rx) = mpsc::channel::<Vec<u8>>(1);
     let config_dispatcher = Arc::clone(&dispatcher);
     let config_cancellation = cancellation.clone();
     let socks_cancellation = config_cancellation.clone();
     let tun_fd_sock = args.get("tun-fd-sock", "");
     let config_task = tokio::spawn(async move {
         let Some(config) = config_rx.recv().await else { return };
-        if let Some(raw) = config.strip_prefix("RAWCONF:") {
-            let fields: Vec<&str> = raw.split('|').collect();
+        if let Some(raw) = config.strip_prefix(b"RAWCONF:") {
+            let fields: Vec<&[u8]> = raw.split(|byte| *byte == b'|').collect();
             if fields.len() != 3 {
-                eprintln!("[RAW] Некорректный RAWCONF: {config:?}");
+                eprintln!("[RAW] Некорректный RAWCONF: {:?}", String::from_utf8_lossy(&config));
                 return;
             }
-            println!("{config}");
+            println!("{}", String::from_utf8_lossy(&config));
             #[cfg(unix)]
             {
                 if tun_fd_sock.is_empty() {
@@ -403,8 +403,10 @@ async fn run() -> Result<(), String> {
             return;
         }
 
-        println!("{config}");
-        if let Err(error) = std::fs::write("wg-turn.conf", format!("{config}\n")) {
+        println!("{}", String::from_utf8_lossy(&config));
+        let mut config_file = config.clone();
+        config_file.push(b'\n');
+        if let Err(error) = std::fs::write("wg-turn.conf", config_file) {
             eprintln!("[КОНФИГ] Ошибка сохранения: {error}");
         } else {
             eprintln!("[КОНФИГ] Сохранён в wg-turn.conf");
@@ -412,7 +414,7 @@ async fn run() -> Result<(), String> {
 
         if socks_mode {
             if let Err(error) = rdtt::socks_wg::run_socks5_server(
-                &config,
+                &String::from_utf8_lossy(&config),
                 &socks_addr,
                 socks_auth,
                 &socks_user,
