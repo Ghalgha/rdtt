@@ -107,8 +107,8 @@ impl Drop for StunResponder {
 }
 
 
-/// Minimal authenticated UDP TURN fixture for the diagnostic client tests.
-/// It implements Allocate, CreatePermission and Send/Data indications.
+/// Authenticated UDP TURN fixture for diagnostic integration tests.
+/// It implements Allocate, CreatePermission, ChannelBind, Send, Data indications and ChannelData.
 pub struct FakeTurnServer {
     socket: Arc<UdpSocket>,
     stop: Arc<AtomicBool>,
@@ -271,7 +271,7 @@ impl Drop for FakeTurnServer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{creds_teams_store::TurnCredentials, turn_client::TurnError, turn_endpoint::{allocate_turn_relay, TurnParams}};
+    use crate::{creds_teams_store::TurnCredentials, turn_endpoint::{allocate_turn_relay, TurnParams}};
     use std::net::UdpSocket;
 
     #[test]
