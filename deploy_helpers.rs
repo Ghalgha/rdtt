@@ -285,6 +285,44 @@ pub fn uninstall_commands(dtls_port: i32, wg_port: i32, ssh_port: i32) -> Vec<(S
     ]
 }
 
+/// Port of the DNS server string construction in DeployTab.performDeploy.
+pub fn build_dns_servers(dns1: &str, dns2: &str) -> String {
+    format!(
+        "{}{}",
+        if !dns1.trim().is_empty() { dns1 } else { "1.1.1.1" },
+        if !dns2.trim().is_empty() { format!(",{dns2}") } else { String::new() }
+    )
+}
+
+/// Extracts WDTT_ADMIN_PIN exactly as DeployTab.performDeploy does.
+pub fn extract_admin_cert_pin(output: &str) -> String {
+    static PIN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let regex = PIN.get_or_init(|| regex::Regex::new(r"WDTT_ADMIN_PIN\|(sha256/[A-Za-z0-9+/=]+)").unwrap());
+    regex.captures(output)
+        .and_then(|captures| captures.get(1))
+        .map(|value| value.as_str().to_owned())
+        .unwrap_or_default()
+    #[test]
+    fn dns_server_string_matches_perform_deploy() {
+        assert_eq!(build_dns_servers("9.9.9.9", "8.8.8.8"), "9.9.9.9,8.8.8.8");
+        assert_eq!(build_dns_servers("", "8.8.8.8"), "1.1.1.1,8.8.8.8");
+        assert_eq!(build_dns_servers("9.9.9.9", ""), "9.9.9.9");
+        assert_eq!(build_dns_servers("  ", ""), "1.1.1.1");
+        assert_eq!(build_dns_servers(" 9.9.9.9 ", " 8.8.8.8 "), " 9.9.9.9 , 8.8.8.8 ");
+    }
+
+    #[test]
+    fn admin_cert_pin_extraction_matches_deploy_output_regex() {
+        assert_eq!(
+            extract_admin_cert_pin("before WDTT_ADMIN_PIN|sha256/AbC+/== after"),
+            "sha256/AbC+/=="
+        );
+        assert_eq!(extract_admin_cert_pin("WDTT_ADMIN_PIN|sha256/abc-_"), "");
+        assert_eq!(extract_admin_cert_pin("no pin"), "");
+    }
+
+}
+
 #[cfg(test)]
 mod deploy_output_tests {
     use super::*;
