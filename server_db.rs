@@ -13,33 +13,44 @@ pub const MAX_GENERATED_PASSWORDS: usize = 10;
 
 fn is_false(value: &bool) -> bool { !*value }
 
-const GO_STRING_MARKER: char = '\u{F0000}';
+const GO_STRING_MARKER: char = '\u{f0000}';
+const GO_STRING_BYTE_TAG: char = '\u{f0001}';
+const GO_STRING_LITERAL_TAG: char = '\u{f0002}';
+
+fn push_go_string_char(output: &mut String, ch: char) {
+    if ch == GO_STRING_MARKER {
+        output.push(GO_STRING_MARKER);
+        output.push(GO_STRING_MARKER);
+    } else if ch == GO_STRING_BYTE_TAG || ch == GO_STRING_LITERAL_TAG {
+        output.push(GO_STRING_MARKER);
+        output.push(GO_STRING_LITERAL_TAG);
+        output.push(ch);
+    } else {
+        output.push(ch);
+    }
+}
 
 /// Encode Go string bytes in a Rust String without losing invalid UTF-8.
-/// Valid marker scalars are doubled so this representation is injective.
 pub fn encode_go_string_bytes(bytes: &[u8]) -> String {
     let mut output = String::new();
     let mut rest = bytes;
     while !rest.is_empty() {
         match std::str::from_utf8(rest) {
             Ok(valid) => {
-                for ch in valid.chars() {
-                    output.push(ch);
-                    if ch == GO_STRING_MARKER { output.push(ch); }
-                }
+                for ch in valid.chars() { push_go_string_char(&mut output, ch); }
                 break;
             }
             Err(error) => {
                 let valid_len = error.valid_up_to();
                 if valid_len > 0 {
                     for ch in std::str::from_utf8(&rest[..valid_len]).unwrap().chars() {
-                        output.push(ch);
-                        if ch == GO_STRING_MARKER { output.push(ch); }
+                        push_go_string_char(&mut output, ch);
                     }
                     rest = &rest[valid_len..];
                 }
                 output.push(GO_STRING_MARKER);
-                output.push(char::from_u32(GO_STRING_MARKER as u32 + u32::from(rest[0])).unwrap());
+                output.push(GO_STRING_BYTE_TAG);
+                output.push(char::from(rest[0]));
                 rest = &rest[1..];
             }
         }
@@ -62,8 +73,26 @@ pub fn decode_go_string_bytes(value: &str) -> Vec<u8> {
                 let mut buffer = [0u8; 4];
                 output.extend_from_slice(GO_STRING_MARKER.encode_utf8(&mut buffer).as_bytes());
             }
-            Some(next) if (GO_STRING_MARKER as u32..=GO_STRING_MARKER as u32 + 255).contains(&(next as u32)) => {
-                output.push((next as u32 - GO_STRING_MARKER as u32) as u8);
+            Some(next) if next == GO_STRING_BYTE_TAG => {
+                if let Some(byte) = chars.next().filter(|byte| (*byte as u32) <= 255) {
+                    output.push(byte as u8);
+                } else {
+                    let mut buffer = [0u8; 4];
+                    output.extend_from_slice(GO_STRING_MARKER.encode_utf8(&mut buffer).as_bytes());
+                    let mut next_buffer = [0u8; 4];
+                    output.extend_from_slice(next.encode_utf8(&mut next_buffer).as_bytes());
+                }
+            }
+            Some(next) if next == GO_STRING_LITERAL_TAG => {
+                if let Some(literal) = chars.next() {
+                    let mut buffer = [0u8; 4];
+                    output.extend_from_slice(literal.encode_utf8(&mut buffer).as_bytes());
+                } else {
+                    let mut buffer = [0u8; 4];
+                    output.extend_from_slice(GO_STRING_MARKER.encode_utf8(&mut buffer).as_bytes());
+                    let mut next_buffer = [0u8; 4];
+                    output.extend_from_slice(next.encode_utf8(&mut next_buffer).as_bytes());
+                }
             }
             Some(next) => {
                 let mut buffer = [0u8; 4];
@@ -369,6 +398,15 @@ mod go_string_compatibility_tests {
         assert_ne!(invalid, replacement);
         assert_eq!(decode_go_string_bytes(&invalid), vec![0xff]);
         assert_eq!(decode_go_string_bytes(&replacement), "\u{fffd}".as_bytes());
+    }
+
+    #[test]
+    fn valid_private_use_characters_round_trip_without_colliding_with_escape_tags() {
+        let value = "\u{f0000}\u{f0001}\u{f0002}\u{f0003}\u{f0100}";
+        let encoded = encode_go_string_bytes(value.as_bytes());
+        assert_eq!(decode_go_string_bytes(&encoded), value.as_bytes());
+        let invalid = encode_go_string_bytes(&[0xff]);
+        assert_ne!(invalid, encode_go_string_bytes("\u{f0001}".as_bytes()));
     }
 
     #[test]
