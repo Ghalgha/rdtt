@@ -1675,3 +1675,75 @@ mod diagnostic_verdict_tests {
         assert!(client_diag_password_verdict("other", &facts).is_none());
     }
 }
+
+#[cfg(test)]
+mod diagnostic_decision_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn reply(raw_port: Option<i32>) -> ClientDiagReply {
+        ClientDiagReply {
+            nonce: "test-nonce".to_owned(),
+            status: "ok".to_owned(),
+            listener: "dtls".to_owned(),
+            proto: 1,
+            ports: raw_port.map(|port| BTreeMap::from([("raw".to_owned(), port)])),
+        }
+    }
+
+    #[test]
+    fn raw_switch_is_offered_only_when_server_and_client_ports_match() {
+        let configured = BTreeMap::from([("raw".to_owned(), 56003u16)]);
+        assert!(client_diag_raw_matches(&reply(Some(56003)), &configured));
+        assert!(!client_diag_raw_matches(&reply(Some(56004)), &configured));
+        assert!(!client_diag_raw_matches(&reply(None), &configured));
+        assert!(!client_diag_raw_matches(&reply(Some(0)), &configured));
+        assert!(!client_diag_raw_matches(&reply(Some(56003)), &BTreeMap::new()));
+    }
+
+    #[test]
+    fn quota_errors_match_turn_quota_responses() {
+        for error in ["Quota exceeded", "TURN error 486", "allocation failed: 486"] {
+            assert!(client_diag_is_quota(error), "{error}");
+        }
+        for error in ["timeout", "connection refused", "TURN error 500"] {
+            assert!(!client_diag_is_quota(error), "{error}");
+        }
+    }
+
+    #[test]
+    fn alternate_transport_matches_source_fallback_rules() {
+        use crate::turn_endpoint::{TURN_TRANSPORT_TCP, TURN_TRANSPORT_UDP};
+        assert_eq!(client_diag_other_transport(TURN_TRANSPORT_UDP), TURN_TRANSPORT_TCP);
+        assert_eq!(client_diag_other_transport(TURN_TRANSPORT_TCP), TURN_TRANSPORT_UDP);
+        assert_eq!(client_diag_other_transport("unknown"), TURN_TRANSPORT_TCP);
+    }
+
+    #[test]
+    fn listener_titles_match_source_names() {
+        assert_eq!(client_diag_listener_title("dtls"), "WG (DTLS)");
+        assert_eq!(client_diag_listener_title("direct"), "Direct");
+        assert_eq!(client_diag_listener_title("raw"), "Raw");
+        assert_eq!(client_diag_listener_title("other"), "other");
+    }
+
+    #[test]
+    fn automatic_success_is_reported_as_warning_but_manual_success_stays_ok() {
+        let reporter = ClientDiagReporter { run: 0 };
+        let success = || client_diag_verdict(
+            "path_ok", "ok", "Path is healthy", "All probes passed.",
+            vec!["reconnect".to_owned()], BTreeMap::new(),
+        );
+
+        let automatic = client_diag_finish(&reporter, success(), "auto");
+        assert_eq!(automatic.code, "path_ok");
+        assert_eq!(automatic.severity, "warn");
+        assert_eq!(automatic.title, "Сервер доступен, туннель не поднялся");
+
+        let manual = client_diag_finish(&reporter, success(), "manual");
+        assert_eq!(manual.code, "path_ok");
+        assert_eq!(manual.severity, "ok");
+        assert_eq!(manual.title, "Path is healthy");
+    }
+}
+
