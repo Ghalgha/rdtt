@@ -252,6 +252,7 @@ impl Dispatcher {
             } else if let Some(socket) = self.local_conn.as_ref() {
                 match PacketConn::recv_from(&**socket, &mut buffer) {
                     Ok((count, address)) => (count, Some(address)),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
                     Err(error) => {
                         if self.cancelled.load(Ordering::SeqCst) {
                             return;
@@ -449,7 +450,41 @@ impl Dispatcher {
                 eprintln!("[ДИСП] Первый пакет в WireGuard ({} байт, {address})", packet.len());
             }
             if let Some(socket) = self.local_conn.as_ref() {
-                if PacketConn::send_to(&**socket, &packet, address).is_err() && self.cancelled.load(Ordering::SeqCst) {
+                #[cfg(unix)]
+                loop {
+                    if self.cancelled.load(Ordering::SeqCst) {
+                        put_pkt_buf(packet);
+                        return;
+                    }
+                    match wait_writable(socket.as_raw_fd(), &self.cancelled) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            put_pkt_buf(packet);
+                            return;
+                        }
+                        Err(error) => {
+                            if !self.first_write_error.swap(true, Ordering::SeqCst) {
+                                crate::raw_diagf!("writeLoop: poll localConn: {error}");
+                            }
+                            thread::sleep(Duration::from_millis(10));
+                            continue;
+                        }
+                    }
+                    match PacketConn::send_to(&**socket, &packet, address) {
+                        Ok(_) => break,
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                        Err(error) => {
+                            if !self.first_write_error.swap(true, Ordering::SeqCst) {
+                                crate::raw_diagf!("writeLoop: первая ошибка записи в localConn: {error}");
+                            }
+                            break;
+                        }
+                    }
+                }
+                #[cfg(not(unix))]
+                if PacketConn::send_to(&**socket, &packet, address).is_err()
+                    && self.cancelled.load(Ordering::SeqCst)
+                {
                     put_pkt_buf(packet);
                     return;
                 }
@@ -462,10 +497,24 @@ impl Dispatcher {
 
 #[cfg(unix)]
 fn wait_readable(fd: std::os::fd::RawFd, cancelled: &AtomicBool) -> io::Result<bool> {
+    wait_for_event(fd, libc::POLLIN, cancelled)
+}
+
+#[cfg(unix)]
+fn wait_writable(fd: std::os::fd::RawFd, cancelled: &AtomicBool) -> io::Result<bool> {
+    wait_for_event(fd, libc::POLLOUT, cancelled)
+}
+
+#[cfg(unix)]
+fn wait_for_event(
+    fd: std::os::fd::RawFd,
+    events: libc::c_short,
+    cancelled: &AtomicBool,
+) -> io::Result<bool> {
     while !cancelled.load(Ordering::SeqCst) {
         let mut descriptor = libc::pollfd {
             fd,
-            events: libc::POLLIN,
+            events,
             revents: 0,
         };
         let result = unsafe { libc::poll(&mut descriptor, 1, 100) };
