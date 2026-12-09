@@ -86,7 +86,8 @@ fn form_body(fields: &[(&str, &str)]) -> String {
 
 fn json_string(value: Option<&Value>) -> String {
     match value {
-        None | Some(Value::Null) => String::new(),
+        None => String::new(),
+        Some(Value::Null) => "null".to_owned(),
         Some(Value::String(value)) => value.clone(),
         Some(value) => value.to_string(),
     }
@@ -96,7 +97,8 @@ fn json_opt_i32(value: Option<&Value>, default: i32) -> i32 {
     value.and_then(|value| {
         value.as_i64().map(|number| number as i32)
             .or_else(|| value.as_f64().map(|number| number as i32))
-            .or_else(|| value.as_str().and_then(|text| text.parse::<i32>().ok()))
+            .or_else(|| value.as_str().and_then(|text| text.parse::<i32>().ok()
+                .or_else(|| text.parse::<f64>().ok().map(|number| number as i32))))
     }).unwrap_or(default)
 }
 
@@ -351,7 +353,8 @@ async fn start_call(client: &Client, access_token: &str) -> Result<Option<String
         let error = json.get("error").and_then(Value::as_object)
             .ok_or_else(|| "VK API error".to_owned())?;
         let message = match error.get("error_msg") {
-            None | Some(Value::Null) => "VK API error".to_owned(),
+            None => "VK API error".to_owned(),
+            Some(Value::Null) => "null".to_owned(),
             Some(Value::String(value)) => value.clone(),
             Some(value) => value.to_string(),
         };
