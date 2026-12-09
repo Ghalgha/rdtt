@@ -49,18 +49,30 @@ pub fn spawn_stdin_handler(
     cancellation: CancellationToken,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
+        const MAX_SCAN_TOKEN_SIZE: usize = 64 * 1024;
         let stdin = std::io::stdin();
-        for line in stdin.lock().lines() {
-            match line {
-                Ok(line) => {
-                    if handle_stdin_line(&line, pause_flag.as_ref(), &cancellation) {
-                        return;
-                    }
+        let mut reader = stdin.lock();
+        let mut bytes = Vec::new();
+        loop {
+            bytes.clear();
+            match reader.read_until(b'\\n', &mut bytes) {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+            if bytes.last() == Some(&b'\\n') {
+                bytes.pop();
+                if bytes.last() == Some(&b'\\r') {
+                    bytes.pop();
                 }
-                Err(error) => {
-                    eprintln!("[STDIN] {error}");
-                    return;
-                }
+            }
+            if bytes.len() > MAX_SCAN_TOKEN_SIZE {
+                return;
+            }
+            let Ok(line) = String::from_utf8(std::mem::take(&mut bytes)) else {
+                return;
+            };
+            if handle_stdin_line(&line, pause_flag.as_ref(), &cancellation) {
+                return;
             }
         }
     })
