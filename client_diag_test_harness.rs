@@ -9,6 +9,13 @@ use std::{
 };
 use crate::{obfs, server_netdiag::{DiagReply, DiagRequest, DIAG_REPLY_MAGIC, DIAG_REQUEST_MAGIC}};
 
+fn is_ipv4_address(address: SocketAddr) -> bool {
+    match address.ip() {
+        std::net::IpAddr::V4(_) => true,
+        std::net::IpAddr::V6(ip) => ip.to_ipv4_mapped().is_some(),
+    }
+}
+
 pub struct FakeDiagServer {
     socket: Arc<UdpSocket>,
     stop: Arc<AtomicBool>,
@@ -232,7 +239,7 @@ impl FakeTurnServer {
                                         }
                                         for attribute in peer_attributes {
                                             match decode_xor_address(&attribute.value, &request.transaction_id) {
-                                                Ok(peer) if peer.is_ipv4() != allocation.address_is_ipv4 => {
+                                                Ok(peer) if is_ipv4_address(peer) != allocation.address_is_ipv4 => {
                                                     permission_error = Some((443, "Peer Address Family Mismatch"));
                                                     break;
                                                 }
@@ -274,7 +281,7 @@ impl FakeTurnServer {
                                                 Ok((peer, u16::from_be_bytes([channel_raw[0], channel_raw[1]])))
                                             });
                                         match decoded {
-                                            Ok((peer, _channel)) if peer.is_ipv4() != allocation.address_is_ipv4 => {
+                                            Ok((peer, _channel)) if is_ipv4_address(peer) != allocation.address_is_ipv4 => {
                                                 response.class = CLASS_ERROR;
                                                 if let Ok(error) = encode_error_code(443, "Peer Address Family Mismatch") {
                                                     response.add(ATTR_ERROR_CODE, error);
