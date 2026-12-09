@@ -418,7 +418,7 @@ impl FakeTurnServer {
                                     frame.resize(4 + ((n + 3) & !3), 0);
                                     let _ = worker_socket.send_to(&frame, client);
                                 } else if allocation.permissions.get(&normalize_ip(peer.ip())).is_some_and(|expires_at| *expires_at > Instant::now()) {
-                                    let mut indication = Message::new(METHOD_DATA, CLASS_INDICATION, [0; 12]);
+                                    let mut indication = Message::new(METHOD_DATA, CLASS_INDICATION, *uuid::Uuid::new_v4().as_bytes());
                                     indication.add(ATTR_XOR_PEER_ADDRESS, encode_xor_address(peer, &indication.transaction_id));
                                     indication.add(ATTR_DATA, &relay_input[..n]);
                                     if let Ok(raw) = indication.encode() { let _ = worker_socket.send_to(&raw, client); }
