@@ -73,3 +73,6 @@ pub mod server_connections;
 pub mod server_listener;
 pub mod dtls_config;
 pub mod client_main;
+
+#[cfg(test)]
+mod client_diag_test_harness;
