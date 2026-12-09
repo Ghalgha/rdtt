@@ -148,9 +148,9 @@ mod tests {
 }
 
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DeployProgressLine {
-    pub value: String,
+    pub value: f32,
     pub message: String,
 }
 
@@ -181,7 +181,7 @@ pub fn parse_deploy_progress_line(line: &str) -> Option<DeployProgressLine> {
     let regex = PROGRESS.get_or_init(|| regex::Regex::new(r"^WDTT_PROGRESS\|(\d+\.?\d*)\|(.+)$").unwrap());
     let captures = regex.captures(line.trim())?;
     Some(DeployProgressLine {
-        value: captures.get(1)?.as_str().to_owned(),
+        value: captures.get(1)?.as_str().parse::<f32>().unwrap_or(0.0),
         message: captures.get(2)?.as_str().to_owned(),
     })
 }
@@ -194,6 +194,14 @@ pub fn parse_stdout_line(line: &str) -> DeployOutputLine {
         return DeployOutputLine::Suppressed;
     }
     DeployOutputLine::Text(strip_ansi_color(line))
+}
+
+pub fn should_report_stdout_error(clean_line: &str) -> bool {
+    clean_line.contains("[✗]") || clean_line.contains("FAIL") || (clean_line.contains("error") && !clean_line.contains("2>/dev/null"))
+}
+
+pub fn should_report_stderr_error(clean_line: &str) -> bool {
+    !clean_line.trim().is_empty() && !clean_line.starts_with("Warning:")
 }
 
 pub fn parse_stderr_line(line: &str) -> DeployOutputLine {
@@ -286,9 +294,14 @@ mod deploy_output_tests {
         assert_eq!(prepare_sudo_command("sudo id"), "sudo -S id");
         assert_eq!(prepare_sudo_command("sudo -S id"), "sudo -S id");
         assert_eq!(prepare_sudo_command("echo sudo"), "echo sudo");
-        assert_eq!(parse_deploy_progress_line(" WDTT_PROGRESS|0.08|Installing "), Some(DeployProgressLine { value: "0.08".into(), message: "Installing".into() }));
+        assert_eq!(parse_deploy_progress_line(" WDTT_PROGRESS|0.08|Installing "), Some(DeployProgressLine { value: 0.08, message: "Installing".into() }));
         assert_eq!(parse_stdout_line("WDTT_PROGRESS invalid"), DeployOutputLine::Suppressed);
         assert_eq!(parse_stderr_line("sudo: password for root"), DeployOutputLine::Suppressed);
+        assert!(should_report_stdout_error("[✗] failed"));
+        assert!(should_report_stdout_error("error: failed"));
+        assert!(!should_report_stdout_error("command 2>/dev/null"));
+        assert!(!should_report_stderr_error("Warning: host key changed"));
+        assert!(should_report_stderr_error("fatal error"));
         assert_eq!(parse_stdout_line("\u{001B}[31mFAIL\u{001B}[0m"), DeployOutputLine::Text("FAIL".into()));
     }
 
