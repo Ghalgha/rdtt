@@ -70,12 +70,13 @@ pub fn create_profile_challenge(remote_addr: &str, now: Instant) -> Result<Strin
 pub fn profile_key_id(password: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(b"WDTT-PROFILE-ID-v1\0");
-    hash.update(password.as_bytes());
+    hash.update(crate::server_db::decode_go_string_bytes(password));
     hex::encode(hash.finalize())
 }
 
 pub fn profile_proof(password: &str, action: &str, device_id: &str, nonce: &str) -> Vec<u8> {
-    let mut mac = HmacSha256Mac::new_from_slice(password.as_bytes()).expect("HMAC accepts keys of any length");
+    let password_bytes = crate::server_db::decode_go_string_bytes(password);
+    let mut mac = HmacSha256Mac::new_from_slice(&password_bytes).expect("HMAC accepts keys of any length");
     mac.update(format!("{action}\n{device_id}\n{nonce}").as_bytes());
     mac.finalize().into_bytes().to_vec()
 }
@@ -95,7 +96,10 @@ pub fn authenticate_profile_request(
             || is_password_expired(Some(entry), unix_now()) || entry.is_deactivated { continue; }
         let expected = profile_proof(password, action, device_id, nonce);
         if expected.as_slice().ct_eq(proof.as_slice()).unwrap_u8() == 1 {
-            matched = Some((password.clone(), device_id.to_owned()));
+            matched = Some((
+                password.clone(),
+                crate::server_db::encode_go_string_bytes(device_id.as_bytes()),
+            ));
             break;
         }
         return None;
