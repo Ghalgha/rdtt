@@ -17,6 +17,7 @@ pub mod admin_api;
 pub mod admin_api_client;
 pub mod app_version;
 pub mod connection_pipeline;
+pub mod deploy_helpers;
 pub mod server_bot;
 pub mod server_main;
 pub mod server_core;
