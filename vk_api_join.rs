@@ -368,6 +368,60 @@ pub async fn generate_hashes(access_token: &str, count: usize) -> Result<Vec<Str
     Ok(hashes)
 }
 
+/// Obtains the VK OAuth token through the cookie-authenticated HTTP fallback
+/// implemented by VkCallHashGenerator.obtainAccessTokenViaHttp.
+pub async fn obtain_access_token_via_http(
+    cookie_header: &str,
+    user_agent: &str,
+) -> Result<Option<String>, String> {
+    if cookie_header.trim().is_empty() {
+        return Ok(None);
+    }
+
+    let client = Client::builder()
+        .redirect(wreq::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|error| format!("create OAuth HTTP client: {error}"))?;
+
+    let mut url = build_authorize_url();
+    for _step in 0..12 {
+        let response = client
+            .get(&url)
+            .header("Cookie", cookie_header)
+            .header("User-Agent", user_agent)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .send()
+            .await
+            .map_err(|error| format!("OAuth request failed: {error}"))?;
+
+        let location = response
+            .headers()
+            .get("Location")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        let successful = response.status().is_success();
+        let body = if successful {
+            response.text().await.map_err(|error| format!("OAuth response read failed: {error}"))?
+        } else {
+            String::new()
+        };
+
+        let hop = parse_authorize_response(&location, successful, &body);
+        if let Some(token) = hop.token {
+            return Ok(Some(token));
+        }
+        let Some(next_url) = hop.next_url.filter(|value| !value.trim().is_empty()) else {
+            return Ok(None);
+        };
+        url = next_url;
+    }
+
+    Ok(None)
+}
+
 /// Result of one non-following OAuth authorization HTTP hop.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AuthorizeHop {
@@ -416,6 +470,33 @@ pub fn parse_authorize_response(location: &str, successful: bool, body: &str) ->
 #[cfg(test)]
 mod replacement_tests {
     use super::*;
+
+    #[test]
+    fn authorize_response_parser_matches_location_href_and_grant_redirect() {
+        let href = parse_authorize_response(
+            "",
+            true,
+            r#"<script>location.href = 'https://oauth.vk.com/blank.html#access_token=from_href'</script>"#,
+        );
+        assert_eq!(href.token.as_deref(), Some("from_href"));
+
+        let grant = parse_authorize_response(
+            "",
+            true,
+            r#"<a href="https://login.vk.com/?act=grant_access&foo=1&amp;bar=2">continue</a>"#,
+        );
+        assert_eq!(
+            grant.next_url.as_deref(),
+            Some("https://login.vk.com/?act=grant_access&foo=1&bar=2")
+        );
+
+        let redirect = parse_authorize_response(
+            "https://login.vk.com/?act=grant_access&x=1",
+            false,
+            "",
+        );
+        assert_eq!(redirect.next_url.as_deref(), Some("https://login.vk.com/?act=grant_access&x=1"));
+    }
 
     #[test]
     fn replace_hash_list_matches_settings_store_order_and_fallback() {
