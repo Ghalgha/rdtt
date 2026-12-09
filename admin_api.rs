@@ -89,11 +89,13 @@ fn admin_authorized(headers: &HeaderMap, remote: &str) -> bool {
 
 #[derive(Serialize)]
 struct AdminPasswordView {
+    #[serde(serialize_with = "server_db::serialize_go_string")]
     password: String,
     label: String,
     vk_hash: String,
     ports: String,
     max_devices: i64,
+    #[serde(serialize_with = "server_db::serialize_go_string_list")]
     device_ids: Vec<String>,
     expires_at: i64,
     is_deactivated: bool,
