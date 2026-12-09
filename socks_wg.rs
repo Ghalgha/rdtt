@@ -151,17 +151,9 @@ pub async fn run_socks5_server(
         .try_into()
         .map_err(|key: Vec<u8>| format!("WireGuard public key length {} != 32", key.len()))?;
 
-    let (endpoint_host, endpoint_port) =
-        crate::turn_endpoint::split_host_port_default(&cfg.endpoint, "")
-            .map_err(|error| format!("WireGuard endpoint: {error}"))?;
-    let endpoint_port = endpoint_port
-        .parse::<u16>()
-        .map_err(|error| format!("WireGuard endpoint port: {error}"))?;
-    let endpoint = tokio::net::lookup_host((endpoint_host.as_str(), endpoint_port))
-        .await
-        .map_err(|error| format!("WireGuard endpoint resolution: {error}"))?
-        .next()
-        .ok_or_else(|| format!("WireGuard endpoint did not resolve: {}", cfg.endpoint))?;
+    let endpoint = cfg.endpoint
+        .parse::<SocketAddr>()
+        .map_err(|error| format!("WireGuard endpoint: {error}"))?;
 
     let allowed_ips = cfg.allowed_ips
         .iter()
