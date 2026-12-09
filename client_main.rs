@@ -1941,6 +1941,16 @@ mod diagnostic_network_integration_tests {
             ("raw".into(), dead_addr.port()),
         ]);
         drop(dead);
+        let closed_dtls = run_fixture_diagnostic(
+            vec![turn.addr().unwrap().to_string()], dead_addr, "good", None,
+            BTreeMap::from([
+                ("dtls".into(), dead_addr.port()),
+                ("raw".into(), alive.addr().unwrap().port()),
+            ]), false, None, Vec::new(),
+        );
+        assert_eq!(closed_dtls.code, "port_closed");
+        assert!(closed_dtls.actions.iter().any(|action| action == "switch_raw"));
+
         let no_tunnel = run_fixture_diagnostic(
             vec![turn.addr().unwrap().to_string()], dead_addr, "good", None,
             ports.clone(), true, Some(Arc::new(|| false)), Vec::new(),
@@ -1952,6 +1962,39 @@ mod diagnostic_network_integration_tests {
             ports, true, Some(Arc::new(|| true)), Vec::new(),
         );
         assert_eq!(tunnel_up.code, "port_closed");
+    }
+
+
+    #[test]
+    fn go_diagnose_large_packet_loss_downlink() {
+        let turn = fake_turn("127.0.0.1:0", Vec::new());
+        let server = FakeDiagServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            vec![crate::wrap::derive_wrap_key("good").unwrap().to_vec()],
+            "ok", None, 65536, 600,
+        ).unwrap();
+        let result = run_fixture_diagnostic(
+            vec![turn.addr().unwrap().to_string()], server.addr().unwrap(), "good",
+            None, BTreeMap::new(), false, None, Vec::new(),
+        );
+        assert_eq!(result.code, "mtu");
+        assert_eq!(result.facts.get("mtu_dir").map(String::as_str), Some("от сервера к вам"));
+    }
+
+    #[test]
+    fn diagnostic_large_packet_loss_uplink_direction() {
+        let turn = fake_turn("127.0.0.1:0", Vec::new());
+        let server = FakeDiagServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            vec![crate::wrap::derive_wrap_key("good").unwrap().to_vec()],
+            "ok", None, 600, 65536,
+        ).unwrap();
+        let result = run_fixture_diagnostic(
+            vec![turn.addr().unwrap().to_string()], server.addr().unwrap(), "good",
+            None, BTreeMap::new(), false, None, Vec::new(),
+        );
+        assert_eq!(result.code, "mtu");
+        assert_eq!(result.facts.get("mtu_dir").map(String::as_str), Some("от вас к серверу"));
     }
 
     #[test]
