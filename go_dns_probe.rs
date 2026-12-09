@@ -213,22 +213,23 @@ async fn check_targets(title: String, targets: Vec<String>, timeout_ms: u64, is_
         return GoDnsProbeResult { reachable: false, title, ok_hosts: Vec::new(), failed_hosts: Vec::new(), detail: "нет адресов".into() };
     }
     let mut tasks = JoinSet::new();
-    for target in targets {
+    for (index, target) in targets.into_iter().enumerate() {
         tasks.spawn(async move {
             let ok = if is_doh {
                 probe_doh_endpoint(&doh_endpoint(&target), timeout_ms).await
             } else {
                 probe_dns_server(&target, timeout_ms).await
             };
-            (target, ok)
+            (index, target, ok)
         });
     }
     let mut checks = Vec::new();
     while let Some(result) = tasks.join_next().await {
         if let Ok(check) = result { checks.push(check); }
     }
-    let ok_hosts: Vec<String> = checks.iter().filter(|(_, ok)| *ok).map(|(host, _)| host.clone()).collect();
-    let failed_hosts: Vec<String> = checks.iter().filter(|(_, ok)| !*ok).map(|(host, _)| host.clone()).collect();
+    checks.sort_by_key(|(index, _, _)| *index);
+    let ok_hosts: Vec<String> = checks.iter().filter(|(_, _, ok)| *ok).map(|(_, host, _)| host.clone()).collect();
+    let failed_hosts: Vec<String> = checks.iter().filter(|(_, _, ok)| !*ok).map(|(_, host, _)| host.clone()).collect();
     GoDnsProbeResult {
         reachable: !ok_hosts.is_empty(),
         title,
@@ -243,18 +244,18 @@ pub async fn check_servers(title: &str, servers: &[String], timeout_ms: u64) -> 
         return GoDnsProbeResult { reachable: false, title: title.into(), ok_hosts: Vec::new(), failed_hosts: Vec::new(), detail: "сеть не сообщила адреса DNS".into() };
     }
     let mut tasks = JoinSet::new();
-    for server in servers {
-        let server = server.clone();
-        tasks.spawn(async move { let ok = probe_dns_server(&server, timeout_ms).await; (server, ok) });
+    for (index, server) in servers.iter().cloned().enumerate() {
+        tasks.spawn(async move { let ok = probe_dns_server(&server, timeout_ms).await; (index, server, ok) });
     }
     let mut checks = Vec::new();
     while let Some(result) = tasks.join_next().await {
         if let Ok(check) = result { checks.push(check); }
     }
-    let ok_hosts: Vec<String> = checks.iter().filter(|(_, ok)| *ok).map(|(host, _)| host.clone()).collect();
-    let failed_hosts: Vec<String> = checks.iter().filter(|(_, ok)| !*ok).map(|(host, _)| host.clone()).collect();
+    checks.sort_by_key(|(index, _, _)| *index);
+    let ok_hosts: Vec<String> = checks.iter().filter(|(_, _, ok)| *ok).map(|(_, host, _)| host.clone()).collect();
+    let failed_hosts: Vec<String> = checks.iter().filter(|(_, _, ok)| !*ok).map(|(_, host, _)| host.clone()).collect();
     GoDnsProbeResult {
-        reachable: checks.iter().any(|(_, ok)| *ok),
+        reachable: checks.iter().any(|(_, _, ok)| *ok),
         title: title.into(),
         ok_hosts,
         failed_hosts,
