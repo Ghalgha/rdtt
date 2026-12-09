@@ -228,6 +228,24 @@ pub fn handle_direct_connection_counted(
     let local = connection.local_addr_string()?;
     let remote = connection.remote_addr_string();
 
+    let byte_request = parse_initial_request_bytes(&first_packet);
+    // Keep malformed UTF-8 fields as bytes until the request has been classified.
+    // Go strings preserve these bytes; Rust must not silently turn the packet into
+    // an unrelated "Other" request and close the connection.
+    match &byte_request {
+        InitialRequestBytes::GetConfig { device_id, password, .. }
+        | InitialRequestBytes::Auth { device_id, password } => {
+            if std::str::from_utf8(device_id).is_err() {
+                let _ = connection.write_packet_stream(b"DENIED:device_mismatch");
+                return Ok(());
+            }
+            if std::str::from_utf8(password).is_err() {
+                let _ = connection.write_packet_stream(b"DENIED:wrong_password");
+                return Ok(());
+            }
+        }
+        InitialRequestBytes::Other => {}
+    }
     let password = extract_password(&first_packet);
     let credential_matches = crate::server_obfs::connection_credential_matches(
         Some(&local), Some(&remote), &password,
@@ -441,29 +459,69 @@ pub fn relay_wireguard(
     Ok(())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InitialRequestBytes {
+    GetConfig { client_port: Vec<u8>, device_id: Vec<u8>, password: Vec<u8> },
+    Auth { device_id: Vec<u8>, password: Vec<u8> },
+    Other,
+}
+
+fn trim_space_bytes(mut value: &[u8]) -> &[u8] {
+    // Preserve invalid UTF-8 bytes exactly as Go strings.TrimSpace does.
+    // Unicode whitespace is trimmed only where it forms a valid UTF-8 scalar.
+    loop {
+        if value.is_empty() { return value; }
+        let Ok(text) = std::str::from_utf8(value) else {
+            let valid = std::str::from_utf8(value).unwrap_err().valid_up_to();
+            if valid == 0 { return value; }
+            let prefix = &value[..valid];
+            let trimmed = prefix.trim_start_matches(char::is_whitespace);
+            if trimmed.len() == prefix.len() { return value; }
+            value = &value[prefix.len() - trimmed.len()..];
+            continue;
+        };
+        return text.trim().as_bytes();
+    }
+}
+
+fn parse_initial_request_bytes(packet: &[u8]) -> InitialRequestBytes {
+    fn fields(value: &[u8]) -> Vec<Vec<u8>> {
+        trim_space_bytes(value).split(|byte| *byte == b'|').map(<[u8]>::to_vec).collect()
+    }
+    if let Some(value) = packet.strip_prefix(b"GETCONF:") {
+        let parts = fields(value);
+        return InitialRequestBytes::GetConfig {
+            client_port: parts.first().cloned().unwrap_or_else(|| b"9000".to_vec()),
+            device_id: parts.get(1).cloned().unwrap_or_else(|| b"unknown".to_vec()),
+            password: parts.get(2).cloned().unwrap_or_default(),
+        };
+    }
+    if let Some(value) = packet.strip_prefix(b"AUTH:") {
+        let parts = fields(value);
+        return InitialRequestBytes::Auth {
+            device_id: parts.first().cloned().unwrap_or_else(|| b"unknown".to_vec()),
+            password: parts.get(1).cloned().unwrap_or_default(),
+        };
+    }
+    InitialRequestBytes::Other
+}
+
 pub fn parse_initial_request(packet: &[u8]) -> InitialRequest {
-    // Go strings can contain arbitrary bytes. Rust credentials and device IDs
-    // are UTF-8 strings, so never replace invalid input with U+FFFD: that could
-    // turn a distinct invalid byte sequence into an existing valid credential.
-    let Ok(packet) = std::str::from_utf8(packet) else {
-        return InitialRequest::Other;
-    };
-    if let Some(value) = packet.strip_prefix("GETCONF:") {
-        let parts: Vec<&str> = value.trim().split('|').collect();
-        return InitialRequest::GetConfig {
-            client_port: parts.first().copied().unwrap_or("9000").to_owned(),
-            device_id: parts.get(1).copied().unwrap_or("unknown").to_owned(),
-            password: parts.get(2).copied().unwrap_or("").to_owned(),
-        };
+    match parse_initial_request_bytes(packet) {
+        InitialRequestBytes::GetConfig { client_port, device_id, password } => {
+            let (Ok(client_port), Ok(device_id), Ok(password)) = (
+                String::from_utf8(client_port), String::from_utf8(device_id), String::from_utf8(password),
+            ) else { return InitialRequest::Other; };
+            InitialRequest::GetConfig { client_port, device_id, password }
+        }
+        InitialRequestBytes::Auth { device_id, password } => {
+            let (Ok(device_id), Ok(password)) = (String::from_utf8(device_id), String::from_utf8(password)) else {
+                return InitialRequest::Other;
+            };
+            InitialRequest::Auth { device_id, password }
+        }
+        InitialRequestBytes::Other => InitialRequest::Other,
     }
-    if let Some(value) = packet.strip_prefix("AUTH:") {
-        let parts: Vec<&str> = value.trim().split('|').collect();
-        return InitialRequest::Auth {
-            device_id: parts.first().copied().unwrap_or("unknown").to_owned(),
-            password: parts.get(1).copied().unwrap_or("").to_owned(),
-        };
-    }
-    InitialRequest::Other
 }
 
 pub fn handle_initial_packet(
