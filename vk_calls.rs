@@ -285,30 +285,44 @@ fn turn_addresses(response: &Value) -> Vec<String> {
     addresses
 }
 
-async fn post_json(client: &Client, step: &str, url: &str) -> Result<Value, VkCallsFailure> {
-    let response = client
-        .post(url)
-        .header("User-Agent", VK_CALLS_USER_AGENT)
-        .header("Accept", "*/*")
-        .header("Accept-Encoding", "gzip, deflate, br, zstd")
-        .header("Accept-Language", "en-GB,en;q=0.9")
-        .send()
-        .await
-        .map_err(|error| failure(step, VkCallsFailureKind::Network, format!("request failed: {error}")))?;
-
-    let body = response
-        .bytes()
-        .await
-        .map_err(|error| failure(step, VkCallsFailureKind::Network, format!("read response: {error}")))?;
-
-    serde_json::from_slice(&body).map_err(|error| {
-        let body = String::from_utf8_lossy(&body);
-        failure(
+async fn post_json(
+    client: &Client,
+    cancellation: &tokio_util::sync::CancellationToken,
+    step: &str,
+    url: &str,
+) -> Result<Value, VkCallsFailure> {
+    tokio::select! {
+        _ = cancellation.cancelled() => Err(failure(
             step,
-            VkCallsFailureKind::Decode,
-            format!("unmarshal JSON: {error}, body: {}", truncate_log(&body, 200)),
-        )
-    })
+            VkCallsFailureKind::Network,
+            "request failed: context canceled",
+        )),
+        result = async {
+            let response = client
+                .post(url)
+                .header("User-Agent", VK_CALLS_USER_AGENT)
+                .header("Accept", "*/*")
+                .header("Accept-Encoding", "gzip, deflate, br, zstd")
+                .header("Accept-Language", "en-GB,en;q=0.9")
+                .send()
+                .await
+                .map_err(|error| failure(step, VkCallsFailureKind::Network, format!("request failed: {error}")))?;
+
+            let body = response
+                .bytes()
+                .await
+                .map_err(|error| failure(step, VkCallsFailureKind::Network, format!("read response: {error}")))?;
+
+            serde_json::from_slice(&body).map_err(|error| {
+                let body = String::from_utf8_lossy(&body);
+                failure(
+                    step,
+                    VkCallsFailureKind::Decode,
+                    format!("unmarshal JSON: {error}, body: {}", truncate_log(&body, 200)),
+                )
+            })
+        } => result,
+    }
 }
 
 pub async fn get_vk_creds_via_vk_calls_path(
@@ -346,7 +360,7 @@ pub async fn get_vk_creds_via_vk_calls_path(
     let step1_url = format!(
         "https://{VK_CALLS_API_HOST}/method/auth.getAnonymToken?v={VK_CALLS_ANON_API_VERSION}&client_id={VK_CONNECT_CLIENT_ID}&link={link_url}&device_id={device_id}&anonymName={name_encoded}&lang=en"
     );
-    let response1 = post_json(&client, step1, &step1_url).await?;
+    let response1 = post_json(&client, &cancellation, step1, &step1_url).await?;
     let anonym_token = extract_string(&response1, &["response", "token"])
         .map_err(|error| failure(step1, VkCallsFailureKind::Parse, format!("parse token: {error} (resp: {})", truncate_response(&response1))))?;
     let anonym_token_encoded = query_escape(&anonym_token);
@@ -356,7 +370,7 @@ pub async fn get_vk_creds_via_vk_calls_path(
     let step2_url = format!(
         "https://{VK_CALLS_API_HOST}/method/messages.getCallPreview?v={VK_CALLS_ANON_API_VERSION}&anonymous_token={anonym_token_encoded}&device_id={device_id}&extended=1&fields=first_name,last_name,photo_200&lang=en&link={link_url}"
     );
-    let response2 = post_json(&client, step2, &step2_url).await?;
+    let response2 = post_json(&client, &cancellation, step2, &step2_url).await?;
     if let Some(call_error) = fatal_call_error(&response2) {
         eprintln!("[STREAM {stream_id}] [VKCalls] Шаг 2: ошибка звонка, повтор бесполезен: {call_error}");
         return Err(failure(step2, VkCallsFailureKind::CallUnavailable, call_error));
@@ -385,7 +399,7 @@ pub async fn get_vk_creds_via_vk_calls_path(
         "https://{VK_CALLS_API_HOST}/method/messages.getAnonymCallToken?v={VK_CALLS_ANON_API_VERSION}&anonymous_token={anonym_token_encoded}&device_id={device_id}&link={link_url}&name={name_encoded}&user_id={user_id}&secret={}&lang=en",
         query_escape(&secret)
     );
-    let response3 = post_json(&client, step3, &step3_url).await?;
+    let response3 = post_json(&client, &cancellation, step3, &step3_url).await?;
     if let Some(call_error) = fatal_call_error(&response3) {
         eprintln!("[STREAM {stream_id}] [VKCalls] Шаг 3: ошибка звонка, повтор бесполезен: {call_error}");
         return Err(failure(step3, VkCallsFailureKind::CallUnavailable, call_error));
@@ -414,7 +428,7 @@ pub async fn get_vk_creds_via_vk_calls_path(
     let step4_url = format!(
         "https://calls.okcdn.ru/fb.do?session_data={session_data}&method=auth.anonymLogin&format=JSON&application_key=CGMMEJLGDIHBABABA"
     );
-    let response4 = post_json(&client, step4, &step4_url).await?;
+    let response4 = post_json(&client, &cancellation, step4, &step4_url).await?;
     let session_key = extract_string(&response4, &["session_key"])
         .map_err(|error| failure(step4, VkCallsFailureKind::Parse, format!("parse session_key: {error} (resp: {})", truncate_response(&response4))))?;
     eprintln!("[STREAM {stream_id}] [VKCalls] Шаг 4: OK session_key получен ({} симв.)", session_key.len());
@@ -423,7 +437,7 @@ pub async fn get_vk_creds_via_vk_calls_path(
     let step5_url = format!(
         "https://calls.okcdn.ru/fb.do?joinLink={link}&isVideo=false&protocolVersion=5&anonymToken={ok_anonym_token}&method=vchat.joinConversationByLink&format=JSON&application_key=CGMMEJLGDIHBABABA&session_key={session_key}"
     );
-    let response5 = post_json(&client, step5, &step5_url).await?;
+    let response5 = post_json(&client, &cancellation, step5, &step5_url).await?;
     if let Some(error) = ok_api_error(&response5) {
         return Err(failure(
             step5,
