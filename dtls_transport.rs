@@ -298,6 +298,7 @@ fn drive_dtls(
         match command_rx.try_recv() {
             Ok(DtlsCommand::Write(data, result_tx)) => {
                 let result = endpoint.write(Instant::now(), peer, &data)
+                    .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))
                     .and_then(|_| flush_transmits(&mut endpoint, &*transport, peer));
                 match result {
                     Ok(()) => {
