@@ -540,12 +540,16 @@ pub fn parse_authorize_response(location: &str, successful: bool, body: &str) ->
 /// Runs the complete token-source order used by VkCallHashGenerator before
 /// creating call links. Android-only WebView cookie extraction remains in Kotlin.
 pub async fn generate_hashes_with_token_sources(
+    has_vk_session_cookie: bool,
     liveness_token: Option<&str>,
     cookie_header: &str,
     user_agent: &str,
     webview_token: Option<&str>,
     count: usize,
 ) -> Result<Vec<String>, String> {
+    if !has_vk_session_cookie {
+        return Err("Сначала войдите в аккаунт VK".to_owned());
+    }
     let token = obtain_access_token(
         liveness_token,
         cookie_header,
@@ -553,6 +557,24 @@ pub async fn generate_hashes_with_token_sources(
         webview_token,
     ).await?;
     generate_hashes(&token, count).await
+}
+
+#[cfg(test)]
+mod session_cookie_gate_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn hash_generation_requires_vk_session_cookie_before_token_sources() {
+        let result = generate_hashes_with_token_sources(
+            false,
+            Some("already-available-token"),
+            "",
+            "Mozilla/5.0",
+            None,
+            1,
+        ).await;
+        assert_eq!(result, Err("Сначала войдите в аккаунт VK".to_owned()));
+    }
 }
 
 #[cfg(test)]
