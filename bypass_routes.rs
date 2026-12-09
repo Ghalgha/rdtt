@@ -324,6 +324,8 @@ pub fn build_allowed_ips_from_resolved(
         };
     }
 
+    // Kotlin uses LinkedHashSet here: count only unique CIDRs and preserve
+    // their first-seen order before applying MAX_EXCLUDE_PREFIXES.
     let mut excludes = Vec::new();
     let mut unresolved = Vec::new();
     let mut resolved_preview = Vec::new();
@@ -355,7 +357,11 @@ pub fn build_allowed_ips_from_resolved(
             unresolved.push(rule.clone());
             continue;
         };
-        excludes.extend(cidrs.iter().copied());
+        for cidr in cidrs {
+            if !excludes.contains(&cidr) {
+                excludes.push(cidr);
+            }
+        }
         if is_domain && resolved_preview.len() < 4 {
             resolved_preview.push(format!(
                 "{} → {}",
@@ -365,12 +371,8 @@ pub fn build_allowed_ips_from_resolved(
         }
     }
 
-    let mut unique = Vec::with_capacity(excludes.len());
-    for cidr in excludes {
-        if !unique.contains(&cidr) { unique.push(cidr); }
-    }
-    let capped: Vec<Ipv4Cidr> = unique.iter().take(MAX_EXCLUDE_PREFIXES).copied().collect();
-    if unique.len() > capped.len() { truncated = true; }
+    let capped: Vec<Ipv4Cidr> = excludes.iter().take(MAX_EXCLUDE_PREFIXES).copied().collect();
+    if excludes.len() > capped.len() { truncated = true; }
 
     let mut allowed = complement_cidrs(&capped);
     let mut applied_excludes = capped.len();
