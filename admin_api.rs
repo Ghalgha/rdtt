@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 
 use crate::server_db::{self, Database, PasswordEntry, MAX_GENERATED_PASSWORDS};
-use crate::{credential_connections, profile_api, server_runtime, wireguard};
+use crate::{credential_connections, profile_api, profile_http, server_runtime, wireguard};
 
 #[derive(Clone, Copy, Default)]
 struct AdminAuthAttempt {
