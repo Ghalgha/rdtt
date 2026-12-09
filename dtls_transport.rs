@@ -29,6 +29,16 @@ fn handshake_semaphore() -> &'static Arc<Semaphore> {
 pub trait DatagramIo: Send + Sync {
     fn recv_from(&self, buffer: &mut [u8], timeout: Duration) -> io::Result<(usize, SocketAddr)>;
     fn send_to(&self, buffer: &[u8], peer: SocketAddr) -> io::Result<usize>;
+    fn send_to_until(&self, buffer: &[u8], peer: SocketAddr, deadline: Option<Instant>) -> io::Result<usize> {
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "DTLS write timeout"));
+        }
+        let result = self.send_to(buffer, peer)?;
+        if deadline.is_some_and(|end| Instant::now() > end) {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "DTLS write timeout"));
+        }
+        Ok(result)
+    }
 }
 
 pub struct RawTurnDatagram {
@@ -49,6 +59,10 @@ impl DatagramIo for RawTurnDatagram {
     fn send_to(&self, buffer: &[u8], peer: SocketAddr) -> io::Result<usize> {
         self.relay.write_to(buffer, peer).map_err(turn_io_error)
     }
+
+    fn send_to_until(&self, buffer: &[u8], peer: SocketAddr, deadline: Option<Instant>) -> io::Result<usize> {
+        self.relay.write_to_until(buffer, peer, deadline).map_err(turn_io_error)
+    }
 }
 
 impl DatagramIo for TurnObfsConn {
@@ -62,7 +76,7 @@ impl DatagramIo for TurnObfsConn {
 }
 
 enum DtlsCommand {
-    Write(Vec<u8>, Sender<Result<(), String>>),
+    Write(Vec<u8>, Option<Instant>, Sender<Result<(), String>>),
     Close,
 }
 
@@ -197,7 +211,7 @@ impl DtlsIo {
         }
         let (result_tx, result_rx) = mpsc::channel();
         self.commands
-            .send(DtlsCommand::Write(buffer.to_vec(), result_tx))
+            .send(DtlsCommand::Write(buffer.to_vec(), deadline, result_tx))
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "DTLS driver stopped"))?;
         let result = match deadline {
             Some(deadline) => result_rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -296,10 +310,14 @@ fn drive_dtls(
 
     loop {
         match command_rx.try_recv() {
-            Ok(DtlsCommand::Write(data, result_tx)) => {
-                let result = endpoint.write(Instant::now(), peer, &data)
-                    .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))
-                    .and_then(|_| flush_transmits(&mut endpoint, &*transport, peer));
+            Ok(DtlsCommand::Write(data, deadline, result_tx)) => {
+                let result = if deadline.is_some_and(|end| Instant::now() >= end) {
+                    Err(io::Error::new(io::ErrorKind::TimedOut, "DTLS write timeout"))
+                } else {
+                    endpoint.write(Instant::now(), peer, &data)
+                        .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))
+                        .and_then(|_| flush_transmits_until(&mut endpoint, &*transport, peer, deadline))
+                };
                 match result {
                     Ok(()) => {
                         let _ = result_tx.send(Ok(()));
@@ -425,8 +443,20 @@ fn flush_transmits(
     transport: &dyn DatagramIo,
     peer: SocketAddr,
 ) -> io::Result<()> {
+    flush_transmits_until(endpoint, transport, peer, None)
+}
+
+fn flush_transmits_until(
+    endpoint: &mut Endpoint,
+    transport: &dyn DatagramIo,
+    peer: SocketAddr,
+    deadline: Option<Instant>,
+) -> io::Result<()> {
     while let Some(message) = endpoint.poll_transmit() {
-        transport.send_to(&message.message, peer)?;
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "DTLS write timeout"));
+        }
+        transport.send_to_until(&message.message, peer, deadline)?;
     }
     Ok(())
 }
