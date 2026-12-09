@@ -35,14 +35,63 @@ fn split_request(request: Request<Body>) -> (Method, Option<String>, Option<Stri
     let content_type = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_owned);
     (parts.method, parts.uri.query().map(str::to_owned), content_type, remote, body)
 }
+
+fn decode_form_component(value: &[u8]) -> Vec<u8> {
+    fn hex_digit(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+    let mut output = Vec::with_capacity(value.len());
+    let mut index = 0;
+    while index < value.len() {
+        match value[index] {
+            b'+' => {
+                output.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < value.len() => {
+                if let (Some(high), Some(low)) = (hex_digit(value[index + 1]), hex_digit(value[index + 2])) {
+                    output.push((high << 4) | low);
+                    index += 3;
+                } else {
+                    output.push(value[index]);
+                    index += 1;
+                }
+            }
+            byte => {
+                output.push(byte);
+                index += 1;
+            }
+        }
+    }
+    output
+}
+
+fn insert_form_pairs(form: &mut HashMap<String, String>, encoded: &[u8]) {
+    for pair in encoded.split(|byte| *byte == b'&') {
+        if pair.is_empty() { continue; }
+        let separator = pair.iter().position(|byte| *byte == b'=').unwrap_or(pair.len());
+        let key = decode_form_component(&pair[..separator]);
+        let value = decode_form_component(pair.get(separator + 1..).unwrap_or_default());
+        let key = String::from_utf8_lossy(&key).into_owned();
+        let value = if key == "device_id" {
+            server_db::encode_go_string_bytes(&value)
+        } else {
+            String::from_utf8_lossy(&value).into_owned()
+        };
+        form.entry(key).or_insert(value);
+    }
+}
 async fn parse_form(body: Body, query: Option<String>, content_type: Option<String>) -> Result<HashMap<String, String>, ()> {
     let mut form = HashMap::new();
     let encoded = content_type.as_deref().is_some_and(|v| v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"));
     if !encoded {
         if let Some(q) = query {
-            for (k,v) in url::form_urlencoded::parse(q.as_bytes()) {
-                form.entry(k.into_owned()).or_insert_with(||v.into_owned());
-            }
+            insert_form_pairs(&mut form, q.as_bytes());
         }
         return Ok(form);
     }
@@ -59,13 +108,9 @@ async fn parse_form(body: Body, query: Option<String>, content_type: Option<Stri
             bytes.extend_from_slice(&data);
         }
     }
-    for (k,v) in url::form_urlencoded::parse(&bytes) {
-        form.entry(k.into_owned()).or_insert_with(||v.into_owned());
-    }
+    insert_form_pairs(&mut form, &bytes);
     if let Some(q) = query {
-        for (k,v) in url::form_urlencoded::parse(q.as_bytes()) {
-            form.entry(k.into_owned()).or_insert_with(||v.into_owned());
-        }
+            insert_form_pairs(&mut form, q.as_bytes());
     }
     Ok(form)
 }
