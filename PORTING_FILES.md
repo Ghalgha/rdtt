@@ -1,6 +1,6 @@
 # Перечень файлов оригинала, необходимых для работоспособности RDTT
 
-Список включает исходный код, Android-компоненты, ресурсы приложения, тесты и файлы сборки/конфигурации, относящиеся к сборке, запуску и работе приложения. Документация, лицензия и материалы для публикации приложения в список не входят. Наличие файла в списке не означает, что он уже перенесён.
+Список включает исходный код, Android-компоненты, ресурсы приложения, тесты и файлы сборки/конфигурации, относящиеся к сборке, запуску и работе приложения. Документация, лицензия и материалы для публикации приложения в список не входят. Go-специфичные модули зависимостей и скрипты сборки исходного Go-проекта исключены: их сборочная логика заменяется Rust-сборкой RDTT. Наличие файла в списке не означает, что он уже перенесён.
 
 ## Реализации Go, подлежащие переносу на Rust
 
@@ -185,21 +185,16 @@
 170. `server/netdiag_test.go`
 171. `server/obfs_test.go`
 
-## Сборка, конфигурация и скрипты, необходимые для сборки и запуска
+## Android-сборка и конфигурация, сохраняемые или адаптируемые для RDTT
 
 172. `app/build.gradle.kts`
 173. `build.gradle.kts`
-174. `go.mod`
-175. `go.sum`
-176. `gradle.properties`
-177. `gradle/gradle-daemon-jvm.properties`
-178. `gradle/wrapper/gradle-wrapper.jar`
-179. `gradle/wrapper/gradle-wrapper.properties`
-180. `gradlew`
-181. `scripts/build-go-lib.sh`
-182. `scripts/build-native-libs.sh`
-183. `settings.gradle.kts`
-184. `app/proguard-rules.pro`
-185. `go_client/go.mod`
+174. `gradle.properties`
+175. `gradle/gradle-daemon-jvm.properties`
+176. `gradle/wrapper/gradle-wrapper.jar`
+177. `gradle/wrapper/gradle-wrapper.properties`
+178. `gradlew`
+179. `settings.gradle.kts`
+180. `app/proguard-rules.pro`
 
-Всего: 185 файлов.
+Всего: 180 файлов.
