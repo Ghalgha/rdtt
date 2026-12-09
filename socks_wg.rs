@@ -322,7 +322,16 @@ async fn handle_socks5_connection(
     let port = u16::from_be_bytes(port_bytes);
     let host = match destination {
         Socks5Address::Ip(address) => normalize_ipv4_mapped(address).to_string(),
-        Socks5Address::Name(name) => name,
+        Socks5Address::Name(name) => match String::from_utf8(name) {
+            Ok(name) => name,
+            Err(_) => {
+                stream.write_all(&[5, 4, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrNotAvailable,
+                    "Failed to resolve destination: invalid domain name",
+                ));
+            }
+        },
         Socks5Address::Unknown => unreachable!(),
     };
 
@@ -490,7 +499,7 @@ fn is_benign_socks_noise(message: &str) -> bool {
 
 enum Socks5Address {
     Ip(IpAddr),
-    Name(String),
+    Name(Vec<u8>),
     Unknown,
 }
 
@@ -513,7 +522,7 @@ async fn read_socks5_address(stream: &mut TcpStream) -> io::Result<Socks5Address
             stream.read_exact(&mut length).await?;
             let mut name = vec![0u8; length[0] as usize];
             stream.read_exact(&mut name).await?;
-            Ok(Socks5Address::Name(String::from_utf8_lossy(&name).into_owned()))
+            Ok(Socks5Address::Name(name))
         }
         _ => Ok(Socks5Address::Unknown),
     }
