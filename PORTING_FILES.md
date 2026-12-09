@@ -1,68 +1,87 @@
-# Файлы оригинала для переноса на Rust
+# Полный список файлов оригинала для переноса в RDTT
+
+Список охватывает исходные реализации, которые требуется перенести в Rust, и сопутствующие файлы, которые требуется перенести без переписывания. Пункты не обозначают текущий статус выполнения.
+
+## Перенести реализацию на Rust
 
 1. `go_client/captcha_v2.go`
-2. `go_client/captcha_v2_slider.go`
-3. `go_client/creds.go`
-4. `go_client/creds_teams.go`
-5. `go_client/creds_teams_store.go`
-6. `go_client/creds_vkcalls.go`
-7. `go_client/dispatcher.go`
-8. `go_client/dns_chain.go`
-9. `go_client/doh.go`
-10. `go_client/errhint.go`
-11. `go_client/flow_pin.go`
-12. `go_client/group.go`
-13. `go_client/listen.go`
-14. `go_client/liveness.go`
-15. `go_client/main.go`
-16. `go_client/namegen.go`
-17. `go_client/netdiag.go`
-18. `go_client/obfs.go`
-19. `go_client/profiles.go`
-20. `go_client/protocol.go`
-21. `go_client/raw_diag.go`
-22. `go_client/rtp_streams.go`
-23. `go_client/session.go`
-24. `go_client/socks5.go`
-25. `go_client/socks_wg.go`
-26. `go_client/stats.go`
-27. `go_client/tun_fd.go`
-28. `go_client/turn_endpoint.go`
-29. `go_client/vk_account.go`
-30. `go_client/vk_anon_disabled.go`
-31. `go_client/wrap.go`
-32. `server/admin_api.go`
-33. `server/bot_links.go`
-34. `server/buffers.go`
-35. `server/connections.go`
-36. `server/core.go`
-37. `server/database_bot.go`
-38. `server/keys.go`
-39. `server/main.go`
-40. `server/nat.go`
-41. `server/netdiag.go`
-42. `server/obfs.go`
-43. `server/optimization.go`
-44. `server/profile_api.go`
-45. `server/raw.go`
-46. `server/rtp_streams.go`
-47. `server/statistics.go`
-48. `server/utilities.go`
-49. `server/wireguard.go`
-50. `app/src/main/java/com/wdtt/client/network/GoDnsProbe.kt`
-51. `app/src/main/java/com/wdtt/client/network/PeerAddress.kt`
-52. `app/src/main/java/com/wdtt/client/profiles/SubscriptionImport.kt`
-53. `app/src/main/java/com/wdtt/client/servers/AdminApiClient.kt`
-54. `app/src/main/java/com/wdtt/client/settings/BypassRoutes.kt`
-55. `app/src/main/java/com/wdtt/client/settings/BypassShare.kt`
-56. `app/src/main/java/com/wdtt/client/settings/SettingsStore.kt`
-57. `app/src/main/java/com/wdtt/client/tunnel/ConnectionDiagnostics.kt`
-58. `app/src/main/java/com/wdtt/client/tunnel/ConnectionPipeline.kt`
-59. `app/src/main/java/com/wdtt/client/tunnel/FullTunnelConfig.kt`
-60. `app/src/main/java/com/wdtt/client/vk/UserAgentGenerator.kt`
-61. `app/src/main/java/com/wdtt/client/vk/VkAccountInfo.kt`
-62. `app/src/main/java/com/wdtt/client/vk/VkApiJoin.kt`
-63. `app/src/main/java/com/wdtt/client/vk/VkCallHashGenerator.kt`
-64. `app/src/main/java/com/wdtt/client/vk/VkCallLiveness.kt`
-65. `app/src/main/java/com/wdtt/client/vk/VkCaptchaProfile.kt`
-66. `app/src/main/java/com/wdtt/client/ui/deploy/DeployTab.kt`
+1. `go_client/captcha_v2_slider.go`
+1. `go_client/creds.go`
+1. `go_client/creds_teams.go`
+1. `go_client/creds_teams_store.go`
+1. `go_client/creds_vkcalls.go`
+1. `go_client/dispatcher.go`
+1. `go_client/dns_chain.go`
+1. `go_client/doh.go`
+1. `go_client/errhint.go`
+1. `go_client/flow_pin.go`
+1. `go_client/group.go`
+1. `go_client/listen.go`
+1. `go_client/liveness.go`
+1. `go_client/main.go`
+1. `go_client/namegen.go`
+1. `go_client/netdiag.go`
+1. `go_client/obfs.go`
+1. `go_client/profiles.go`
+1. `go_client/protocol.go`
+1. `go_client/raw_diag.go`
+1. `go_client/rtp_streams.go`
+1. `go_client/session.go`
+1. `go_client/socks5.go`
+1. `go_client/socks_wg.go`
+1. `go_client/stats.go`
+1. `go_client/tun_fd.go`
+1. `go_client/turn_endpoint.go`
+1. `go_client/vk_account.go`
+1. `go_client/vk_anon_disabled.go`
+1. `go_client/wrap.go`
+1. `server/admin_api.go`
+1. `server/bot_links.go`
+1. `server/buffers.go`
+1. `server/connections.go`
+1. `server/core.go`
+1. `server/database_bot.go`
+1. `server/keys.go`
+1. `server/main.go`
+1. `server/nat.go`
+1. `server/netdiag.go`
+1. `server/obfs.go`
+1. `server/optimization.go`
+1. `server/profile_api.go`
+1. `server/raw.go`
+1. `server/rtp_streams.go`
+1. `server/statistics.go`
+1. `server/utilities.go`
+1. `server/wireguard.go`
+1. `app/src/main/java/com/wdtt/client/HashCheckHelper.kt`
+1. `app/src/main/java/com/wdtt/client/network/AppDnsResolver.kt`
+1. `app/src/main/java/com/wdtt/client/network/GoDnsProbe.kt`
+1. `app/src/main/java/com/wdtt/client/network/PeerAddress.kt`
+1. `app/src/main/java/com/wdtt/client/network/PingHelper.kt`
+1. `app/src/main/java/com/wdtt/client/network/ProfileDiagnostics.kt`
+1. `app/src/main/java/com/wdtt/client/profiles/SubscriptionImport.kt`
+1. `app/src/main/java/com/wdtt/client/servers/AdminApiClient.kt`
+1. `app/src/main/java/com/wdtt/client/settings/BypassRoutes.kt`
+1. `app/src/main/java/com/wdtt/client/settings/BypassShare.kt`
+1. `app/src/main/java/com/wdtt/client/settings/SettingsStore.kt`
+1. `app/src/main/java/com/wdtt/client/tunnel/ConnectionDiagnostics.kt`
+1. `app/src/main/java/com/wdtt/client/tunnel/ConnectionPipeline.kt`
+1. `app/src/main/java/com/wdtt/client/tunnel/FullTunnelConfig.kt`
+1. `app/src/main/java/com/wdtt/client/ui/deploy/DeployTab.kt`
+1. `app/src/main/java/com/wdtt/client/vk/UserAgentGenerator.kt`
+1. `app/src/main/java/com/wdtt/client/vk/VkAccountInfo.kt`
+1. `app/src/main/java/com/wdtt/client/vk/VkApiJoin.kt`
+1. `app/src/main/java/com/wdtt/client/vk/VkCallHashGenerator.kt`
+1. `app/src/main/java/com/wdtt/client/vk/VkCallLiveness.kt`
+1. `app/src/main/java/com/wdtt/client/vk/VkCaptchaProfile.kt`
+
+## Перенести без переписывания
+
+1. `app/src/main/assets/deploy.sh`
+
+## Исключения
+
+- `app/src/main/java/com/wdtt/client/update/AppUpdate.kt` — временно исключён по решению пользователя.
+- Android UI, Android lifecycle/services, WebView, Keystore, DataStore, ресурсы Android и Gradle/CI-инфраструктура не являются файлами для переноса в Rust-проект; Android-платформенные обязанности не переписываются механически в Rust.
+- Go/Kotlin тестовые файлы не включены как файлы приложения; их проверки должны быть представлены Rust-тестами при переносе соответствующей реализации.
+- Документация и исследовательские артефакты из `docs/` не являются исполняемой частью приложения и не включены.
