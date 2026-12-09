@@ -47,6 +47,7 @@ pub mod optimization;
 pub mod bot_links;
 pub mod full_tunnel_config;
 pub mod bypass_routes;
+pub mod bypass_share;
 pub mod connection_diagnostics;
 pub mod subscription_import;
 pub mod go_dns_probe;
