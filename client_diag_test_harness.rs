@@ -9,6 +9,16 @@ use std::{
 };
 use crate::{obfs, server_netdiag::{DiagReply, DiagRequest, DIAG_REPLY_MAGIC, DIAG_REQUEST_MAGIC}};
 
+fn normalize_ip(ip: std::net::IpAddr) -> std::net::IpAddr {
+    match ip {
+        std::net::IpAddr::V4(ip) => std::net::IpAddr::V4(ip),
+        std::net::IpAddr::V6(ip) => ip
+            .to_ipv4_mapped()
+            .map(std::net::IpAddr::V4)
+            .unwrap_or(std::net::IpAddr::V6(ip)),
+    }
+}
+
 fn is_ipv4_address(address: SocketAddr) -> bool {
     match address.ip() {
         std::net::IpAddr::V4(_) => true,
@@ -124,6 +134,7 @@ pub struct FakeTurnServer {
 }
 impl FakeTurnServer {
     pub fn start(bind: SocketAddr, denied_peer_ips: Vec<std::net::IpAddr>) -> io::Result<Self> {
+        let denied_peer_ips: Vec<_> = denied_peer_ips.into_iter().map(normalize_ip).collect();
         use crate::turn_stun::*;
         struct Allocation {
             expires_at: Instant,
@@ -169,8 +180,8 @@ impl FakeTurnServer {
                             if let Some(allocation) = allocations.get(&client) {
                                 if let (Ok(peer_raw), Ok(data)) = (request.get(ATTR_XOR_PEER_ADDRESS), request.get(ATTR_DATA)) {
                                     if let Ok(peer) = decode_xor_address(peer_raw, &request.transaction_id) {
-                                        if !denied_peer_ips.contains(&peer.ip())
-                                            && allocation.permissions.get(&peer.ip()).is_some_and(|expires_at| *expires_at > Instant::now())
+                                        if !denied_peer_ips.contains(&normalize_ip(peer.ip()))
+                                            && allocation.permissions.get(&normalize_ip(peer.ip())).is_some_and(|expires_at| *expires_at > Instant::now())
                                         {
                                             let _ = allocation.relay.send_to(data, peer);
                                         }
@@ -243,12 +254,12 @@ impl FakeTurnServer {
                                                     permission_error = Some((443, "Peer Address Family Mismatch"));
                                                     break;
                                                 }
-                                                Ok(peer) if denied_peer_ips.contains(&peer.ip()) => {
+                                                Ok(peer) if denied_peer_ips.contains(&normalize_ip(peer.ip())) => {
                                                     permission_error = Some((403, "Forbidden"));
                                                     break;
                                                 }
                                                 Ok(peer) => {
-                                                    allocation.permissions.insert(peer.ip(), Instant::now() + PERMISSION_LIFETIME);
+                                                    allocation.permissions.insert(normalize_ip(peer.ip()), Instant::now() + PERMISSION_LIFETIME);
                                                 }
                                                 Err(_) => {
                                                     permission_error = Some((400, "Bad Request"));
@@ -287,7 +298,7 @@ impl FakeTurnServer {
                                                     response.add(ATTR_ERROR_CODE, error);
                                                 }
                                             }
-                                            Ok((peer, _channel)) if denied_peer_ips.contains(&peer.ip()) => {
+                                            Ok((peer, _channel)) if denied_peer_ips.contains(&normalize_ip(peer.ip())) => {
                                                 response.class = CLASS_ERROR;
                                                 if let Ok(error) = encode_error_code(401, "Unauthorized") {
                                                     response.add(ATTR_ERROR_CODE, error);
@@ -305,7 +316,7 @@ impl FakeTurnServer {
                                                     }
                                                 } else {
                                                     let expires_at = Instant::now() + CHANNEL_BIND_LIFETIME;
-                                                    allocation.permissions.insert(peer.ip(), Instant::now() + PERMISSION_LIFETIME);
+                                                    allocation.permissions.insert(normalize_ip(peer.ip()), Instant::now() + PERMISSION_LIFETIME);
                                                     allocation.channels.insert(channel, (peer, expires_at));
                                                     allocation.channels_by_peer.insert(peer, (channel, expires_at));
                                                 }
@@ -353,8 +364,8 @@ impl FakeTurnServer {
                                     if let Some(allocation) = allocations.get(&client) {
                                         if let (Ok(peer_raw), Ok(data)) = (request.get(ATTR_XOR_PEER_ADDRESS), request.get(ATTR_DATA)) {
                                             if let Ok(peer) = decode_xor_address(peer_raw, &request.transaction_id) {
-                                                if !denied_peer_ips.contains(&peer.ip())
-                                                    && allocation.permissions.get(&peer.ip()).is_some_and(|expires_at| *expires_at > Instant::now())
+                                                if !denied_peer_ips.contains(&normalize_ip(peer.ip()))
+                                                    && allocation.permissions.get(&normalize_ip(peer.ip())).is_some_and(|expires_at| *expires_at > Instant::now())
                                                 {
                                                     let _ = allocation.relay.send_to(data, peer);
                                                 }
@@ -380,7 +391,7 @@ impl FakeTurnServer {
                         let size = u16::from_be_bytes([input[2], input[3]]) as usize;
                         if let Some(allocation) = allocations.get(&client) {
                             if let Some((peer, _)) = allocation.channels.get(&channel).copied() {
-                                if size <= n.saturating_sub(4) && !denied_peer_ips.contains(&peer.ip()) {
+                                if size <= n.saturating_sub(4) && !denied_peer_ips.contains(&normalize_ip(peer.ip())) {
                                     let _ = allocation.relay.send_to(&input[4..4 + size], peer);
                                     worker_channel_data_packets.fetch_add(1, Ordering::Relaxed);
                                 }
@@ -393,7 +404,7 @@ impl FakeTurnServer {
                     loop {
                         match allocation.relay.recv_from(&mut relay_input) {
                             Ok((n, peer)) => {
-                                if denied_peer_ips.contains(&peer.ip()) { continue; }
+                                if denied_peer_ips.contains(&normalize_ip(peer.ip())) { continue; }
                                 if let Some((channel, _)) = allocation.channels_by_peer.get(&peer).copied() {
                                     let mut frame = Vec::with_capacity(n + 4);
                                     frame.extend_from_slice(&channel.to_be_bytes());
@@ -401,7 +412,7 @@ impl FakeTurnServer {
                                     frame.extend_from_slice(&relay_input[..n]);
                                     frame.resize(4 + ((n + 3) & !3), 0);
                                     let _ = worker_socket.send_to(&frame, client);
-                                } else if allocation.permissions.get(&peer.ip()).is_some_and(|expires_at| *expires_at > Instant::now()) {
+                                } else if allocation.permissions.get(&normalize_ip(peer.ip())).is_some_and(|expires_at| *expires_at > Instant::now()) {
                                     let mut indication = Message::new(METHOD_DATA, CLASS_INDICATION, [0; 12]);
                                     indication.add(ATTR_XOR_PEER_ADDRESS, encode_xor_address(peer, &indication.transaction_id));
                                     indication.add(ATTR_DATA, &relay_input[..n]);
