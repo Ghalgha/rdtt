@@ -111,7 +111,7 @@ mod go_password_bytes_tests {
         let password = crate::server_db::encode_go_string_bytes(&[0xff, 0x80]);
         let actual = wrap_key_id(&password);
         let mut hasher = Sha256::new();
-        hasher.update(b"WDTT-WRAP-ID-v1\\0");
+        hasher.update(b"WDTT-WRAP-ID-v1\0");
         hasher.update([0xff, 0x80]);
         assert_eq!(actual, hex::encode(&hasher.finalize()[..8]));
     }
