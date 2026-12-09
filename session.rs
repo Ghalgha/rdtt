@@ -239,7 +239,12 @@ where
         if params.raw_mode {
             match protocol::request_raw_config(&mut protocol_conn, device_id, password) {
                 Ok((ip, dns, mtu)) if !ip.is_empty() => {
-                    let config = format!("RAWCONF:{ip}|{dns}|{mtu}").into_bytes();
+                    let mut config = b"RAWCONF:".to_vec();
+                    config.extend_from_slice(&ip);
+                    config.push(b'|');
+                    config.extend_from_slice(&dns);
+                    config.push(b'|');
+                    config.extend_from_slice(mtu.to_string().as_bytes());
                     let _ = config_channel.as_ref().unwrap().try_send(config);
                     config_delivered = true;
                 }
