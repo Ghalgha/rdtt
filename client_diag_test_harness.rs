@@ -223,10 +223,9 @@ impl FakeTurnServer {
                                                 }
                                             } else {
                                                 let channel = u16::from_be_bytes([channel_raw[0], channel_raw[1]]);
-                                                if permissions.contains(&peer.ip()) {
-                                                    channels.insert(channel, peer);
-                                                    channels_by_peer.insert(peer, channel);
-                                                }
+                                                permissions.insert(peer.ip());
+                                                channels.insert(channel, peer);
+                                                channels_by_peer.insert(peer, channel);
                                             }
                                         }
                                     }
