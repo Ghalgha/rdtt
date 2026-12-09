@@ -358,21 +358,47 @@ fn normalize_go_json_utf8(data: &[u8]) -> Vec<u8> {
         let byte = data[index];
         if !in_string {
             output.push(byte);
-            if byte == b'"' {
-                in_string = true;
-            }
+            if byte == b'"' { in_string = true; }
             index += 1;
             continue;
         }
-
         if escaped {
             output.push(byte);
             escaped = false;
             index += 1;
             continue;
         }
-
         if byte == b'\\' {
+            if index + 5 < data.len() && data[index + 1] == b'u' {
+                let hex = |slice: &[u8]| -> Option<u16> {
+                    let text = std::str::from_utf8(slice).ok()?;
+                    u16::from_str_radix(text, 16).ok()
+                };
+                if let Some(first) = hex(&data[index + 2..index + 6]) {
+                    if (0xD800..=0xDBFF).contains(&first) {
+                        if index + 11 < data.len()
+                            && data[index + 6] == b'\\'
+                            && data[index + 7] == b'u'
+                        {
+                            if let Some(second) = hex(&data[index + 8..index + 12]) {
+                                if (0xDC00..=0xDFFF).contains(&second) {
+                                    output.extend_from_slice(&data[index..index + 12]);
+                                    index += 12;
+                                    continue;
+                                }
+                            }
+                        }
+                        output.extend_from_slice(br"\uFFFD");
+                        index += 6;
+                        continue;
+                    }
+                    if (0xDC00..=0xDFFF).contains(&first) {
+                        output.extend_from_slice(br"\uFFFD");
+                        index += 6;
+                        continue;
+                    }
+                }
+            }
             output.push(byte);
             escaped = true;
             index += 1;
@@ -384,7 +410,6 @@ fn normalize_go_json_utf8(data: &[u8]) -> Vec<u8> {
             index += 1;
             continue;
         }
-
         if byte < 0x80 {
             output.push(byte);
             index += 1;
@@ -397,9 +422,7 @@ fn normalize_go_json_utf8(data: &[u8]) -> Vec<u8> {
             3
         } else if (0xF0..=0xF4).contains(&byte) {
             4
-        } else {
-            0
-        };
+        } else { 0 };
 
         if sequence_len != 0
             && index + sequence_len <= data.len()
@@ -408,21 +431,61 @@ fn normalize_go_json_utf8(data: &[u8]) -> Vec<u8> {
             output.extend_from_slice(&data[index..index + sequence_len]);
             index += sequence_len;
         } else {
-            // encoding/json replaces each invalid UTF-8 byte in a JSON string
-            // with U+FFFD and continues decoding the surrounding JSON value.
             output.extend_from_slice("\u{fffd}".as_bytes());
             index += 1;
         }
     }
-
     output
 }
 
+fn normalize_go_field_names(object: &mut serde_json::Map<String, serde_json::Value>, fields: &[&str]) {
+    let mut normalized = serde_json::Map::new();
+    for (key, value) in std::mem::take(object) {
+        let canonical = fields.iter()
+            .find(|field| field.eq_ignore_ascii_case(&key))
+            .copied()
+            .unwrap_or(&key);
+        normalized.insert(canonical.to_string(), value);
+    }
+    *object = normalized;
+}
+
+fn normalize_go_database_fields(value: &mut serde_json::Value) {
+    let Some(database) = value.as_object_mut() else { return; };
+    normalize_go_field_names(database, &["passwords", "devices"]);
+
+    if let Some(passwords) = database.get_mut("passwords").and_then(serde_json::Value::as_object_mut) {
+        for entry in passwords.values_mut().filter_map(serde_json::Value::as_object_mut) {
+            normalize_go_field_names(entry, &[
+                "label", "device_id", "device_ids", "max_devices", "expires_at",
+                "down_bytes", "up_bytes", "vk_hash", "ports", "is_deactivated",
+            ]);
+        }
+    }
+    if let Some(devices) = database.get_mut("devices").and_then(serde_json::Value::as_object_mut) {
+        for device in devices.values_mut().filter_map(serde_json::Value::as_object_mut) {
+            normalize_go_field_names(device, &[
+                "device_id", "ip", "priv_key", "pub_key", "down_bytes", "up_bytes",
+                "owner_id", "raw_ip", "raw_owner_id",
+            ]);
+        }
+    }
+}
 pub fn load_database(path: impl AsRef<Path>) -> Result<Database, String> {
     match fs::read(path) {
         Ok(data) => {
             let normalized = normalize_go_json_utf8(&data);
-            let mut db: Database = serde_json::from_slice(&normalized)
+            let trimmed = normalized.iter().copied()
+                .skip_while(u8::is_ascii_whitespace)
+                .collect::<Vec<_>>();
+            let mut value: serde_json::Value = if trimmed.as_slice() == b"null" {
+                serde_json::json!({})
+            } else {
+                serde_json::from_slice(&normalized)
+                    .map_err(|e| format!("parse db json: {e}"))?
+            };
+            normalize_go_database_fields(&mut value);
+            let mut db: Database = serde_json::from_value(value)
                 .map_err(|e| format!("parse db json: {e}"))?;
             normalize_database_go_strings(&mut db);
             Ok(db)
