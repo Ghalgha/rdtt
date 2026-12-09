@@ -404,6 +404,7 @@ impl FakeTurnServer {
                     }
                 }
 
+                let mut failed_allocations = Vec::new();
                 for (client, allocation) in allocations.iter_mut() {
                     loop {
                         match allocation.relay.recv_from(&mut relay_input) {
@@ -424,9 +425,15 @@ impl FakeTurnServer {
                                 }
                             }
                             Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                            Err(_) => break,
+                            Err(_) => {
+                                failed_allocations.push(*client);
+                                break;
+                            }
                         }
                     }
+                }
+                for client in failed_allocations {
+                    allocations.remove(&client);
                 }
             }
         })?;
