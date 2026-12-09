@@ -13,6 +13,55 @@ pub const MAX_GENERATED_PASSWORDS: usize = 10;
 
 fn is_false(value: &bool) -> bool { !*value }
 
+struct GoJsonString<'a>(&'a str);
+
+impl Serialize for GoJsonString<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(&go_json_string(self.0))
+    }
+}
+
+fn serialize_go_string<S>(value: &String, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    serializer.serialize_str(&go_json_string(value))
+}
+
+fn serialize_go_string_vec<S>(
+    value: &Option<Vec<String>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    value.as_ref()
+        .map(|items| items.iter().map(|item| go_json_string(item)).collect::<Vec<_>>())
+        .serialize(serializer)
+}
+
+fn serialize_go_string_map<V, S>(
+    value: &HashMap<String, V>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    V: Serialize,
+    S: serde::Serializer,
+{
+    let mut entries: Vec<_> = value.iter().collect();
+    entries.sort_by(|(left, _), (right, _)| {
+        decode_go_string_bytes(left).cmp(&decode_go_string_bytes(right))
+    });
+    let mut map = serde::Serializer::serialize_map(serializer, Some(entries.len()))?;
+    for (key, value) in entries {
+        serde::ser::SerializeMap::serialize_entry(&mut map, &GoJsonString(key), value)?;
+    }
+    serde::ser::SerializeMap::end(map)
+}
+
 const GO_STRING_MARKER: char = '\u{f0000}';
 const GO_STRING_BYTE_TAG: char = '\u{f0001}';
 const GO_STRING_LITERAL_TAG: char = '\u{f0002}';
@@ -154,6 +203,7 @@ fn normalize_database_go_strings(db: &mut Database) {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClientDevice {
+    #[serde(serialize_with = "serialize_go_string")]
     pub device_id: String,
     pub ip: String,
     pub priv_key: String,
@@ -173,7 +223,9 @@ pub struct ClientDevice {
 pub struct PasswordEntry {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
+    #[serde(serialize_with = "serialize_go_string")]
     pub device_id: String,
+    #[serde(serialize_with = "serialize_go_string_vec")]
     pub device_ids: Option<Vec<String>>,
     pub max_devices: i64,
     pub expires_at: i64,
@@ -195,9 +247,9 @@ pub struct Database {
     pub admin_id: String,
     #[serde(skip)]
     pub bot_token: String,
-    #[serde(default)]
+    #[serde(default, serialize_with = "serialize_go_string_map")]
     pub passwords: HashMap<String, Option<PasswordEntry>>,
-    #[serde(default)]
+    #[serde(default, serialize_with = "serialize_go_string_map")]
     pub devices: HashMap<String, ClientDevice>,
 }
 
@@ -300,56 +352,7 @@ pub fn load_database(path: impl AsRef<Path>) -> Result<Database, String> {
 
 pub fn save_database(path: impl AsRef<Path>, db: &Database) -> Result<(), String> {
     let path = path.as_ref();
-    // Serialize the two Go string-keyed maps manually: distinct byte strings
-    // can map to the same replacement-rune JSON key, and JSON objects must retain
-    // both entries (Go encoding/json emits duplicate object keys in that case).
-    let mut output = String::from("{\n  \"passwords\": {");
-    let mut passwords: Vec<_> = db.passwords.iter().collect();
-    passwords.sort_by(|(left, _), (right, _)| {
-        decode_go_string_bytes(left).cmp(&decode_go_string_bytes(right))
-    });
-    for (index, (password, entry)) in passwords.into_iter().enumerate() {
-        output.push_str(if index == 0 { "\n    " } else { ",\n    " });
-        output.push_str(&serde_json::to_string(&go_json_string(password))
-            .map_err(|e| format!("serialize db password key: {e}"))?);
-        output.push_str(": ");
-        let mut entry = entry.clone();
-        if let Some(entry) = entry.as_mut() {
-            entry.device_id = go_json_string(&entry.device_id);
-            if let Some(ids) = entry.device_ids.as_mut() {
-                for id in ids { *id = go_json_string(id); }
-            }
-        }
-        let encoded = serde_json::to_string_pretty(&entry)
-            .map_err(|e| format!("serialize db password entry: {e}"))?;
-        for (line_index, line) in encoded.lines().enumerate() {
-            if line_index > 0 { output.push('\n'); output.push_str("    "); }
-            output.push_str(line);
-        }
-    }
-    if !db.passwords.is_empty() { output.push_str("\n  "); }
-    output.push_str("},\n  \"devices\": {");
-    let mut devices: Vec<_> = db.devices.iter().collect();
-    devices.sort_by(|(left, _), (right, _)| {
-        decode_go_string_bytes(left).cmp(&decode_go_string_bytes(right))
-    });
-    for (index, (device_id, device)) in devices.into_iter().enumerate() {
-        output.push_str(if index == 0 { "\n    " } else { ",\n    " });
-        output.push_str(&serde_json::to_string(&go_json_string(device_id))
-            .map_err(|e| format!("serialize db device key: {e}"))?);
-        output.push_str(": ");
-        let mut device = device.clone();
-        device.device_id = go_json_string(&device.device_id);
-        let encoded = serde_json::to_string_pretty(&device)
-            .map_err(|e| format!("serialize db device: {e}"))?;
-        for (line_index, line) in encoded.lines().enumerate() {
-            if line_index > 0 { output.push('\n'); output.push_str("    "); }
-            output.push_str(line);
-        }
-    }
-    if !db.devices.is_empty() { output.push_str("\n  "); }
-    output.push_str("}\n}");
-    let data = output.into_bytes();
+    let data = serde_json::to_vec_pretty(db).map_err(|e| format!("serialize db: {e}"))?;
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let mut random = [0u8; 8];
     OsRng.try_fill_bytes(&mut random).map_err(|e| e.to_string())?;
