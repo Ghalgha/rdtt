@@ -68,6 +68,7 @@ pub mod server_netdiag;
 pub mod server_runtime;
 pub mod raw_connection;
 pub mod vk_calls;
+pub mod vk_api_join;
 pub mod credentials;
 pub mod captcha_v2_slider;
 pub mod captcha_v2;
