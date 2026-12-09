@@ -1830,7 +1830,7 @@ mod diagnostic_network_integration_tests {
             vec![crate::wrap::derive_wrap_key("good").unwrap().to_vec()],
             "device_limit", None, 65536, 65536,
         ).unwrap();
-        let relay = open_relay(turn.addr().unwrap(), server.addr().unwrap(), "good", None, &server);
+        let relay = open_relay(turn.addr().unwrap(), server.addr().unwrap(), "good", None);
         let result = relay.probe_any_key(
             server.addr().unwrap(), "pass", "dev-1", 0, 0, CancellationToken::new(),
         ).expect("diagnostic server should answer");
