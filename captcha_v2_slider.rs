@@ -213,7 +213,9 @@ pub fn parse_slider_puzzle_v2(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(raw_image)
         .map_err(|e| SliderError(format!("decode slider image: {e}")))?;
-    let image = image::load_from_memory(&bytes)
+    let decoder = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(bytes))
+        .map_err(|e| SliderError(format!("decode slider image: {e}")))?;
+    let image = DynamicImage::from_decoder(decoder)
         .map_err(|e| SliderError(format!("decode slider image: {e}")))?;
     Ok(SliderPuzzleV2 {
         image,
