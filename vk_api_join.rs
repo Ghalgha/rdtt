@@ -34,6 +34,48 @@ fn strip_vk_url_static(input: &str) -> String {
     value.trim_end_matches('/').to_owned()
 }
 
+/// Port of SettingsStore.replaceHashList: replace dead hashes in place,
+/// consume fresh hashes in order, then remove duplicates.
+pub fn replace_hash_list(current: &str, dead: &[String], fresh: &[String]) -> String {
+    use std::collections::{HashSet, VecDeque};
+
+    let dead_set: HashSet<String> = dead
+        .iter()
+        .map(|value| strip_vk_url_static(value.trim()))
+        .collect();
+    let mut queue: VecDeque<String> = fresh
+        .iter()
+        .map(|value| strip_vk_url_static(value.trim()))
+        .filter(|value| !value.trim().is_empty())
+        .collect();
+
+    let parts: Vec<String> = current
+        .split(|character: char| character == ',' || character.is_ascii_whitespace())
+        .map(|value| strip_vk_url_static(value.trim()))
+        .filter(|value| !value.trim().is_empty())
+        .collect();
+
+    if !parts.iter().any(|value| dead_set.contains(value)) {
+        return current.to_owned();
+    }
+
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    for hash in parts {
+        let replacement = if dead_set.contains(&hash) {
+            queue.pop_front()
+        } else {
+            Some(hash)
+        };
+        if let Some(value) = replacement {
+            if seen.insert(value.clone()) {
+                result.push(value);
+            }
+        }
+    }
+    result.join(",")
+}
+
 fn form_body(fields: &[(&str, &str)]) -> String {
     let mut serializer = form_urlencoded::Serializer::new(String::new());
     for (key, value) in fields {
@@ -368,4 +410,32 @@ pub fn parse_authorize_response(location: &str, successful: bool, body: &str) ->
         tail[..end].replace("&amp;", "&")
     }).filter(|value| !value.is_empty());
     AuthorizeHop { token: None, next_url: next }
+}
+
+#[cfg(test)]
+mod replacement_tests {
+    use super::*;
+
+    #[test]
+    fn replace_hash_list_matches_settings_store_order_and_fallback() {
+        let dead = vec![
+            "https://vk.com/call/join/dead-a?x=1".to_owned(),
+            "dead-b".to_owned(),
+        ];
+        let fresh = vec!["https://vk.ru/call/join/new-a#fragment".to_owned()];
+        assert_eq!(
+            replace_hash_list("first,dead-a dead-b,last", &dead, &fresh),
+            "first,new-a,last"
+        );
+        assert_eq!(
+            replace_hash_list("first,dead-a,dead-b,last", &dead, &[]),
+            "first,last"
+        );
+        assert_eq!(
+            replace_hash_list("first,first,dead-a", &dead, &["first".to_owned()]),
+            "first"
+        );
+        let unchanged = " first, unrelated ";
+        assert_eq!(replace_hash_list(unchanged, &dead, &fresh), unchanged);
+    }
 }
