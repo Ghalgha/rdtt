@@ -332,6 +332,26 @@ async fn start_call_with_retry(client: &Client, token: &str) -> Result<Option<St
     }
 }
 
+/// Mirrors VkCallHashGenerator.obtainAccessToken priority. The Android layer
+/// supplies tokens from VkCallLiveness and WebView; the HTTP fallback runs here.
+pub async fn obtain_access_token(
+    liveness_token: Option<&str>,
+    cookie_header: &str,
+    user_agent: &str,
+    webview_token: Option<&str>,
+) -> Result<String, String> {
+    if let Some(token) = liveness_token.filter(|value| !value.is_empty()) {
+        return Ok(token.to_owned());
+    }
+    if let Some(token) = obtain_access_token_via_http(cookie_header, user_agent).await? {
+        return Ok(token);
+    }
+    if let Some(token) = webview_token.filter(|value| !value.is_empty()) {
+        return Ok(token.to_owned());
+    }
+    Err("Не удалось получить токен VK. Перелогиньтесь в аккаунт VK.".to_owned())
+}
+
 /// Creates up to ten VK call links, preserving already-created links on later failure.
 pub async fn generate_hashes(access_token: &str, count: usize) -> Result<Vec<String>, String> {
     if access_token.is_empty() {
@@ -465,6 +485,24 @@ pub fn parse_authorize_response(location: &str, successful: bool, body: &str) ->
         .map(|value| value.as_str().replace("&amp;", "&"));
 
     AuthorizeHop { token: None, next_url }
+}
+
+/// Runs the complete token-source order used by VkCallHashGenerator before
+/// creating call links. Android-only WebView cookie extraction remains in Kotlin.
+pub async fn generate_hashes_with_token_sources(
+    liveness_token: Option<&str>,
+    cookie_header: &str,
+    user_agent: &str,
+    webview_token: Option<&str>,
+    count: usize,
+) -> Result<Vec<String>, String> {
+    let token = obtain_access_token(
+        liveness_token,
+        cookie_header,
+        user_agent,
+        webview_token,
+    ).await?;
+    generate_hashes(&token, count).await
 }
 
 #[cfg(test)]
