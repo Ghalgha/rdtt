@@ -183,8 +183,13 @@ async fn parse_form(body: Body, query: Option<String>, content_type: Option<Stri
                 continue;
             }
             let name = field.name().map(str::to_owned);
-            let value = field.text().await.map_err(|_| ())?;
+            let value = field.bytes().await.map_err(|_| ())?;
             if let Some(name) = name {
+                let value = if name == "device_id" {
+                    server_db::encode_go_string_bytes(&value)
+                } else {
+                    String::from_utf8_lossy(&value).into_owned()
+                };
                 values.entry(name).or_insert(value);
             }
         }
@@ -202,14 +207,10 @@ async fn parse_form(body: Body, query: Option<String>, content_type: Option<Stri
                 bytes.extend_from_slice(&data);
             }
         }
-        for (k,v) in url::form_urlencoded::parse(&bytes) {
-            values.entry(k.into_owned()).or_insert_with(||v.into_owned());
-        }
+        profile_http::insert_form_pairs(&mut values, &bytes);
     }
     if let Some(q) = query {
-        for (k,v) in url::form_urlencoded::parse(q.as_bytes()) {
-            values.entry(k.into_owned()).or_insert_with(||v.into_owned());
-        }
+        profile_http::insert_form_pairs(&mut values, q.as_bytes());
     }
     Ok(values)
 }
