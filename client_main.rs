@@ -1252,7 +1252,8 @@ async fn run_client_diagnostics_with_credentials(
             }
             _ = tokio::time::sleep(Duration::from_millis(1500)) => {}
         }
-        if let Ok(fresh) = fetch_turn_credentials(cancellation.clone(), link.to_owned(), 990).await {
+        crate::credentials::invalidate(990);
+        if let Ok(fresh) = get_turn_credentials(cancellation.clone(), link, 990).await {
             credentials = fresh;
         }
         relay_result = open(credentials.clone(), params.clone(), peer, keys.clone(), transport.clone()).await;
