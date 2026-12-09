@@ -237,7 +237,9 @@ fn parse_vk_captcha_error(error: &Value) -> VkCaptchaError {
 fn fatal_call_error(response: &Value) -> Option<CallUnavailableError> {
     let error = response.get("error")?.as_object()?;
     let code = error.get("error_code").and_then(|value| {
-        value.as_i64().or_else(|| value.as_str().and_then(|s| s.parse().ok()))
+        value.as_f64()
+            .map(|number| number as i64)
+            .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
     }).unwrap_or(0);
     if code != 951 && code != 954 && !(9000..=9999).contains(&code) {
         return None;
@@ -250,7 +252,7 @@ fn fatal_call_error(response: &Value) -> Option<CallUnavailableError> {
 
 fn vk_api_error(response: &Value) -> Option<VkCallsApiError> {
     let error = response.get("error")?.as_object()?;
-    let code = error.get("error_code").and_then(Value::as_i64).unwrap_or(0);
+    let code = error.get("error_code").and_then(Value::as_f64).map(|number| number as i64).unwrap_or(0);
     let message = error.get("error_msg").and_then(Value::as_str).unwrap_or_default().to_owned();
     if code == 0 && message.is_empty() {
         return None;
@@ -259,7 +261,7 @@ fn vk_api_error(response: &Value) -> Option<VkCallsApiError> {
 }
 
 fn ok_api_error(response: &Value) -> Option<VkCallsOkApiError> {
-    let code = response.get("error_code")?.as_i64()?;
+    let code = response.get("error_code")?.as_f64()? as i64;
     if code == 0 {
         return None;
     }
