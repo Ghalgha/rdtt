@@ -60,7 +60,7 @@ pub fn handle_get_config(
 
     let _ = server_runtime::save_db_locked(db);
 
-    let mut device = db.devices.get(device_id).cloned().unwrap_or_else(|| {
+    let mut device = db.devices.get(device_id).and_then(Option::as_ref).cloned().unwrap_or_else(|| {
         ClientDevice {
             device_id: device_id.to_owned(),
             ip: server_db::get_next_ip(db),
@@ -220,7 +220,7 @@ pub fn cleanup_expired_passwords_with_wg(
         }).unwrap_or_default();
 
         for device_id in device_ids {
-            if let Some(device) = db.devices.remove(&device_id) {
+            if let Some(Some(device)) = db.devices.remove(&device_id) {
                 let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
             }
         }
