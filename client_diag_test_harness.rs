@@ -385,7 +385,6 @@ impl FakeTurnServer {
                         {
                             let _ = response.add_long_term_integrity(USER, REALM, PASS);
                         }
-                        let _ = response.add_fingerprint();
                         if request.class == CLASS_REQUEST {
                             if let Ok(raw) = response.encode() { let _ = worker_socket.send_to(&raw, client); }
                         }
