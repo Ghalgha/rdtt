@@ -249,39 +249,40 @@ pub fn load_database(path: impl AsRef<Path>) -> Result<Database, String> {
 
 pub fn save_database(path: impl AsRef<Path>, db: &Database) -> Result<(), String> {
     let path = path.as_ref();
-    let mut value = serde_json::to_value(db).map_err(|e| format!("serialize db: {e}"))?;
-    if let serde_json::Value::Object(root) = &mut value {
-        if let Some(serde_json::Value::Object(passwords)) = root.get_mut("passwords") {
-            let old = std::mem::take(passwords);
-            *passwords = old.into_iter().map(|(key, value)| (go_json_string(&key), value)).collect();
-        }
-        if let Some(serde_json::Value::Object(devices)) = root.get_mut("devices") {
-            let old = std::mem::take(devices);
-            *devices = old.into_iter().map(|(key, mut value)| {
-                if let serde_json::Value::Object(fields) = &mut value {
-                    if let Some(serde_json::Value::String(id)) = fields.get_mut("device_id") {
-                        *id = go_json_string(id);
-                    }
-                }
-                (go_json_string(&key), value)
-            }).collect();
-        }
-        if let Some(serde_json::Value::Object(passwords)) = root.get_mut("passwords") {
-            for value in passwords.values_mut() {
-                if let serde_json::Value::Object(fields) = value {
-                    if let Some(serde_json::Value::String(id)) = fields.get_mut("device_id") {
-                        *id = go_json_string(id);
-                    }
-                    if let Some(serde_json::Value::Array(ids)) = fields.get_mut("device_ids") {
-                        for id in ids {
-                            if let serde_json::Value::String(id) = id { *id = go_json_string(id); }
-                        }
-                    }
-                }
+    // Serialize the two Go string-keyed maps manually: distinct byte strings
+    // can map to the same replacement-rune JSON key, and JSON objects must retain
+    // both entries (Go encoding/json emits duplicate object keys in that case).
+    let mut output = String::from("{\\n  \\"passwords\\": {");
+    for (index, (password, entry)) in db.passwords.iter().enumerate() {
+        output.push_str(if index == 0 { "\\n    " } else { ",\\n    " });
+        output.push_str(&serde_json::to_string(&go_json_string(password))
+            .map_err(|e| format!("serialize db password key: {e}"))?);
+        output.push_str(": ");
+        let mut entry = entry.clone();
+        if let Some(entry) = entry.as_mut() {
+            entry.device_id = go_json_string(&entry.device_id);
+            if let Some(ids) = entry.device_ids.as_mut() {
+                for id in ids { *id = go_json_string(id); }
             }
         }
+        output.push_str(&serde_json::to_string(&entry)
+            .map_err(|e| format!("serialize db password entry: {e}"))?);
     }
-    let data = serde_json::to_vec_pretty(&value).map_err(|e| format!("serialize db: {e}"))?;
+    if !db.passwords.is_empty() { output.push_str("\\n  "); }
+    output.push_str("},\\n  \\"devices\\": {");
+    for (index, (device_id, device)) in db.devices.iter().enumerate() {
+        output.push_str(if index == 0 { "\\n    " } else { ",\\n    " });
+        output.push_str(&serde_json::to_string(&go_json_string(device_id))
+            .map_err(|e| format!("serialize db device key: {e}"))?);
+        output.push_str(": ");
+        let mut device = device.clone();
+        device.device_id = go_json_string(&device.device_id);
+        output.push_str(&serde_json::to_string(&device)
+            .map_err(|e| format!("serialize db device: {e}"))?);
+    }
+    if !db.devices.is_empty() { output.push_str("\\n  "); }
+    output.push_str("}\\n}");
+    let data = output.into_bytes();
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let mut random = [0u8; 8];
     OsRng.try_fill_bytes(&mut random).map_err(|e| e.to_string())?;
@@ -348,10 +349,8 @@ mod go_string_compatibility_tests {
         });
         save_database(&path, &db).unwrap();
         let json = fs::read_to_string(&path).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-        let devices = parsed.get("devices").and_then(serde_json::Value::as_object).unwrap();
-        assert_eq!(devices.len(), 1);
-        assert!(devices.contains_key("\u{fffd}"));
+        assert_eq!(json.matches("\u{fffd}\":").count(), 2);
+        assert_eq!(json.matches("\"device_id\": \"\u{fffd}\"").count(), 2);
         let _ = fs::remove_file(path);
     }
 }
