@@ -288,7 +288,7 @@ mod tests {
         let peer_addr = peer.local_addr().unwrap();
         let peer_worker = thread::spawn(move || {
             let mut data = [0u8; 128];
-            for (expected, response) in [(b"probe".as_slice(), b"reply".as_slice()), (b"channel".as_slice(), b"second".as_slice())] {
+            for (expected, response) in [(&b"probe"[..], &b"reply"[..]), (&b"channel"[..], &b"second"[..])] {
                 let (n, from) = peer.recv_from(&mut data).unwrap();
                 assert_eq!(&data[..n], expected);
                 peer.send_to(response, from).unwrap();
