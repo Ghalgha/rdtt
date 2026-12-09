@@ -197,7 +197,7 @@ pub fn parse_stdout_line(line: &str) -> DeployOutputLine {
 }
 
 pub fn should_report_stdout_error(clean_line: &str) -> bool {
-    clean_line.contains("[✗]") || clean_line.contains("FAIL") || (clean_line.contains("error") && !clean_line.contains("2>/dev/null"))
+    clean_line.contains("[✗]") || clean_line.contains("FAIL") || (clean_line.to_ascii_lowercase().contains("error") && !clean_line.contains("2>/dev/null"))
 }
 
 pub fn should_report_stderr_error(clean_line: &str) -> bool {
