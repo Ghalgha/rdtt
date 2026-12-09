@@ -136,7 +136,8 @@ impl FakeTurnServer {
             const PASS: &str = "p";
             const REALM: &str = "test";
             const NONCE: &str = "rdtt-test-nonce";
-            let mut allocation: Option<SocketAddr> = None;
+            const ALLOCATION_LIFETIME: Duration = Duration::from_secs(10 * 60);
+            let mut allocation: Option<(SocketAddr, Instant)> = None;
             const PERMISSION_LIFETIME: Duration = Duration::from_secs(5 * 60);
             const CHANNEL_BIND_LIFETIME: Duration = Duration::from_secs(10 * 60);
             let mut permissions = std::collections::HashMap::<std::net::IpAddr, Instant>::new();
@@ -146,6 +147,12 @@ impl FakeTurnServer {
             let mut relay_input = [0u8; 65536];
             while !worker_stop.load(Ordering::Acquire) {
                 let now = Instant::now();
+                if allocation.is_some_and(|(_, expires_at)| expires_at <= now) {
+                    allocation = None;
+                    permissions.clear();
+                    channels.clear();
+                    channels_by_peer.clear();
+                }
                 permissions.retain(|_, expires_at| *expires_at > now);
                 channels.retain(|_, (_, expires_at)| *expires_at > now);
                 channels_by_peer.retain(|_, (_, expires_at)| *expires_at > now);
@@ -180,7 +187,7 @@ impl FakeTurnServer {
                         } else {
                             match request.method {
                                 METHOD_ALLOCATE => {
-                                    allocation = Some(client);
+                                    allocation = Some((client, Instant::now() + ALLOCATION_LIFETIME));
                                     response.add(ATTR_XOR_RELAYED_ADDRESS, encode_xor_address(relay_addr, &request.transaction_id));
                                     response.add(ATTR_XOR_MAPPED_ADDRESS, encode_xor_address(client, &request.transaction_id));
                                     response.add_u32(ATTR_LIFETIME, 600);
@@ -248,7 +255,27 @@ impl FakeTurnServer {
                                         }
                                     }
                                 }
-                                METHOD_REFRESH => {}
+                                METHOD_REFRESH => {
+                                    if allocation.is_some_and(|(owner, expires_at)| owner == client && expires_at > Instant::now()) {
+                                        let lifetime = request.get_u32(ATTR_LIFETIME).unwrap_or(600);
+                                        if lifetime == 0 {
+                                            allocation = None;
+                                            permissions.clear();
+                                            channels.clear();
+                                            channels_by_peer.clear();
+                                            response.add_u32(ATTR_LIFETIME, 0);
+                                        } else {
+                                            let lifetime = Duration::from_secs(lifetime as u64);
+                                            allocation = Some((client, Instant::now() + lifetime));
+                                            response.add_u32(ATTR_LIFETIME, lifetime.as_secs() as u32);
+                                        }
+                                    } else {
+                                        response.class = CLASS_ERROR;
+                                        if let Ok(error) = encode_error_code(437, "Allocation Mismatch") {
+                                            response.add(ATTR_ERROR_CODE, error);
+                                        }
+                                    }
+                                }
                                 METHOD_SEND => {
                                     if let (Ok(peer_raw), Ok(data)) = (request.get(ATTR_XOR_PEER_ADDRESS), request.get(ATTR_DATA)) {
                                         if let Ok(peer) = decode_xor_address(peer_raw, &request.transaction_id) {
@@ -271,6 +298,7 @@ impl FakeTurnServer {
                     } else if n >= 4 {
                         let channel = u16::from_be_bytes([input[0], input[1]]);
                         let size = u16::from_be_bytes([input[2], input[3]]) as usize;
+                        if allocation.is_some_and(|(owner, expires_at)| owner == client && expires_at > Instant::now()) {
                         if let Some((peer, _)) = channels.get(&channel).copied() {
                             if size <= n.saturating_sub(4)
                                 && !denied_peer_ips.contains(&peer.ip())
@@ -284,7 +312,7 @@ impl FakeTurnServer {
                 }
                 if let Ok((n, peer)) = worker_relay.recv_from(&mut relay_input) {
                     if denied_peer_ips.contains(&peer.ip()) { continue; }
-                    if let Some(client) = allocation {
+                    if let Some((client, _)) = allocation.filter(|(_, expires_at)| *expires_at > Instant::now()) {
                         if let Some((channel, _)) = channels_by_peer.get(&peer).copied() {
                             let mut frame = Vec::with_capacity(n + 4);
                             frame.extend_from_slice(&channel.to_be_bytes());
