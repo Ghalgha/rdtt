@@ -48,12 +48,13 @@ pub fn normalize_doh_endpoint(raw: &str) -> Option<String> {
     if raw.is_empty() || !raw.to_ascii_lowercase().starts_with("https://") { return None; }
     let mut url = Url::parse(raw).ok()?;
     if url.scheme() != "https" || url.host_str().is_none() { return None; }
-    let decoded_path = decode_doh_path(url.path())?;
-    let path = decoded_path.trim();
-    if path.is_empty() || path == "/" {
-        url.set_path("/dns-query");
-    } else if path != decoded_path {
-        url.set_path(path);
+    if let Some(decoded_path) = decode_doh_path(url.path()) {
+        let path = decoded_path.trim();
+        if path.is_empty() || path == "/" {
+            url.set_path("/dns-query");
+        } else if path != decoded_path {
+            url.set_path(path);
+        }
     }
     url.set_query(None);
     url.set_fragment(None);
