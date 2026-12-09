@@ -63,7 +63,7 @@ mod tests {
         assert!(is_vk_anon_disabled_error(Some("error_code: 9005")));
         assert!(is_vk_anon_disabled_error(Some("Anonymous calls are disabled")));
         assert!(!is_vk_anon_disabled_error(Some("error_code=96")));
-        assert!(!is_vk_anon_disabled_error(Some("error_code=\\v960")));
+        assert!(!is_vk_anon_disabled_error(Some("error_code=\\x0B960")));
         assert!(is_vk_anon_disabled_error(Some("error_code=\\t960")));
     }
 }
