@@ -154,7 +154,7 @@ pub struct DeployProgressLine {
     pub message: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum DeployOutputLine {
     Progress(DeployProgressLine),
     Text(String),
