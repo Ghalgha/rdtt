@@ -1929,7 +1929,7 @@ mod diagnostic_network_integration_tests {
             vec![crate::wrap::derive_wrap_key("good").unwrap().to_vec()],
             "ok", None, 600, 65536,
         ).unwrap();
-        let relay = open_relay(turn.addr().unwrap(), server.addr().unwrap(), "good", None, &server);
+        let relay = open_relay(turn.addr().unwrap(), server.addr().unwrap(), "good", None);
         let started = std::time::Instant::now();
         let result = relay.probe_any_key(
             server.addr().unwrap(), "pass", "dev-1", 1200, 0, CancellationToken::new(),
