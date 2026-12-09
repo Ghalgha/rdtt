@@ -12,7 +12,8 @@ pub struct VkAccount {
 
 fn opt_string(value: Option<&Value>) -> String {
     match value {
-        None | Some(Value::Null) => String::new(),
+        None => String::new(),
+        Some(Value::Null) => "null".to_owned(),
         Some(Value::String(value)) => value.clone(),
         Some(value) => value.to_string(),
     }
@@ -23,9 +24,10 @@ pub fn parse(body: &str) -> Option<VkAccount> {
     let root: Value = serde_json::from_str(body).ok()?;
     let user = root.get("response")?.as_array()?.first()?.as_object()?;
     let id = user.get("id").and_then(|value| {
-        value.as_i64().map(|number| number)
+        value.as_i64()
             .or_else(|| value.as_f64().map(|number| number as i64))
-            .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+            .or_else(|| value.as_str().and_then(|text| text.parse::<i64>().ok()
+                .or_else(|| text.parse::<f64>().ok().map(|number| number as i64))))
     }).unwrap_or(0);
     if id <= 0 { return None; }
     let name = [opt_string(user.get("first_name")), opt_string(user.get("last_name"))]
