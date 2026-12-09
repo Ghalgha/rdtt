@@ -410,7 +410,7 @@ fn normalize_go_json_utf8(data: &[u8]) -> Vec<u8> {
         } else {
             // encoding/json replaces each invalid UTF-8 byte in a JSON string
             // with U+FFFD and continues decoding the surrounding JSON value.
-            output.extend_from_slice("\\u{ef}\\u{bf}\\u{bd}".as_bytes());
+            output.extend_from_slice("\u{ef}\u{bf}\u{bd}".as_bytes());
             index += 1;
         }
     }
