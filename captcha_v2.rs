@@ -35,6 +35,23 @@ fn captcha_error(message: impl Into<String>) -> Box<dyn Error + Send + Sync> {
     Box::new(std::io::Error::new(std::io::ErrorKind::Other, message.into()))
 }
 
+async fn wait_captcha_v2_cancellable(
+    cancelled: &AtomicBool,
+    duration: Duration,
+) -> CaptchaResult<()> {
+    let deadline = tokio::time::Instant::now() + duration;
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(captcha_error("operation cancelled"));
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        tokio::time::sleep(remaining.min(Duration::from_millis(10))).await;
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct CaptchaV2Init {
     pub data: CaptchaV2InitData,
@@ -139,7 +156,10 @@ impl CaptchaV2Session {
                 }
                 Err(error) => {
                     eprintln!("[КАПЧА] v2: ошибка на попытке {attempt}: {error}");
-                    tokio::time::sleep(Duration::from_millis((attempt.min(10) * 500) as u64)).await;
+                    wait_captcha_v2_cancellable(
+                        &session.ctx_cancelled,
+                        Duration::from_millis((attempt.min(10) * 500) as u64),
+                    ).await?;
                 }
             }
         }
@@ -284,7 +304,10 @@ impl CaptchaV2Session {
             ("browser_fp", browser_fp), ("device", &device), ("access_token", ""),
         ];
         self.captcha_request("captchaNotRobot.componentDone", &values).await?;
-        tokio::time::sleep(Duration::from_millis(rand::thread_rng().gen_range(800..1300))).await;
+        wait_captcha_v2_cancellable(
+            &self.ctx_cancelled,
+            Duration::from_millis(rand::thread_rng().gen_range(800..1300)),
+        ).await?;
         let check = self.perform_captcha_check(session_token, browser_fp, hash, "{}", "[]", debug_info).await?;
         if !check.show_type.is_empty() && !check.show_type.eq_ignore_ascii_case("checkbox") {
             return Err(Box::new(CaptchaV2ShowTypeError { show_type: check.show_type }));
