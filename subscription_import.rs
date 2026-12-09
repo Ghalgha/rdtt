@@ -61,9 +61,9 @@ fn opt_i32(value: Option<&Value>, default: i32) -> i32 {
 }
 
 fn opt_f64(value: Option<&Value>, default: f64) -> f64 {
-    value.and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse::<i32>().ok()
-                .or_else(|| s.parse::<f64>().ok().map(|number| number as i32)))))
-        .unwrap_or(default)
+    value.and_then(|v| {
+        v.as_f64().or_else(|| v.as_str().and_then(|text| text.parse::<f64>().ok()))
+    }).unwrap_or(default)
 }
 
 fn parse_profile_object(object: &Value) -> Option<ImportedConnectionProfile> {
