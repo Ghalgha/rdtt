@@ -3,7 +3,7 @@ use std::{
     collections::BTreeMap,
     io,
     net::{SocketAddr, UdpSocket},
-    sync::{atomic::{AtomicBool, Ordering}, Arc},
+    sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Arc},
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -114,6 +114,7 @@ pub struct FakeTurnServer {
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     relay_addr: SocketAddr,
+    channel_data_packets: Arc<AtomicUsize>,
 }
 impl FakeTurnServer {
     pub fn start(bind: SocketAddr, denied_peer_ips: Vec<std::net::IpAddr>) -> io::Result<Self> {
@@ -128,6 +129,8 @@ impl FakeTurnServer {
         let worker_socket = Arc::clone(&socket);
         let worker_relay = Arc::clone(&relay);
         let worker_stop = Arc::clone(&stop);
+        let channel_data_packets = Arc::new(AtomicUsize::new(0));
+        let worker_channel_data_packets = Arc::clone(&channel_data_packets);
         let worker = thread::Builder::new().name("fake-turn-server".into()).spawn(move || {
             const USER: &str = "u";
             const PASS: &str = "p";
@@ -228,7 +231,9 @@ impl FakeTurnServer {
                                 && !denied_peer_ips.contains(&peer.ip())
                                 && permissions.contains(&peer.ip())
                             {
-                                let _ = worker_relay.send_to(&input[4..4 + size], peer);
+                                if worker_relay.send_to(&input[4..4 + size], peer).is_ok() {
+                                    worker_channel_data_packets.fetch_add(1, Ordering::Relaxed);
+                                }
                             }
                         }
                     }
@@ -255,10 +260,11 @@ impl FakeTurnServer {
                 // The client-side request is handled in the next receive iteration.
             }
         })?;
-        Ok(Self { socket, stop, worker: Some(worker), relay_addr })
+        Ok(Self { socket, stop, worker: Some(worker), relay_addr, channel_data_packets })
     }
     pub fn addr(&self) -> io::Result<SocketAddr> { self.socket.local_addr() }
     pub fn relay_addr(&self) -> SocketAddr { self.relay_addr }
+    pub fn channel_data_packets(&self) -> usize { self.channel_data_packets.load(Ordering::Relaxed) }
 }
 impl Drop for FakeTurnServer {
     fn drop(&mut self) {
@@ -282,9 +288,11 @@ mod tests {
         let peer_addr = peer.local_addr().unwrap();
         let peer_worker = thread::spawn(move || {
             let mut data = [0u8; 128];
-            let (n, from) = peer.recv_from(&mut data).unwrap();
-            assert_eq!(&data[..n], b"probe");
-            peer.send_to(b"reply", from).unwrap();
+            for (expected, response) in [(b"probe".as_slice(), b"reply".as_slice()), (b"channel".as_slice(), b"second".as_slice())] {
+                let (n, from) = peer.recv_from(&mut data).unwrap();
+                assert_eq!(&data[..n], expected);
+                peer.send_to(response, from).unwrap();
+            }
         });
         let credentials = TurnCredentials {
             username: "u".into(),
@@ -304,7 +312,13 @@ mod tests {
         let (n, from) = relay.read_from(&mut response, Some(Duration::from_secs(2))).unwrap();
         assert_eq!(from, peer_addr);
         assert_eq!(&response[..n], b"reply");
+        thread::sleep(Duration::from_millis(300));
+        relay.write_to(b"channel", peer_addr).unwrap();
+        let (n, from) = relay.read_from(&mut response, Some(Duration::from_secs(2))).unwrap();
+        assert_eq!(from, peer_addr);
+        assert_eq!(&response[..n], b"second");
         peer_worker.join().unwrap();
+        assert!(turn.channel_data_packets() > 0, "second exchange should use TURN ChannelData");
         relay.close().unwrap();
         client.close();
         drop(turn);
