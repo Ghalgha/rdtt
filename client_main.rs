@@ -3,6 +3,17 @@ use crate::vk_anon_disabled::is_vk_anon_disabled_error;
 use std::io::BufRead;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
+static LEGACY_CAPTCHA_RESULT_CHAN: std::sync::OnceLock<(std::sync::mpsc::SyncSender<String>, std::sync::Mutex<std::sync::mpsc::Receiver<String>>)> = std::sync::OnceLock::new();
+fn legacy_captcha_result_channel() -> &'static (std::sync::mpsc::SyncSender<String>, std::sync::Mutex<std::sync::mpsc::Receiver<String>>) {
+    LEGACY_CAPTCHA_RESULT_CHAN.get_or_init(|| { let (sender, receiver) = std::sync::mpsc::sync_channel(1); (sender, std::sync::Mutex::new(receiver)) })
+}
+fn drain_legacy_captcha_result() {
+    let receiver = &legacy_captcha_result_channel().1;
+    while receiver.lock().unwrap().try_recv().is_ok() {}
+}
+fn recv_legacy_captcha_result_timeout(timeout: Duration) -> Result<String, std::sync::mpsc::RecvTimeoutError> {
+    legacy_captcha_result_channel().1.lock().unwrap().recv_timeout(timeout)
+}
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -29,8 +40,8 @@ pub fn handle_stdin_line(
         }
         _ if line.starts_with("CAPTCHA_RESULT|") => {
             let result = &line["CAPTCHA_RESULT|".len()..];
-            crate::captcha_mode::drain_captcha_result();
-            crate::captcha_mode::send_captcha_result(result.to_owned());
+            drain_legacy_captcha_result();
+            let _ = legacy_captcha_result_channel().0.send(result.to_owned());
             eprintln!("[КАПЧА] Ответ из приложения получен");
         }
         _ if line.starts_with("TURN_CREDS|") => {
@@ -198,9 +209,9 @@ pub async fn fetch_turn_credentials(
                 let (username, password, urls) = crate::credentials::fetch_serialized(
                     &cancellation,
                     || async {
-                        crate::vk_calls::get_vk_creds_via_vk_calls_path(cancellation.clone(), &link, stream_id)
-                            .await
-                            .map_err(|error| error.to_string())
+                        vk_legacy_auth::fetch_anonymous_credentials(
+                            cancellation.clone(), &link, stream_id,
+                        ).await
                     },
                 )
                 .await?;
@@ -2244,4 +2255,565 @@ mod diagnostic_network_integration_tests {
         assert!(started.elapsed() < Duration::from_secs(5));
         relay.close();
     }
+}
+
+
+mod vk_legacy_auth {
+use rand::Rng;
+use serde_json::Value;
+use std::sync::atomic::{AtomicI64, AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+use url::form_urlencoded;
+use uuid::Uuid;
+use wreq::Client;
+use wreq_util::{Emulation, Profile as HttpProfile};
+
+use crate::profiles::{self, Profile, SavedProfile};
+use crate::turn_endpoint::turn_urls_to_addresses;
+use crate::vk_calls::{VkCaptchaError, VkCallsFailureKind};
+
+const VK_CREDENTIALS: [(&str, &str); 2] = [
+    ("6287487", "MuAxFaKDYDOICzGnEOhp"),
+    ("8202606", "lMRsTiMCyPnp5vfoldmn"),
+];
+const VK_CREDENTIAL_ATTEMPT_LIMIT: usize = 4;
+const OK_APPLICATION_KEY: &str = "CGMMEJLGDIHBABABA";
+const CAPTCHA_AUTO_WEBVIEW_TIMEOUT: Duration = Duration::from_secs(10);
+const CAPTCHA_MANUAL_WEBVIEW_TIMEOUT: Duration = Duration::from_secs(60);
+const CAPTCHA_SELECTED_WEBVIEW_TIMEOUT: Duration = Duration::from_secs(120);
+
+static GLOBAL_CAPTCHA_LOCKOUT: AtomicI64 = AtomicI64::new(0);
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+fn query_escape(value: &str) -> String {
+    form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+fn random_delay(min_ms: u64, max_ms: u64) -> Duration {
+    Duration::from_millis(rand::thread_rng().gen_range(min_ms..=max_ms))
+}
+
+async fn cancellable_delay(
+    cancellation: &CancellationToken,
+    delay: Duration,
+) -> Result<(), String> {
+    tokio::select! {
+        _ = cancellation.cancelled() => Err("context canceled".to_owned()),
+        _ = tokio::time::sleep(delay) => Ok(()),
+    }
+}
+
+fn new_client(cancellation: &CancellationToken) -> Result<Client, String> {
+    let emulation = Emulation::builder()
+        .profile(HttpProfile::Chrome146)
+        .headers(false)
+        .build();
+    crate::dns_chain::configure_wreq_builder(
+        Client::builder(),
+        &["login.vk.ru", "api.vk.ru", "calls.okcdn.ru"],
+        cancellation,
+    )
+    .timeout(Duration::from_secs(20))
+    .emulation(emulation)
+    .cookie_store(true)
+    .build()
+    .map_err(|error| format!("failed to initialize tls_client: {error}"))
+}
+
+async fn do_request(
+    client: &Client,
+    cancellation: &CancellationToken,
+    data: &str,
+    url: &str,
+    profile: &Profile,
+) -> Result<Value, String> {
+    let domain = url::Url::parse(url)
+        .map_err(|error| format!("parse request URL: {error}"))?
+        .host_str()
+        .ok_or_else(|| "parse request URL: missing host".to_owned())?
+        .to_owned();
+
+    let response = tokio::select! {
+        _ = cancellation.cancelled() => return Err("context canceled".to_owned()),
+        result = client.post(url)
+            .header("Host", domain)
+            .header("User-Agent", &profile.user_agent)
+            .header("sec-ch-ua", &profile.sec_ch_ua)
+            .header("sec-ch-ua-mobile", &profile.sec_ch_ua_mobile)
+            .header("sec-ch-ua-platform", &profile.sec_ch_ua_platform)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .header("Accept", "*/*")
+            .header("Origin", "https://vk.ru")
+            .header("Referer", "https://vk.ru/")
+            .header("Sec-Fetch-Site", "same-site")
+            .header("Sec-Fetch-Mode", "cors")
+            .header("Sec-Fetch-Dest", "empty")
+            .header("Priority", "u=1, i")
+            .body(data.to_owned())
+            .send() => result.map_err(|error| error.to_string())?,
+    };
+
+    let body = tokio::select! {
+        _ = cancellation.cancelled() => return Err("context canceled".to_owned()),
+        result = response.bytes() => result.map_err(|error| error.to_string())?,
+    };
+    serde_json::from_slice(&body).map_err(|error| error.to_string())
+}
+
+fn error_code(error: &Value) -> i64 {
+    error.get("error_code")
+        .and_then(|value| value.as_f64().map(|number| number as i64)
+            .or_else(|| value.as_str().and_then(|text| text.parse().ok())))
+        .unwrap_or(0)
+}
+
+fn fatal_call_error(response: &Value) -> Option<String> {
+    let error = response.get("error")?;
+    let code = error_code(error);
+    if code == 951 || code == 954 || (9000..=9999).contains(&code) {
+        let message = error.get("error_msg").and_then(Value::as_str).unwrap_or_default();
+        if message.is_empty() {
+            Some(format!("VK call is unavailable (error_code={code})"))
+        } else {
+            Some(format!("VK returns error: {message} (error_code={code})"))
+        }
+    } else {
+        None
+    }
+}
+
+fn any_to_string(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(value)) => value.clone(),
+        Some(Value::Number(value)) => value.as_f64().map(|number| format!("{number:.0}")).unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+fn parse_captcha_error(error: &Value) -> VkCaptchaError {
+    let redirect_uri = error.get("redirect_uri").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let session_token = url::Url::parse(&redirect_uri).ok()
+        .and_then(|url| url.query_pairs().find(|(key, _)| key == "session_token")
+            .map(|(_, value)| value.into_owned()))
+        .unwrap_or_default();
+    VkCaptchaError {
+        error_code: error_code(error),
+        error_msg: error.get("error_msg").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        captcha_sid: any_to_string(error.get("captcha_sid")),
+        captcha_img: error.get("captcha_img").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        redirect_uri,
+        session_token,
+        captcha_ts: any_to_string(error.get("captcha_ts")),
+        captcha_attempt: any_to_string(error.get("captcha_attempt")),
+    }
+}
+
+fn mark_captcha_session_expired(stream_id: i64) -> String {
+    match profiles::rotate_captcha_browser_fp() {
+        Ok(_) => eprintln!("[STREAM {stream_id}] [КАПЧА] browser_fp обновлён"),
+        Err(error) => eprintln!("[STREAM {stream_id}] [КАПЧА] не удалось обновить browser_fp: {error}"),
+    }
+    crate::captcha_v2::ERR_CAPTCHA_SESSION_EXPIRED.to_owned()
+}
+
+async fn solve_v2(
+    cancellation: &CancellationToken,
+    captcha: &VkCaptchaError,
+    client: Client,
+    profile: Profile,
+    saved_profile: Option<SavedProfile>,
+    attempts: usize,
+) -> Result<String, String> {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    tokio::select! {
+        _ = cancellation.cancelled() => {
+            cancelled.store(true, Ordering::SeqCst);
+            Err("context canceled".to_owned())
+        }
+        result = crate::captcha_v2::CaptchaV2Session::solve_vk_captcha_v2_attempts(
+            captcha, profile, client, Arc::clone(&cancelled), saved_profile, attempts
+        ) => result.map_err(|error| error.to_string()),
+    }
+}
+
+async fn request_webview_captcha(
+    cancellation: &CancellationToken,
+    stream_id: i64,
+    captcha: &VkCaptchaError,
+    mode: &str,
+    timeout: Duration,
+) -> Result<String, String> {
+    if captcha.redirect_uri.is_empty() || captcha.session_token.is_empty() {
+        return Err("webview captcha data is incomplete".to_owned());
+    }
+    let mode = match mode.trim().to_ascii_lowercase().as_str() {
+        "manual" => "manual",
+        "selected" => "selected",
+        _ => "auto",
+    };
+    super::drain_legacy_captcha_result();
+    println!("CAPTCHA_SOLVE|{mode}|{}|{}", captcha.redirect_uri, captcha.session_token);
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if cancellation.is_cancelled() {
+            return Err("context canceled".to_owned());
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err("webview captcha timed out".to_owned());
+        }
+        match super::recv_legacy_captcha_result_timeout(remaining.min(Duration::from_millis(50))) {
+            Ok(result) => {
+                let result = result.trim().to_owned();
+                if result.is_empty() {
+                    return Err("webview captcha returned empty result".to_owned());
+                }
+                let lower = result.to_ascii_lowercase();
+                if lower == "error:timeout" {
+                    return Err("webview captcha timed out".to_owned());
+                }
+                if lower.starts_with("error:") {
+                    return Err(format!("webview captcha failed: {result}"));
+                }
+                eprintln!("[STREAM {stream_id}] [КАПЧА] WBV: решена ({mode})");
+                return Ok(result);
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("webview captcha channel closed".to_owned());
+            }
+        }
+    }
+}
+
+async fn solve_captcha_by_selected_mode(
+    cancellation: &CancellationToken,
+    stream_id: i64,
+    attempt: usize,
+    captcha: &VkCaptchaError,
+    client: Client,
+    profile: Profile,
+    mut saved_profile: Option<SavedProfile>,
+) -> Result<String, String> {
+    match profiles::rotate_captcha_profile() {
+        Ok(fresh) => saved_profile = Some(fresh),
+        Err(error) => eprintln!("[STREAM {stream_id}] [КАПЧА] Ошибка смены профиля: {error}"),
+    }
+
+    match crate::captcha_mode::get_captcha_mode().as_str() {
+        "wv" => {
+            eprintln!("[STREAM {stream_id}] [КАПЧА] WBV: выбран в настройках (попытка {attempt})");
+            return request_webview_captcha(cancellation, stream_id, captcha, "selected", CAPTCHA_SELECTED_WEBVIEW_TIMEOUT).await;
+        }
+        "rjs" => {
+            eprintln!("[STREAM {stream_id}] [КАПЧА] RJS: Go v2 выбран в настройках (попытка {attempt})");
+            let result = solve_v2(cancellation, captcha, client.clone(), profile.clone(), saved_profile.clone(), 2).await;
+            if result.is_ok() || cancellation.is_cancelled() {
+                return result;
+            }
+            let error = result.unwrap_err();
+            if crate::captcha_v2::is_captcha_session_dead(&error) {
+                eprintln!("[STREAM {stream_id}] [КАПЧА] RJS: сессия капчи истекла, запрашиваю новую у VK");
+                return Err(mark_captcha_session_expired(stream_id));
+            }
+            if crate::captcha_v2::is_captcha_session_exhausted(&error) {
+                eprintln!("[STREAM {stream_id}] [КАПЧА] RJS: rate limit, переключаюсь на WBV Auto");
+            } else {
+                eprintln!("[STREAM {stream_id}] [КАПЧА] RJS: ошибка, переключаюсь на WBV Auto: {error}");
+            }
+            return request_webview_captcha(cancellation, stream_id, captcha, "auto", CAPTCHA_AUTO_WEBVIEW_TIMEOUT).await;
+        }
+        _ => {}
+    }
+
+    eprintln!("[STREAM {stream_id}] [КАПЧА] AUTO: старт (попытка {attempt})");
+    let mut last_error = match solve_v2(cancellation, captcha, client.clone(), profile.clone(), saved_profile.clone(), 2).await {
+        Ok(token) => {
+            eprintln!("[STREAM {stream_id}] [КАПЧА] AUTO: Go v2 решил капчу");
+            return Ok(token);
+        }
+        Err(error) if cancellation.is_cancelled() => return Err(error),
+        Err(error) => error,
+    };
+    if crate::captcha_v2::is_captcha_session_dead(&last_error) {
+        eprintln!("[STREAM {stream_id}] [КАПЧА] AUTO: сессия капчи истекла, запрашиваю новую у VK");
+        return Err(mark_captcha_session_expired(stream_id));
+    }
+    if last_error.to_ascii_lowercase().contains("rate limit") {
+        eprintln!("[STREAM {stream_id}] [КАПЧА] AUTO: rate limit на Go v2, пробуем WBV");
+    }
+    eprintln!("[STREAM {stream_id}] [КАПЧА] AUTO: Go v2 не решил за 2 попытки: {last_error}");
+
+    for wbv_attempt in 1..=2 {
+        eprintln!("[STREAM {stream_id}] [КАПЧА] AUTO: WBV Auto попытка {wbv_attempt}/2 (timeout {:?})", CAPTCHA_AUTO_WEBVIEW_TIMEOUT);
+        match request_webview_captcha(cancellation, stream_id, captcha, "auto", CAPTCHA_AUTO_WEBVIEW_TIMEOUT).await {
+            Ok(token) => {
+                eprintln!("[STREAM {stream_id}] [КАПЧА] AUTO: WBV Auto решил капчу");
+                return Ok(token);
+            }
+            Err(error) if cancellation.is_cancelled() => return Err(error),
+            Err(error) => {
+                last_error = error.clone();
+                if error.to_ascii_lowercase().contains("timed out") {
+                    eprintln!("[STREAM {stream_id}] [КАПЧА] AUTO: WBV Auto таймаут {wbv_attempt}/2");
+                } else {
+                    eprintln!("[STREAM {stream_id}] [КАПЧА] AUTO: WBV Auto ошибка {wbv_attempt}/2: {error}");
+                }
+            }
+        }
+        cancellable_delay(cancellation, random_delay(250, 499)).await?;
+    }
+
+    eprintln!("[STREAM {stream_id}] [КАПЧА] AUTO: финальная Go v2 попытка после WBV");
+    match solve_v2(cancellation, captcha, client, profile, saved_profile, 1).await {
+        Ok(token) => {
+            eprintln!("[STREAM {stream_id}] [КАПЧА] AUTO: финальная Go v2 решила капчу");
+            return Ok(token);
+        }
+        Err(error) if cancellation.is_cancelled() => return Err(error),
+        Err(error) => {
+            last_error = error;
+            eprintln!("[STREAM {stream_id}] [КАПЧА] AUTO: финальная Go v2 ошибка: {last_error}");
+        }
+    }
+
+    eprintln!("[STREAM {stream_id}] [КАПЧА] AUTO: автоматически не решилась, открыт ручной WebView");
+    match request_webview_captcha(cancellation, stream_id, captcha, "manual", CAPTCHA_MANUAL_WEBVIEW_TIMEOUT).await {
+        Ok(token) => {
+            eprintln!("[STREAM {stream_id}] [КАПЧА] AUTO: ручной WebView решил капчу");
+            Ok(token)
+        }
+        Err(error) => Err(format!("automatic captcha chain failed: {last_error}; manual fallback failed: {error}")),
+    }
+}
+
+async fn get_token_chain(
+    cancellation: &CancellationToken,
+    client: &Client,
+    link: &str,
+    stream_id: i64,
+    client_id: &str,
+    client_secret: &str,
+) -> Result<(String, String, Vec<String>), String> {
+    let mut profile = profiles::get_random_profile();
+    if let Ok(saved) = profiles::load_profile_from_disk() {
+        if !saved.profile.user_agent.trim().is_empty() {
+            profile = saved.profile.clone();
+            eprintln!("[STREAM {stream_id}] [VK Auth] Профиль устройства из vk_profile.json");
+        }
+    }
+    let name = crate::namegen::generate_name();
+    let escaped_name = query_escape(&name);
+    eprintln!("[STREAM {stream_id}] [VK Auth] Имя: {name}, UA: {}", profile.user_agent);
+
+    let data = format!("client_id={client_id}&token_type=messages&client_secret={client_secret}&version=1&app_id={client_id}");
+    let response = do_request(client, cancellation, &data, "https://login.vk.ru/?act=get_anonym_token", &profile).await?;
+    let token1 = response.pointer("/data/access_token").and_then(Value::as_str)
+        .ok_or_else(|| format!("missing access_token in response: {response}"))?.to_owned();
+
+    cancellable_delay(cancellation, random_delay(100, 150)).await?;
+
+    let data = format!("vk_join_link=https://vk.com/call/join/{link}&fields=photo_200&access_token={token1}");
+    let preview_url = format!("https://api.vk.ru/method/calls.getCallPreview?v=5.275&client_id={client_id}");
+    match do_request(client, cancellation, &data, &preview_url, &profile).await {
+        Ok(response) => {
+            if let Some(error) = fatal_call_error(&response) {
+                eprintln!("[STREAM {stream_id}] [VK Auth] getCallPreview: ошибка звонка, повтор бесполезен: {error}");
+                return Err(error);
+            }
+        }
+        Err(error) if cancellation.is_cancelled() => return Err(error),
+        Err(error) => eprintln!("[STREAM {stream_id}] [VK Auth] getCallPreview не ответил: {error}"),
+    }
+
+    cancellable_delay(cancellation, random_delay(200, 400)).await?;
+
+    let original_data = format!("vk_join_link=https://vk.com/call/join/{link}&name={escaped_name}&access_token={token1}");
+    let mut data = original_data.clone();
+    let anonymous_url = format!("https://api.vk.ru/method/calls.getAnonymousToken?v=5.275&client_id={client_id}");
+    let mut saved_profile = profiles::load_profile_from_disk().ok();
+    let mut attempt = 0usize;
+    let token2 = loop {
+        let response = do_request(client, cancellation, &data, &anonymous_url, &profile).await?;
+        if let Some(error) = response.get("error") {
+            if let Some(call_error) = fatal_call_error(&response) {
+                eprintln!("[STREAM {stream_id}] [VK Auth] getAnonymousToken: ошибка звонка, повтор бесполезен: {call_error}");
+                return Err(call_error);
+            }
+            let captcha = parse_captcha_error(error);
+            if !captcha.redirect_uri.is_empty() && !captcha.session_token.is_empty() {
+                if attempt >= 3 {
+                    eprintln!("[STREAM {stream_id}] [КАПЧА] Попытки кончились");
+                    GLOBAL_CAPTCHA_LOCKOUT.store(now_unix() + 60, Ordering::SeqCst);
+                    return Err("CAPTCHA_WAIT_REQUIRED".to_owned());
+                }
+                let solved = solve_captcha_by_selected_mode(
+                    cancellation, stream_id, attempt + 1, &captcha, client.clone(),
+                    profile.clone(), saved_profile.clone()
+                ).await;
+                let success_token = match solved {
+                    Ok(token) => token,
+                    Err(error) if error == crate::captcha_v2::ERR_CAPTCHA_SESSION_EXPIRED => {
+                        eprintln!("[STREAM {stream_id}] [КАПЧА] Сессия капчи кончилась, запрашиваю новую у VK");
+                        saved_profile = profiles::load_profile_from_disk().ok();
+                        data = original_data.clone();
+                        cancellable_delay(cancellation, random_delay(800, 1500)).await?;
+                        attempt += 1;
+                        continue;
+                    }
+                    Err(error) => {
+                        eprintln!("[STREAM {stream_id}] [КАПЧА] Ошибка решения: {error}");
+                        GLOBAL_CAPTCHA_LOCKOUT.store(now_unix() + 60, Ordering::SeqCst);
+                        return Err("CAPTCHA_WAIT_REQUIRED".to_owned());
+                    }
+                };
+                let captcha_attempt = if captcha.captcha_attempt == "0" || captcha.captcha_attempt.is_empty() {
+                    "1"
+                } else {
+                    &captcha.captcha_attempt
+                };
+                data = format!(
+                    "vk_join_link=https://vk.com/call/join/{link}&name={escaped_name}&captcha_key=&captcha_sid={}&is_sound_captcha=0&success_token={}&captcha_ts={}&captcha_attempt={captcha_attempt}&access_token={token1}",
+                    captcha.captcha_sid,
+                    query_escape(&success_token),
+                    captcha.captcha_ts
+                );
+                attempt += 1;
+                continue;
+            }
+            return Err(format!("VK API error: {error}"));
+        }
+        break response.pointer("/response/token").and_then(Value::as_str)
+            .ok_or_else(|| format!("missing token in response: {response}"))?.to_owned();
+    };
+
+    cancellable_delay(cancellation, random_delay(100, 150)).await?;
+
+    let session_data = format!(
+        r#"{{"version":2,"device_id":"{}","client_version":1.1,"client_type":"SDK_JS"}}"#,
+        Uuid::new_v4()
+    );
+    let data = format!(
+        "session_data={}&method=auth.anonymLogin&format=JSON&application_key={OK_APPLICATION_KEY}",
+        query_escape(&session_data)
+    );
+    let response = do_request(client, cancellation, &data, "https://calls.okcdn.ru/fb.do", &profile).await?;
+    let session_key = response.get("session_key").and_then(Value::as_str)
+        .ok_or_else(|| format!("missing session_key in response: {response}"))?.to_owned();
+
+    cancellable_delay(cancellation, random_delay(100, 150)).await?;
+
+    let data = format!(
+        "joinLink={link}&isVideo=false&protocolVersion=5&capabilities=2F7F&anonymToken={token2}&method=vchat.joinConversationByLink&format=JSON&application_key={OK_APPLICATION_KEY}&session_key={session_key}"
+    );
+    let response = do_request(client, cancellation, &data, "https://calls.okcdn.ru/fb.do", &profile).await?;
+    let turn_server = response.get("turn_server").ok_or_else(|| format!("missing turn_server in response: {response}"))?;
+    let username = turn_server.get("username").and_then(Value::as_str)
+        .ok_or_else(|| "missing username in turn_server".to_owned())?.to_owned();
+    let password = turn_server.get("credential").and_then(Value::as_str)
+        .ok_or_else(|| "missing credential in turn_server".to_owned())?.to_owned();
+    let urls = turn_server.get("urls").and_then(Value::as_array)
+        .filter(|values| !values.is_empty())
+        .ok_or_else(|| "missing or empty urls in turn_server".to_owned())?;
+    eprintln!("[STREAM {stream_id}] [VK Auth] TURN-адресов: {}", urls.len());
+    let mut addresses = Vec::new();
+    for (index, value) in urls.iter().enumerate() {
+        eprintln!("[STREAM {stream_id}] [VK Auth]   [{index}] {value}");
+        if let Some(url) = value.as_str() {
+            addresses.extend(turn_urls_to_addresses(&[url.to_owned()]));
+        }
+    }
+    if addresses.is_empty() {
+        return Err("no valid TURN addresses found".to_owned());
+    }
+    Ok((username, password, addresses))
+}
+
+pub async fn fetch_vk_creds(
+    cancellation: CancellationToken,
+    link: &str,
+    stream_id: i64,
+) -> Result<(String, String, Vec<String>), String> {
+    if now_unix() < GLOBAL_CAPTCHA_LOCKOUT.load(Ordering::SeqCst) {
+        return Err("CAPTCHA_WAIT_REQUIRED: global lockout active".to_owned());
+    }
+    let client = new_client(&cancellation)?;
+    let mut last_error = String::new();
+    for attempt in 0..VK_CREDENTIAL_ATTEMPT_LIMIT {
+        if cancellation.is_cancelled() {
+            return Err("context canceled".to_owned());
+        }
+        let (client_id, client_secret) = VK_CREDENTIALS[attempt % VK_CREDENTIALS.len()];
+        eprintln!(
+            "[STREAM {stream_id}] [VK Auth] Вход с client_id={client_id} (попытка {}/{VK_CREDENTIAL_ATTEMPT_LIMIT})",
+            attempt + 1
+        );
+        match get_token_chain(&cancellation, &client, link, stream_id, client_id, client_secret).await {
+            Ok(credentials) => {
+                eprintln!("[STREAM {stream_id}] [VK Auth] Вход с client_id={client_id} прошёл");
+                return Ok(credentials);
+            }
+            Err(error) => {
+                last_error = error.clone();
+                eprintln!("[STREAM {stream_id}] [VK Auth] Ошибка входа с client_id={client_id}: {error}");
+                if error.contains("VK call is unavailable") || error.contains("VK returns error:") && error.contains("error_code=") {
+                    return Err(error);
+                }
+                if error.contains("CAPTCHA_WAIT_REQUIRED") || error.contains("FATAL_CAPTCHA") {
+                    return Err(error);
+                }
+                if error.contains("error_code:29") || error.contains("error_code: 29") || error.contains("Rate limit") {
+                    eprintln!("[STREAM {stream_id}] [VK Auth] VK включил rate limit, пробую другой client_id");
+                }
+                if attempt % VK_CREDENTIALS.len() == VK_CREDENTIALS.len() - 1
+                    && attempt + 1 < VK_CREDENTIAL_ATTEMPT_LIMIT
+                {
+                    let wait = random_delay(900, 1799);
+                    eprintln!("[STREAM {stream_id}] [VK Auth] Оба client_id не подошли, повтор через {wait:?}");
+                    cancellable_delay(&cancellation, wait).await?;
+                }
+            }
+        }
+    }
+    Err(format!("all VK credentials failed: {last_error}"))
+}
+
+pub async fn fetch_anonymous_credentials(
+    cancellation: CancellationToken,
+    link: &str,
+    stream_id: i64,
+) -> Result<(String, String, Vec<String>), String> {
+    if crate::vk_account::get_vk_anon_path() == crate::vk_account::VK_ANON_PATH_LEGACY {
+        eprintln!("[STREAM {stream_id}] [VK Auth] В настройках выбран старый способ, VK Calls пропускаю");
+        return fetch_vk_creds(cancellation, link, stream_id).await;
+    }
+
+    match crate::vk_calls::get_vk_creds_via_vk_calls_path(cancellation.clone(), link, stream_id).await {
+        Ok(credentials) => {
+            eprintln!("[STREAM {stream_id}] [VK Auth] Вход через VK Calls выполнен");
+            Ok(credentials)
+        }
+        Err(error) if error.kind == VkCallsFailureKind::CallUnavailable => {
+            eprintln!("[STREAM {stream_id}] [VK Auth] VK Calls: ошибка звонка, повтор бесполезен: {error}");
+            Err(error.to_string())
+        }
+        Err(error) if crate::vk_anon_disabled::is_vk_anon_disabled_error(Some(&error.to_string())) => {
+            eprintln!("[STREAM {stream_id}] [VK Auth] VK Calls: анонимный вход отключён ({error})");
+            Err(error.to_string())
+        }
+        Err(error) => {
+            eprintln!("[STREAM {stream_id}] [VK Auth] VK Calls не сработал ({error}), пробую старый способ");
+            fetch_vk_creds(cancellation, link, stream_id).await
+        }
+    }
+}
+
 }
