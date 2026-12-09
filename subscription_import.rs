@@ -95,9 +95,14 @@ fn parse_profile_array(array: &[Value]) -> Vec<ImportedConnectionProfile> {
 }
 
 fn parse_qwdtt_uri(raw: &str) -> Option<ImportedConnectionProfile> {
-    let normalized = raw.replacen("qwdtt:config", "qwdtt://config", 1);
+    let normalized = raw.replace("qwdtt:config", "qwdtt://config");
     let uri = url::Url::parse(&normalized).ok()?;
-    let param = |name: &str| uri.query_pairs().find(|(key, _)| key == name).map(|(_, value)| value.into_owned());
+    let query = uri.query().unwrap_or("").replace('+', "%2B");
+    let param = |name: &str| {
+        url::form_urlencoded::parse(query.as_bytes())
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.into_owned())
+    };
     let name = param("name").unwrap_or_else(|| "QR Профиль".to_owned());
     let peer = param("peer")?;
     let hashes = param("hashes").unwrap_or_default();
@@ -130,11 +135,9 @@ pub fn parse_payload(raw_text: &str) -> Option<ParsedRemoteSubscription> {
     if !trimmed.starts_with('[') && !trimmed.starts_with('{') && !trimmed.starts_with("qwdtt:") {
         let compact: String = trimmed.chars().filter(|ch| !ch.is_ascii_whitespace()).collect();
         let decoded = base64::engine::general_purpose::STANDARD.decode(&compact)
-            .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(&compact));
+            .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(&compact));
         if let Ok(bytes) = decoded {
-            if let Ok(text) = String::from_utf8(bytes) {
-                json_text = text.trim().to_owned();
-            }
+            json_text = String::from_utf8_lossy(&bytes).trim().to_owned();
         }
     }
 
