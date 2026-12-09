@@ -161,30 +161,38 @@ fn split_request(request: Request<Body>) -> (Method, HeaderMap, String, Option<S
 }
 async fn parse_form(body: Body, query: Option<String>, content_type: Option<String>) -> Result<HashMap<String, String>, ()> {
     let mut values = HashMap::new();
-    let encoded = content_type.as_deref().is_some_and(|v| v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"));
-    if !encoded {
-        if let Some(q) = query {
-            for (k,v) in url::form_urlencoded::parse(q.as_bytes()) {
-                values.entry(k.into_owned()).or_insert_with(||v.into_owned());
+    let media_type = content_type.as_deref().and_then(|value| value.split(';').next()).unwrap_or("").trim();
+    if media_type.eq_ignore_ascii_case("multipart/form-data") {
+        let content_type = content_type.as_deref().ok_or(())?;
+        let boundary = multer::parse_boundary(content_type).map_err(|_| ())?;
+        let mut multipart = multer::Multipart::new(body.into_data_stream(), boundary);
+        while let Some(field) = multipart.next_field().await.map_err(|_| ())? {
+            if field.file_name().is_some() {
+                continue;
+            }
+            let name = field.name().map(str::to_owned);
+            let value = field.text().await.map_err(|_| ())?;
+            if let Some(name) = name {
+                values.entry(name).or_insert(value);
             }
         }
-        return Ok(values);
-    }
-    let mut body = Box::pin(body);
-    let mut bytes = BytesMut::new();
-    loop {
-        let frame = match std::future::poll_fn(|cx| body.as_mut().poll_frame(cx)).await {
-            Some(Ok(frame)) => frame,
-            Some(Err(_)) => return Err(()),
-            None => break,
-        };
-        if let Ok(data) = frame.into_data() {
-            if bytes.len() + data.len() > 64 * 1024 { return Err(()); }
-            bytes.extend_from_slice(&data);
+    } else if media_type.eq_ignore_ascii_case("application/x-www-form-urlencoded") {
+        let mut body = Box::pin(body);
+        let mut bytes = BytesMut::new();
+        loop {
+            let frame = match std::future::poll_fn(|cx| body.as_mut().poll_frame(cx)).await {
+                Some(Ok(frame)) => frame,
+                Some(Err(_)) => return Err(()),
+                None => break,
+            };
+            if let Ok(data) = frame.into_data() {
+                if bytes.len() + data.len() > 64 * 1024 { return Err(()); }
+                bytes.extend_from_slice(&data);
+            }
         }
-    }
-    for (k,v) in url::form_urlencoded::parse(&bytes) {
-        values.entry(k.into_owned()).or_insert_with(||v.into_owned());
+        for (k,v) in url::form_urlencoded::parse(&bytes) {
+            values.entry(k.into_owned()).or_insert_with(||v.into_owned());
+        }
     }
     if let Some(q) = query {
         for (k,v) in url::form_urlencoded::parse(q.as_bytes()) {
