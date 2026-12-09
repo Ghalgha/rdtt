@@ -11,7 +11,8 @@ pub fn is_vk_anon_disabled_error(error: Option<&str>) -> bool {
     while let Some(relative) = text[offset..].find("error_code") {
         let start = offset + relative + "error_code".len();
         let mut i = start;
-        if i < bytes.len() && (bytes[i] == b':' || bytes[i] == b'=') { i += 1; }
+        if i >= bytes.len() || (bytes[i] != b':' && bytes[i] != b'=') { offset = start; if offset >= text.len() { break; } continue; }
+        i += 1;
         while i < bytes.len() && bytes[i].is_ascii_whitespace() { i += 1; }
         let code_start = i;
         while i < bytes.len() && bytes[i].is_ascii_digit() { i += 1; }
