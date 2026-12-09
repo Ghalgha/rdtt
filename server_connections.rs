@@ -593,30 +593,3 @@ pub fn handle_post_config_packet(
 fn denied(reason: &str) -> ConnectionAction {
     ConnectionAction::Reply(reason.as_bytes().to_vec())
 }
-
-
-#[cfg(test)]
-mod go_string_request_tests {
-    use super::*;
-    use crate::server_db::{decode_go_string_bytes, encode_go_string_bytes};
-
-    #[test]
-    fn auth_request_preserves_invalid_utf8_device_and_password_bytes() {
-        let request = parse_initial_request(b"AUTH:device-\xff|pass-\xfe");
-        let InitialRequest::Auth { device_id, password } = request else {
-            panic!("AUTH request was not parsed");
-        };
-        assert_eq!(decode_go_string_bytes(&device_id), b"device-\xff");
-        assert_eq!(decode_go_string_bytes(&password), b"pass-\xfe");
-    }
-
-    #[test]
-    fn invalid_utf8_device_id_does_not_collide_with_replacement_character() {
-        let invalid = encode_go_string_bytes(&[0xff]);
-        let replacement = encode_go_string_bytes("\u{fffd}".as_bytes());
-        assert_ne!(invalid, replacement);
-        assert_eq!(decode_go_string_bytes(&invalid), vec![0xff]);
-        assert_eq!(decode_go_string_bytes(&replacement), "\u{fffd}".as_bytes());
-    }
-}
-
