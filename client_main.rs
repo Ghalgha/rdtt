@@ -1391,7 +1391,7 @@ async fn run_client_diagnostics_with_credentials(
             let mut legacy_params = params.clone();
             legacy_params.no_dtls = false;
             legacy_params.raw_mode = false;
-            let legacy_result = if let Some(check) = legacy_ping_override.as_ref() {
+            let legacy_result: Result<Result<i64, String>, tokio::time::error::Elapsed> = if let Some(check) = legacy_ping_override.as_ref() {
                 Ok(check().ok_or_else(|| "fixture legacy handshake failed".to_owned()))
             } else {
                 tokio::time::timeout(
@@ -2027,14 +2027,14 @@ mod diagnostic_network_integration_tests {
         let peer = dead.local_addr().unwrap();
         drop(dead);
         let secret: Vec<u8> = (0u8..32).collect();
-        let with_key = run_fixture_diagnostic(
+        let with_key = run_fixture_diagnostic_with_legacy(
             vec![turn.addr().unwrap().to_string()], peer, "good", Some(secret.clone()),
-            BTreeMap::new(), true, None, hosts.clone(),
+            BTreeMap::new(), false, None, hosts.clone(), Some(Arc::new(|| None)),
         );
         assert_eq!(with_key.code, "server_unreachable");
-        let without_key = run_fixture_diagnostic(
+        let without_key = run_fixture_diagnostic_with_legacy(
             vec![turn.addr().unwrap().to_string()], peer, "good", None,
-            BTreeMap::new(), true, None, hosts,
+            BTreeMap::new(), false, None, hosts, Some(Arc::new(|| None)),
         );
         assert_eq!(without_key.code, "no_reply");
         drop(stun);
@@ -2048,7 +2048,7 @@ mod diagnostic_network_integration_tests {
         drop(dead);
         let result = run_fixture_diagnostic(
             vec![turn.addr().unwrap().to_string()], peer, "good", None,
-            BTreeMap::new(), true, Some(Arc::new(|| true)), Vec::new(),
+            BTreeMap::new(), false, Some(Arc::new(|| true)), Vec::new(),
         );
         assert_eq!(result.code, "server_old");
         assert_eq!(result.severity, "warn");
@@ -2061,9 +2061,9 @@ mod diagnostic_network_integration_tests {
         let dead = UdpSocket::bind("127.0.0.1:0").unwrap();
         let peer = dead.local_addr().unwrap();
         drop(dead);
-        let result = run_fixture_diagnostic(
+        let result = run_fixture_diagnostic_with_legacy(
             vec![turn.addr().unwrap().to_string()], peer, "good", None,
-            BTreeMap::new(), true, None, hosts,
+            BTreeMap::new(), false, None, hosts, Some(Arc::new(|| None)),
         );
         assert_eq!(result.code, "relay_blocked");
     }
@@ -2078,9 +2078,10 @@ mod diagnostic_network_integration_tests {
         ).unwrap();
         let bad = fake_turn("127.0.0.1:0", vec![server.addr().unwrap().ip()]);
         let good = fake_turn("127.0.0.3:0", Vec::new());
-        let result = run_fixture_diagnostic(
+        let result = run_fixture_diagnostic_with_legacy(
             vec![bad.addr().unwrap().to_string(), good.addr().unwrap().to_string()],
-            server.addr().unwrap(), "good", None, BTreeMap::new(), true, None, hosts,
+            server.addr().unwrap(), "good", None, BTreeMap::new(), false, None, hosts,
+            Some(Arc::new(|| None)),
         );
         assert_eq!(result.code, "bad_relay");
         assert_eq!(result.facts.get("good_turn").map(String::as_str), Some(good.addr().unwrap().ip().to_string().as_str()));
