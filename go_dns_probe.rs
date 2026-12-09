@@ -103,10 +103,14 @@ fn dns_display(preset: &str, custom_raw: &str) -> GoDnsDisplay {
 fn dns_display_from_arg(arg: &str) -> GoDnsDisplay {
     let trimmed = arg.trim();
     if trimmed.to_ascii_lowercase().starts_with("custom:") {
-        let raw = trimmed.get(7..).unwrap_or("");
+        let raw = trimmed.strip_prefix("custom:")
+            .or_else(|| trimmed.strip_prefix("CUSTOM:"))
+            .unwrap_or(trimmed);
         dns_display("custom", raw)
     } else if trimmed.to_ascii_lowercase().starts_with("doh:") {
-        let raw = trimmed.get(4..).unwrap_or("");
+        let raw = trimmed.strip_prefix("doh:")
+            .or_else(|| trimmed.strip_prefix("DOH:"))
+            .unwrap_or(trimmed);
         dns_display("doh-custom", raw)
     } else {
         dns_display(trimmed, "")
@@ -193,6 +197,7 @@ async fn probe_doh_endpoint(endpoint: &str, timeout_ms: u64) -> bool {
     let timeout_ms = timeout_ms.clamp(500, 5000);
     let Ok(client) = wreq::Client::builder()
         .connect_timeout(Duration::from_millis(timeout_ms))
+        .read_timeout(Duration::from_millis(timeout_ms))
         .timeout(Duration::from_millis(timeout_ms + 500))
         .build() else { return false; };
     let mut request = client.post(endpoint)
@@ -299,4 +304,21 @@ pub async fn check_preset(
         _ => normalized,
     };
     check(&argument, timeout_ms, network_dns).await
+}
+
+#[cfg(test)]
+mod settings_store_argument_parity_tests {
+    use super::*;
+
+    #[test]
+    fn mixed_case_custom_prefix_is_not_removed_by_android_remove_prefix_sequence() {
+        let display = dns_display_from_arg("Custom:1.1.1.1");
+        assert_eq!(display.servers, Vec::<String>::new());
+    }
+
+    #[test]
+    fn mixed_case_doh_prefix_is_not_removed_by_android_remove_prefix_sequence() {
+        let display = dns_display_from_arg("Doh:https://dns.google");
+        assert!(display.servers.is_empty());
+    }
 }
