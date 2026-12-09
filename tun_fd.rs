@@ -1,8 +1,17 @@
 use nix::sys::socket::{recvmsg, ControlMessageOwned, MsgFlags};
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, IoSliceMut};
+use std::path::PathBuf;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixListener;
+
+struct UnixSocketPathCleanup(PathBuf);
+
+impl Drop for UnixSocketPathCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
 
 pub fn recv_tun_fd(sock_path: &str) -> io::Result<File> {
     crate::raw_diagf!("recvTunFD: listen unix {:?}", sock_path);
@@ -10,6 +19,7 @@ pub fn recv_tun_fd(sock_path: &str) -> io::Result<File> {
         crate::raw_diagf!("recvTunFD: ListenUnix FAILED: {error}");
         io::Error::new(error.kind(), format!("tun-fd-sock listen: {error}"))
     })?;
+    let _socket_path_cleanup = UnixSocketPathCleanup(PathBuf::from(sock_path));
     crate::raw_diagf!("recvTunFD: listening, waiting for Android to connect...");
     let (stream, _) = listener.accept().map_err(|error| {
         crate::raw_diagf!("recvTunFD: AcceptUnix FAILED: {error}");
@@ -24,6 +34,7 @@ pub fn recv_tun_fd_timeout(sock_path: &str, timeout: std::time::Duration) -> io:
         crate::raw_diagf!("recvTunFD: ListenUnix FAILED: {error}");
         io::Error::new(error.kind(), format!("tun-fd-sock listen: {error}"))
     })?;
+    let _socket_path_cleanup = UnixSocketPathCleanup(PathBuf::from(sock_path));
     listener.set_nonblocking(true)?;
     let deadline = std::time::Instant::now() + timeout;
     let (stream, _) = loop {
