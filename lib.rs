@@ -63,6 +63,7 @@ pub mod nat;
 pub mod wireguard_config;
 pub mod vk_account;
 pub mod server_stats;
+pub mod settings_helpers;
 pub mod profile_api;
 pub mod profile_http;
 pub mod credential_connections;
