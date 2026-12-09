@@ -163,7 +163,14 @@ impl FakeTurnServer {
                                     response.add(ATTR_XOR_RELAYED_ADDRESS, encode_xor_address(relay_addr, &request.transaction_id));
                                     response.add_u32(ATTR_LIFETIME, 600);
                                 }
-                                METHOD_CREATE_PERMISSION | METHOD_CHANNEL_BIND | METHOD_REFRESH => {}
+                                METHOD_CREATE_PERMISSION => {
+                                    for attribute in request.attributes.iter().filter(|attribute| attribute.kind == ATTR_XOR_PEER_ADDRESS) {
+                                        if let Ok(peer) = decode_xor_address(&attribute.value, &request.transaction_id) {
+                                            if !denied_peer_ips.contains(&peer.ip()) { permissions.insert(peer.ip()); }
+                                        }
+                                    }
+                                }
+                                METHOD_CHANNEL_BIND | METHOD_REFRESH => {}
                                 METHOD_SEND => {
                                     if let (Ok(peer_raw), Ok(data)) = (request.get(ATTR_XOR_PEER_ADDRESS), request.get(ATTR_DATA)) {
                                         if let Ok(peer) = decode_xor_address(peer_raw, &request.transaction_id) {
