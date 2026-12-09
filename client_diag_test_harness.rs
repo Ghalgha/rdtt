@@ -232,6 +232,10 @@ impl FakeTurnServer {
                                         }
                                         for attribute in peer_attributes {
                                             match decode_xor_address(&attribute.value, &request.transaction_id) {
+                                                Ok(peer) if peer.is_ipv4() != allocation.address_is_ipv4 => {
+                                                    permission_error = Some((443, "Peer Address Family Mismatch"));
+                                                    break;
+                                                }
                                                 Ok(peer) if denied_peer_ips.contains(&peer.ip()) => {
                                                     permission_error = Some((403, "Forbidden"));
                                                     break;
