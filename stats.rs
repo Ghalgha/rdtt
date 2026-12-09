@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Receiver};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct Stats {
     pub total_bytes_up: AtomicI64,
@@ -18,8 +18,11 @@ impl Stats {
     }
 
     pub fn run_loop(&self, shutdown: Receiver<()>) {
+        let interval = Duration::from_secs(3);
+        let mut next_tick = Instant::now() + interval;
+
         loop {
-            match shutdown.recv_timeout(Duration::from_secs(3)) {
+            match shutdown.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
                 Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout) => {
                     let active = self.active_connections.load(Ordering::SeqCst);
@@ -28,10 +31,17 @@ impl Stats {
                     let total_mb = (up + down) as f64 / (1024.0 * 1024.0);
                     let up_mb = up as f64 / (1024.0 * 1024.0);
                     let down_mb = down as f64 / (1024.0 * 1024.0);
-                    let timestamp = chrono::Local::now().format("%Y/%m/%d %H:%M:%S");
+                    let timestamp = chrono::Local::now().format("%Y/%m/%d %H:%M:%S%.6f");
                     eprintln!(
                         "{timestamp} [СТАТИСТИКА] Активных: {active} | Трафик: {total_mb:.2} МБ | ↓{down_mb:.2} МБ / ↑{up_mb:.2} МБ"
                     );
+
+                    next_tick += interval;
+                    let now = Instant::now();
+                    if next_tick <= now {
+                        // Go's ticker keeps at most one pending tick and drops the rest.
+                        next_tick = now;
+                    }
                 }
             }
         }
