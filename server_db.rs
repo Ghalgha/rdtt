@@ -199,8 +199,11 @@ fn normalize_database_go_strings(db: &mut Database) {
     db.passwords = std::mem::take(&mut db.passwords).into_iter()
         .map(|(key, value)| (encode_go_string_bytes(key.as_bytes()), value)).collect();
     db.devices = std::mem::take(&mut db.devices).into_iter()
-        .map(|(key, mut device)| {
-            device.device_id = encode_go_string_bytes(device.device_id.as_bytes());
+        .map(|(key, device)| {
+            let device = device.map(|mut device| {
+                device.device_id = encode_go_string_bytes(device.device_id.as_bytes());
+                device
+            });
             (encode_go_string_bytes(key.as_bytes()), device)
         }).collect();
     for entry in db.passwords.values_mut().flatten() {
@@ -261,7 +264,7 @@ pub struct Database {
     #[serde(default, serialize_with = "serialize_go_string_map")]
     pub passwords: HashMap<String, Option<PasswordEntry>>,
     #[serde(default, serialize_with = "serialize_go_string_map")]
-    pub devices: HashMap<String, ClientDevice>,
+    pub devices: HashMap<String, Option<ClientDevice>>,
 }
 
 pub fn password_entry_has_device(entry: Option<&PasswordEntry>, device_id: &str) -> bool {
@@ -326,7 +329,7 @@ pub fn next_password_label(db: &Database) -> String {
 }
 
 pub fn get_next_ip(db: &Database) -> String {
-    let used: std::collections::HashSet<&str> = db.devices.values().map(|dev| dev.ip.as_str()).collect();
+    let used: std::collections::HashSet<&str> = db.devices.values().filter_map(Option::as_ref).map(|dev| dev.ip.as_str()).collect();
     for b3 in 0..=255 {
         for b4 in 1..=254 {
             let ip = format!("10.66.{b3}.{b4}");
@@ -337,7 +340,7 @@ pub fn get_next_ip(db: &Database) -> String {
 }
 
 pub fn get_next_raw_ip(db: &Database) -> String {
-    let used: std::collections::HashSet<&str> = db.devices.values()
+    let used: std::collections::HashSet<&str> = db.devices.values().filter_map(Option::as_ref)
         .filter(|dev| !dev.raw_ip.is_empty()).map(|dev| dev.raw_ip.as_str()).collect();
     for b3 in 0..=255 {
         for b4 in 1..=254 {
