@@ -7,6 +7,7 @@ pub const PROFILE_FILE: &str = "vk_profile.json";
 pub const CAPTCHA_BROWSER_FP_FILE: &str = "captcha_browser_fp";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Profile {
     pub user_agent: String,
     pub sec_ch_ua: String,
@@ -15,6 +16,7 @@ pub struct Profile {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SavedProfile {
     #[serde(flatten)]
     pub profile: Profile,
