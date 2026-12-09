@@ -2100,7 +2100,7 @@ mod diagnostic_network_integration_tests {
         ).unwrap();
         let result = run_fixture_diagnostic(
             vec![dead_addr.to_string()], server.addr().unwrap(), "good", None,
-            BTreeMap::new(), true, None, Vec::new(),
+            BTreeMap::new(), false, None, Vec::new(),
         );
         assert_eq!(result.code, "turn_unreachable");
     }
