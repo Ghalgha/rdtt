@@ -69,7 +69,7 @@ fn decode_form_component(value: &[u8]) -> Option<Vec<u8>> {
     Some(output)
 }
 
-fn insert_form_pairs(form: &mut HashMap<String, String>, encoded: &[u8]) {
+pub(crate) fn insert_form_pairs(form: &mut HashMap<String, String>, encoded: &[u8]) {
     for pair in encoded.split(|byte| *byte == b'&') {
         if pair.is_empty() || pair.contains(&b';') { continue; }
         let separator = pair.iter().position(|byte| *byte == b'=').unwrap_or(pair.len());
