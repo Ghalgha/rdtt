@@ -252,7 +252,7 @@ impl FakeTurnServer {
                                 METHOD_SEND => {
                                     if let (Ok(peer_raw), Ok(data)) = (request.get(ATTR_XOR_PEER_ADDRESS), request.get(ATTR_DATA)) {
                                         if let Ok(peer) = decode_xor_address(peer_raw, &request.transaction_id) {
-                                            if !denied_peer_ips.contains(&peer.ip()) && permissions.contains(&peer.ip()) {
+                                            if !denied_peer_ips.contains(&peer.ip()) && permissions.get(&peer.ip()).is_some_and(|expires_at| *expires_at > Instant::now()) {
                                                 let _ = worker_relay.send_to(data, peer);
                                             }
                                         }
