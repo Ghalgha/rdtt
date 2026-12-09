@@ -11,7 +11,7 @@ pub const TURN_TRANSPORT_TCP: &str = "tcp";
 pub const DEFAULT_TURN_PORT: &str = "3478";
 
 pub fn normalize_turn_transport(value: &str) -> &'static str {
-    if value.eq_ignore_ascii_case(TURN_TRANSPORT_TCP) || value.eq_ignore_ascii_case("tls") {
+    if value.trim().eq_ignore_ascii_case(TURN_TRANSPORT_TCP) {
         TURN_TRANSPORT_TCP
     } else {
         TURN_TRANSPORT_UDP
