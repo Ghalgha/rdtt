@@ -24,7 +24,7 @@ impl Serialize for GoJsonString<'_> {
     }
 }
 
-fn serialize_go_string<S>(value: &String, serializer: S) -> Result<S::Ok, S::Error>
+pub(crate) fn serialize_go_string<S>(value: &String, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: serde::Serializer,
 {
@@ -41,6 +41,16 @@ where
     value.as_ref()
         .map(|items| items.iter().map(|item| go_json_string(item)).collect::<Vec<_>>())
         .serialize(serializer)
+}
+
+pub(crate) fn serialize_go_string_list<S>(
+    value: &Vec<String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    value.iter().map(|item| go_json_string(item)).collect::<Vec<_>>().serialize(serializer)
 }
 
 fn serialize_go_string_map<V, S>(
