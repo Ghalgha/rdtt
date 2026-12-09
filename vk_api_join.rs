@@ -454,7 +454,7 @@ pub fn parse_authorize_response(location: &str, successful: bool, body: &str) ->
     if let Some(token) = extract_access_token(location) {
         return AuthorizeHop { token: Some(token), next_url: None };
     }
-    if !location.is_empty() {
+    if !location.trim().is_empty() {
         return AuthorizeHop { token: None, next_url: Some(location.to_owned()) };
     }
     if !successful {
@@ -527,6 +527,8 @@ mod replacement_tests {
             grant.next_url.as_deref(),
             Some("https://login.vk.com/?act=grant_access&foo=1&bar=2")
         );
+
+        assert_eq!(parse_authorize_response("   ", true, "no redirect"), AuthorizeHop::default());
 
         let redirect = parse_authorize_response(
             "https://login.vk.com/?act=grant_access&x=1",
