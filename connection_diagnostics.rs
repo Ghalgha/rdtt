@@ -247,7 +247,7 @@ mod android_json_parity_tests {
     use super::*;
 
     #[test]
-    fn opt_string_null_uses_android_empty_default() {
+    fn opt_string_null_uses_android_null_sentinel_text() {
         assert_eq!(opt_string(Some(&Value::Null)), "null");
         assert_eq!(opt_string(None), "");
     }
@@ -259,7 +259,7 @@ mod android_json_parity_tests {
     }
 
     #[test]
-    fn null_actions_and_facts_are_empty_strings() {
+    fn null_actions_and_facts_use_android_null_sentinel_text() {
         let state = DiagnosticsState::default();
         let line = r#"DIAG|{"run":0,"ev":"verdict","actions":[null,"reconnect"],"facts":{"server":null},"code":null}"#;
         let next = apply(&state, line, 123).unwrap();
