@@ -96,15 +96,25 @@ impl Transaction {
         }
     }
 
-    pub fn wait_for_result(&self) -> TransactionResult {
+    pub fn wait_for_result_until(&self, deadline: Option<std::time::Instant>) -> TransactionResult {
         let receiver = self.receiver.lock().unwrap_or_else(|e| e.into_inner()).take();
         match receiver {
-            Some(receiver) => receiver.recv().unwrap_or(TransactionResult {
-                message: None,
-                from: None,
-                retries: self.retries(),
-                error: Some("transaction closed".into()),
-            }),
+            Some(receiver) => {
+                let received = match deadline {
+                    Some(end) => receiver.recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
+                        .map_err(|error| match error {
+                            mpsc::RecvTimeoutError::Timeout => "write deadline exceeded".to_owned(),
+                            mpsc::RecvTimeoutError::Disconnected => "transaction closed".to_owned(),
+                        }),
+                    None => receiver.recv().map_err(|_| "transaction closed".to_owned()),
+                };
+                received.unwrap_or(TransactionResult {
+                    message: None,
+                    from: None,
+                    retries: self.retries(),
+                    error: Some("write deadline exceeded".into()),
+                })
+            },
             None => TransactionResult {
                 message: None,
                 from: None,
@@ -112,6 +122,10 @@ impl Transaction {
                 error: Some("result requested for transaction without result channel".into()),
             },
         }
+    }
+
+    pub fn wait_for_result(&self) -> TransactionResult {
+        self.wait_for_result_until(None)
     }
 
     pub fn close(&self) {
