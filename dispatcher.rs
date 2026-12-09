@@ -466,8 +466,7 @@ impl Dispatcher {
                             if !self.first_write_error.swap(true, Ordering::SeqCst) {
                                 crate::raw_diagf!("writeLoop: poll localConn: {error}");
                             }
-                            thread::sleep(Duration::from_millis(10));
-                            continue;
+                            break;
                         }
                     }
                     match PacketConn::send_to(&**socket, &packet, address) {
