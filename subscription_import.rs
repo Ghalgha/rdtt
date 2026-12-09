@@ -45,7 +45,8 @@ impl ParsedRemoteSubscription {
 
 fn opt_string(value: Option<&Value>, default: &str) -> String {
     match value {
-        None | Some(Value::Null) => default.to_owned(),
+        None => default.to_owned(),
+        Some(Value::Null) => "null".to_owned(),
         Some(Value::String(value)) => value.clone(),
         Some(value) => value.to_string(),
     }
@@ -60,7 +61,8 @@ fn opt_i32(value: Option<&Value>, default: i32) -> i32 {
 }
 
 fn opt_f64(value: Option<&Value>, default: f64) -> f64 {
-    value.and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+    value.and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse::<i32>().ok()
+                .or_else(|| s.parse::<f64>().ok().map(|number| number as i32)))))
         .unwrap_or(default)
 }
 
