@@ -685,7 +685,18 @@ impl TurnRelayInner {
             })).clone()
         };
         {
-            let _permission_guard = permission.lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _permission_guard = loop {
+                match permission.lock.try_lock() {
+                    Ok(guard) => break guard,
+                    Err(std::sync::TryLockError::Poisoned(error)) => break error.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        if deadline.is_some_and(|end| Instant::now() >= end) {
+                            return Err(TurnError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "TURN write deadline exceeded")));
+                        }
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            };
             if !permission.permitted.load(Ordering::Acquire) {
                 let mut result = Ok(());
                 for _ in 0..MAX_RETRY_ATTEMPTS {
