@@ -1,6 +1,7 @@
 use base64::Engine;
 use serde_json::Value;
 use uuid::Uuid;
+use wreq::Client;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImportedConnectionProfile {
@@ -192,4 +193,35 @@ pub fn parse_payload(raw_text: &str) -> Option<ParsedRemoteSubscription> {
         }
     }
     None
+}
+
+/// Fetches and parses a remote subscription using the Android client's
+/// request headers, timeout and response validation.
+pub async fn fetch(url: &str) -> Result<ParsedRemoteSubscription, String> {
+    let trimmed = url.trim();
+    if !trimmed.to_ascii_lowercase().starts_with("http://")
+        && !trimmed.to_ascii_lowercase().starts_with("https://")
+    {
+        return Err("Адрес подписки должен начинаться с http:// или https://".to_owned());
+    }
+    let client = Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|error| error.to_string())?;
+    let response = client.get(trimmed)
+        .header("Accept", "application/json, text/plain, */*")
+        .header("User-Agent", "qWDTT-Subscription/1.0")
+        .send().await.map_err(|error| error.to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("HTTP {}", status.as_u16()));
+    }
+    let body = response.bytes().await.map_err(|error| error.to_string())?;
+    let body = String::from_utf8(body.to_vec()).map_err(|error| error.to_string())?;
+    let parsed = parse_payload(&body)
+        .ok_or_else(|| "Неверный формат подписки".to_owned())?;
+    if parsed.profiles.is_empty() {
+        return Err("В подписке нет профилей".to_owned());
+    }
+    Ok(parsed)
 }
