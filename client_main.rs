@@ -850,8 +850,12 @@ impl ClientDiagRelay {
         request_size: usize,
         reply_size: usize,
         cancelled: Option<&AtomicBool>,
+        cancellation: &CancellationToken,
     ) -> Option<ClientDiagProbeResult> {
-        let is_cancelled = || cancelled.is_some_and(|flag| flag.load(Ordering::Acquire));
+        let is_cancelled = || {
+            cancellation.is_cancelled()
+                || cancelled.is_some_and(|flag| flag.load(Ordering::Acquire))
+        };
         let nonce = new_client_diag_nonce();
         let payload = build_client_diag_request(
             &nonce, pass_id, device, request_size, reply_size,
@@ -939,6 +943,7 @@ impl ClientDiagRelay {
         device: &str,
         request_size: usize,
         reply_size: usize,
+        cancellation: CancellationToken,
     ) -> Option<ClientDiagProbeResult> {
         let (sender, receiver) = std::sync::mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -946,23 +951,27 @@ impl ClientDiagRelay {
             let relay = Arc::clone(self);
             let sender = sender.clone();
             let cancelled = Arc::clone(&cancelled);
+            let cancellation = cancellation.clone();
             let pass_id = pass_id.to_owned();
             let device = device.to_owned();
             std::thread::spawn(move || {
                 let delay = Duration::from_millis(index as u64 * 220);
                 let delay_started = std::time::Instant::now();
                 while delay_started.elapsed() < delay {
-                    if cancelled.load(Ordering::Acquire) {
+                    if cancellation.is_cancelled() || cancelled.load(Ordering::Acquire) {
                         let _ = sender.send(None);
                         return;
                     }
                     std::thread::sleep(Duration::from_millis(10).min(delay.saturating_sub(delay_started.elapsed())));
                 }
-                if cancelled.load(Ordering::Acquire) {
+                if cancellation.is_cancelled() || cancelled.load(Ordering::Acquire) {
                     let _ = sender.send(None);
                     return;
                 }
-                let result = relay.probe_inner(peer, &key, &pass_id, &device, request_size, reply_size, Some(cancelled.as_ref()));
+                let result = relay.probe_inner(
+                    peer, &key, &pass_id, &device, request_size, reply_size,
+                    Some(cancelled.as_ref()), &cancellation,
+                );
                 if result.is_some() {
                     cancelled.store(true, Ordering::Release);
                 }
@@ -972,9 +981,13 @@ impl ClientDiagRelay {
         drop(sender);
         let deadline = std::time::Instant::now() + CLIENT_DIAG_PROBE_WINDOW;
         for _ in 0..self.keys.len() {
+            if cancellation.is_cancelled() {
+                cancelled.store(true, Ordering::Release);
+                return None;
+            }
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() { break; }
-            match receiver.recv_timeout(remaining) {
+            match receiver.recv_timeout(remaining.min(Duration::from_millis(50))) {
                 Ok(Some(result)) => return Some(result),
                 Ok(None) => {}
                 Err(_) => break,
@@ -1269,7 +1282,8 @@ pub async fn run_client_diagnostics(
     let main_peer = peer;
     let main_pass = pass_id.clone();
     let main_device = device_id.to_owned();
-    let main = tokio::task::spawn_blocking(move || main_relay.probe_any_key(main_peer, &main_pass, &main_device, 0, 0)).await.ok().flatten();
+    let main_cancellation = cancellation.clone();
+    let main = tokio::task::spawn_blocking(move || main_relay.probe_any_key(main_peer, &main_pass, &main_device, 0, 0, main_cancellation)).await.ok().flatten();
 
     let mut other_listeners: Vec<(String, u16)> = ports.iter()
         .filter(|(_, port)| **port != peer.port())
@@ -1284,8 +1298,9 @@ pub async fn run_client_diagnostics(
         let pass = pass_id.clone();
         let device = device_id.to_owned();
         let name = name.clone();
+        let probe_cancellation = cancellation.clone();
         other_tasks.push(tokio::task::spawn_blocking(move || {
-            (name, port, relay.probe_any_key(target, &pass, &device, 0, 0))
+            (name, port, relay.probe_any_key(target, &pass, &device, 0, 0, probe_cancellation))
         }));
     }
 
@@ -1306,13 +1321,15 @@ pub async fn run_client_diagnostics(
         let up_peer = peer;
         let up_pass = pass_id.clone();
         let up_device = device_id.to_owned();
-        let up_task = tokio::task::spawn_blocking(move || up_relay.probe_any_key(up_peer, &up_pass, &up_device, CLIENT_DIAG_LARGE_SIZE, 0));
+        let up_cancellation = cancellation.clone();
+        let up_task = tokio::task::spawn_blocking(move || up_relay.probe_any_key(up_peer, &up_pass, &up_device, CLIENT_DIAG_LARGE_SIZE, 0, up_cancellation));
         tokio::time::sleep(Duration::from_millis((keys.len() as u64) * 220)).await;
         let down_relay = Arc::clone(&relay);
         let down_peer = peer;
         let down_pass = pass_id.clone();
         let down_device = device_id.to_owned();
-        let down_task = tokio::task::spawn_blocking(move || down_relay.probe_any_key(down_peer, &down_pass, &down_device, 0, CLIENT_DIAG_LARGE_SIZE));
+        let down_cancellation = cancellation.clone();
+        let down_task = tokio::task::spawn_blocking(move || down_relay.probe_any_key(down_peer, &down_pass, &down_device, 0, CLIENT_DIAG_LARGE_SIZE, down_cancellation));
         let up = up_task.await.ok().flatten().is_some();
         let down = down_task.await.ok().flatten().is_some();
         if up && down {
@@ -1473,7 +1490,8 @@ pub async fn run_client_diagnostics(
             let p = Arc::clone(&probe_relay);
             let pass = pass_id.clone();
             let device = device_id.to_owned();
-            let result = tokio::task::spawn_blocking(move || p.probe_any_key(peer, &pass, &device, 0, 0)).await.ok().flatten();
+            let probe_cancellation = cancellation.clone();
+            let result = tokio::task::spawn_blocking(move || p.probe_any_key(peer, &pass, &device, 0, 0, probe_cancellation)).await.ok().flatten();
             probe_relay.close();
             if let Some(result) = result {
                 reporter.step("altrelay", "Другой TURN-сервер VK", "ok", &format!("через {alt_addr} сервер ответил"));
