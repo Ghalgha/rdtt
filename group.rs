@@ -14,6 +14,20 @@ pub fn max_anonymous_workers(hash_count: i32) -> i32 {
     (hash_count.clamp(1, MAX_VK_HASHES) * WORKERS_PER_GROUP as i32 * 3).min(MAX_TOTAL_WORKERS)
 }
 
+/// Port of SettingsStore.clampAccountWorkersPerHash.
+pub fn clamp_account_workers_per_hash(value: i32) -> i32 {
+    if value <= 0 {
+        ACCOUNT_DEFAULT_WORKERS_PER_HASH as i32
+    } else {
+        value.min(ACCOUNT_MAX_WORKERS_PER_HASH as i32)
+    }
+}
+
+/// Port of SettingsStore.accountWorkers.
+pub fn account_workers(hash_count: i32, per_hash: i32) -> i32 {
+    hash_count.clamp(1, MAX_VK_HASHES) * clamp_account_workers_per_hash(per_hash)
+}
+
 pub fn max_account_workers(hash_count: i32) -> i32 {
     hash_count.clamp(1, MAX_VK_HASHES) * ACCOUNT_MAX_WORKERS_PER_HASH as i32
 }
@@ -125,6 +139,11 @@ mod tests {
         assert_eq!(max_anonymous_workers(0), 27);
         assert_eq!(max_anonymous_workers(6), 162);
         assert_eq!(max_anonymous_workers(10), 162);
+        assert_eq!(clamp_account_workers_per_hash(0), 8);
+        assert_eq!(clamp_account_workers_per_hash(15), 10);
+        assert_eq!(account_workers(0, 0), 8);
+        assert_eq!(account_workers(6, 8), 48);
+        assert_eq!(account_workers(6, 15), 60);
         assert_eq!(max_account_workers(0), 10);
         assert_eq!(max_account_workers(6), 60);
         assert_eq!(teams_workers(1), 9);
