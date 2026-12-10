@@ -230,10 +230,24 @@ pub async fn start_userspace_wg(
     let private_key = decode_private_key(server_private_key)?;
     let (uapi_server, uapi_socket) = create_uapi_server(WG_IFACE_NAME)?;
 
-    let builder = DeviceBuilder::new()
+    let tun_device = match DeviceBuilder::new()
         .with_udp(LoopbackOnlyUdpFactory::default())
         .create_tun(WG_IFACE_NAME)
-        .map_err(|e| format!("WireGuard TUN: {e}"))?
+    {
+        Ok(builder) => builder,
+        Err(optimized_error) => {
+            let tun = create_basic_tun_device(WG_IFACE_NAME, WG_MTU)
+                .map_err(|fallback_error| {
+                    format!("CreateTUN: {optimized_error}; fallback: {fallback_error}")
+                })?;
+            eprintln!("[WG] Совместимый TUN без VNET_HDR: {optimized_error}");
+            DeviceBuilder::new()
+                .with_udp(LoopbackOnlyUdpFactory::default())
+                .with_ip(tun)
+        }
+    };
+
+    let builder = tun_device
         .with_private_key(private_key)
         .with_listen_port(0)
         .with_peers(peers)
@@ -409,4 +423,57 @@ pub fn get_uapi() -> Result<String, String> {
 #[cfg(not(unix))]
 pub fn get_uapi() -> Result<String, String> {
     Err("WireGuard UAPI socket transport is unavailable on this platform".into())
+}
+
+#[cfg(target_os = "linux")]
+fn create_basic_tun_device(name: &str, mtu: u16) -> Result<TunDevice, String> {
+    use std::ffi::CString;
+    use std::fs::OpenOptions;
+    use std::os::fd::IntoRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    const TUNSETIFF: libc::c_ulong = 0x4004_54ca;
+
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_CLOEXEC)
+        .open("/dev/net/tun")
+        .map_err(|e| format!("open /dev/net/tun: {e}"))?;
+
+    let name_c = CString::new(name)
+        .map_err(|e| format!("TUN interface name: {e}"))?;
+    let name_bytes = name_c.as_bytes_with_nul();
+    if name_bytes.len() > libc::IFNAMSIZ {
+        return Err(format!("TUN interface name too long: {name}"));
+    }
+
+    let mut request: libc::ifreq = unsafe { std::mem::zeroed() };
+    for (dst, src) in request.ifr_name.iter_mut().zip(name_bytes.iter()) {
+        *dst = *src as libc::c_char;
+    }
+    request.ifr_ifru.ifru_flags = (libc::IFF_TUN | libc::IFF_NO_PI) as libc::c_short;
+
+    let fd = file.into_raw_fd();
+    if unsafe { libc::ioctl(fd, TUNSETIFF, &request) } < 0 {
+        let error = std::io::Error::last_os_error();
+        unsafe { libc::close(fd) };
+        return Err(format!("TUNSETIFF: {error}"));
+    }
+
+    let mut config = gotatun::tun::tun::Configuration::default();
+    config
+        .raw_fd(fd)
+        .close_fd_on_drop(true)
+        .tun_name(name)
+        .mtu(mtu);
+    let device = gotatun::tun::tun::create_as_async(&config)
+        .map_err(|e| format!("fallback TUN initialization: {e}"))?;
+    TunDevice::from_tun_device(device)
+        .map_err(|e| format!("fallback TUN device: {e}"))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn create_basic_tun_device(_name: &str, _mtu: u16) -> Result<TunDevice, String> {
+    Err("fallback TUN creation is only available on Linux".into())
 }
