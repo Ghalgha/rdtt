@@ -2,6 +2,8 @@ use socket2::{Domain, Protocol, Socket, Type};
 use std::io;
 use std::net::{ToSocketAddrs, UdpSocket};
 
+pub const SOCKET_BUF_SIZE: usize = 625 * 1024;
+
 pub fn listen_udp(addr: &str) -> io::Result<UdpSocket> {
     let addresses = addr.to_socket_addrs()?;
     let mut last_error = None;
