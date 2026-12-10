@@ -35,7 +35,7 @@ pub async fn get_public_ip() -> String {
         return "YOUR_SERVER_IP".to_owned();
     };
     let mut bytes = Vec::new();
-    while bytes.len() < 4096 {
+    loop {
         match response.chunk().await {
             Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
             Ok(None) => break,
@@ -43,9 +43,6 @@ pub async fn get_public_ip() -> String {
         }
     }
     let value = String::from_utf8_lossy(&bytes).trim().to_owned();
-    if value.is_empty() {
-        return "YOUR_SERVER_IP".to_owned();
-    }
     *cache.lock().unwrap() = value.clone();
     value
 }
