@@ -288,8 +288,14 @@ impl CaptchaV2Session {
             ("Origin", "https://id.vk.com"), ("Referer", "https://id.vk.com/"),
             ("Priority", "u=1, i"),
         ]).await?;
-        serde_json::from_str(&text)
-            .map_err(|error| captcha_error(format!("captcha api decode: {error}")))
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|error| captcha_error(format!("captcha api decode: {error}")))?;
+        if !value.is_object() && !value.is_null() {
+            return Err(captcha_error(format!(
+                "captcha api decode: expected JSON object, got {value}"
+            )));
+        }
+        Ok(value)
     }
 
     pub async fn perform_captcha_check(
