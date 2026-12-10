@@ -125,6 +125,15 @@ fn teams_error(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+fn teams_json_marshal(value: &Value) -> Result<String, serde_json::Error> {
+    Ok(serde_json::to_string(value)?
+        .replace('&', "\\u0026")
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029"))
+}
+
 async fn teams_wait(
     state: &mut TeamsRuntimeState,
     attempt: usize,
@@ -257,7 +266,7 @@ async fn teams_post_json(
     payload: &Value,
     header: Option<(&str, &str)>,
 ) -> Result<(Value, String), String> {
-    let body = serde_json::to_string(payload)
+    let body = teams_json_marshal(payload)
         .map_err(|error| format!("VK Teams {step}: {error}"))?;
     teams_post(
         client,
@@ -523,7 +532,7 @@ async fn mint_teams_credentials(
     server_date = date;
     let auth_token = teams_need("getAuthToken", &response, "token")?;
 
-    let session_data = serde_json::to_string(&json!({
+    let session_data = teams_json_marshal(&json!({
         "version": 3,
         "device_id": device_id,
         "client_version": "1.1",
