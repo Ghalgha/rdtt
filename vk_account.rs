@@ -163,10 +163,7 @@ pub fn handle_turn_creds_stdin_line(line: &str) -> Result<bool, String> {
     Ok(true)
 }
 pub fn short_link(link: &str) -> String {
-    if link.len() <= 8 { return link.to_owned(); }
-    let mut end = 8;
-    while !link.is_char_boundary(end) { end -= 1; }
-    link[..end].to_owned()
+    String::from_utf8_lossy(&link.as_bytes()[..link.len().min(8)]).into_owned()
 }
 pub fn request_account_turn_creds(
     cancellation: &tokio_util::sync::CancellationToken,
