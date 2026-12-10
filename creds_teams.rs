@@ -85,7 +85,11 @@ fn teams_error(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-async fn teams_wait(state: &mut TeamsRuntimeState, attempt: usize) -> Result<(), String> {
+async fn teams_wait(
+    state: &mut TeamsRuntimeState,
+    attempt: usize,
+    cancellation: &CancellationToken,
+) -> Result<(), String> {
     let now = Instant::now();
     if let Some(locked_until) = state.locked_until {
         if let Some(left) = locked_until.checked_duration_since(now) {
@@ -119,10 +123,17 @@ async fn teams_wait(state: &mut TeamsRuntimeState, attempt: usize) -> Result<(),
             .map(|elapsed| TEAMS_MIN_INTERVAL.saturating_sub(elapsed))
             .unwrap_or_default()
     };
-    if !wait.is_zero() {
-        tokio::time::sleep(wait).await;
+    if wait.is_zero() {
+        return if cancellation.is_cancelled() {
+            Err("context canceled".to_owned())
+        } else {
+            Ok(())
+        };
     }
-    Ok(())
+    tokio::select! {
+        _ = cancellation.cancelled() => Err("context canceled".to_owned()),
+        _ = tokio::time::sleep(wait) => Ok(()),
+    }
 }
 
 fn new_teams_client() -> Result<Client, String> {
@@ -491,10 +502,7 @@ pub async fn fetch_teams_credentials(
 
     let mut last_error = None;
     for attempt in 1..=TEAMS_ATTEMPTS {
-        tokio::select! {
-            _ = cancellation.cancelled() => return Err("context canceled".to_owned()),
-            result = teams_wait(&mut state, attempt) => result?,
-        }
+        teams_wait(&mut state, attempt, &cancellation).await?;
         let client = new_teams_client()?;
         log_stream(
             stream_id,
@@ -574,10 +582,10 @@ mod tests {
             locked_until: Some(Instant::now() + Duration::from_secs(60)),
             ..TeamsRuntimeState::default()
         };
-        assert!(teams_wait(&mut locked, 1).await.is_err());
+        assert!(teams_wait(&mut locked, 1, &CancellationToken::new()).await.is_err());
 
         let mut exhausted = TeamsRuntimeState::default();
         exhausted.recent = (0..TEAMS_BUDGET).map(|_| Instant::now()).collect();
-        assert!(teams_wait(&mut exhausted, 1).await.is_err());
+        assert!(teams_wait(&mut exhausted, 1, &CancellationToken::new()).await.is_err());
     }
 }
