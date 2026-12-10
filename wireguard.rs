@@ -210,9 +210,18 @@ fn send_uapi_set(_iface_name: &str, _request: &str) -> Result<(), String> {
 }
 
 pub struct RunningWireGuard {
-    pub device: WgDevice,
+    device: tokio::sync::Mutex<Option<WgDevice>>,
     pub keys: crate::server_keys::WgKeys,
     _uapi_socket: UapiSocket,
+}
+
+impl RunningWireGuard {
+    pub async fn stop(&self) {
+        let device = self.device.lock().await.take();
+        if let Some(device) = device {
+            device.stop().await;
+        }
+    }
 }
 
 pub async fn start_userspace_wg(
@@ -278,7 +287,11 @@ pub async fn start_userspace_wg(
     }
 
     eprintln!("[WG] Запущен на порту {listen_port}");
-    Ok(RunningWireGuard { device, keys, _uapi_socket: uapi_socket })
+    Ok(RunningWireGuard {
+        device: tokio::sync::Mutex::new(Some(device)),
+        keys,
+        _uapi_socket: uapi_socket,
+    })
 }
 
 pub fn persisted_peers(db: &crate::server_db::Database) -> Vec<Peer> {
