@@ -190,24 +190,6 @@ where
     value.iter().map(|item| go_json_string(item)).collect::<Vec<_>>().serialize(serializer)
 }
 
-fn serialize_go_string_map<V, S>(
-    value: &HashMap<String, V>,
-    serializer: S,
-) -> Result<S::Ok, S::Error>
-where
-    V: Serialize,
-    S: serde::Serializer,
-{
-    let mut entries: Vec<_> = value.iter().collect();
-    entries.sort_by(|(left, _), (right, _)| {
-        decode_go_string_bytes(left).cmp(&decode_go_string_bytes(right))
-    });
-    let mut map = serializer.serialize_map(Some(entries.len()))?;
-    for (key, value) in entries {
-        map.serialize_entry(&GoJsonString(key), value)?;
-    }
-    map.end()
-}
 
 const GO_STRING_MARKER: char = '\u{f0000}';
 const GO_STRING_BYTE_TAG: char = '\u{f0001}';
@@ -331,9 +313,12 @@ fn go_json_string(value: &str) -> String {
 }
 
 fn normalize_database_go_strings(db: &mut Database) {
-    db.passwords = std::mem::take(&mut db.passwords).into_iter()
+    let passwords_nil = db.passwords.is_nil;
+    db.passwords.map = std::mem::take(&mut db.passwords.map).into_iter()
         .map(|(key, value)| (encode_go_string_bytes(key.as_bytes()), value)).collect();
-    db.devices = std::mem::take(&mut db.devices).into_iter()
+    db.passwords.is_nil = passwords_nil;
+    let devices_nil = db.devices.is_nil;
+    db.devices.map = std::mem::take(&mut db.devices.map).into_iter()
         .map(|(key, device)| {
             let device = device.map(|mut device| {
                 device.device_id = encode_go_string_bytes(device.device_id.as_bytes());
@@ -341,6 +326,7 @@ fn normalize_database_go_strings(db: &mut Database) {
             });
             (encode_go_string_bytes(key.as_bytes()), device)
         }).collect();
+    db.devices.is_nil = devices_nil;
     for entry in db.passwords.values_mut().flatten() {
         entry.device_id = encode_go_string_bytes(entry.device_id.as_bytes());
         if let Some(ids) = entry.device_ids.as_mut() {
@@ -397,6 +383,80 @@ pub struct PasswordEntry {
     pub is_deactivated: bool,
 }
 
+#[derive(Clone, Debug)]
+pub struct GoMap<T> {
+    map: HashMap<String, T>,
+    is_nil: bool,
+}
+
+impl<T> Default for GoMap<T> {
+    fn default() -> Self {
+        Self { map: HashMap::new(), is_nil: false }
+    }
+}
+
+impl<T> GoMap<T> {
+    pub fn is_nil(&self) -> bool { self.is_nil }
+
+    pub fn normalize_nil(&mut self) { self.is_nil = false; }
+
+    pub fn insert(&mut self, key: String, value: T) -> Option<T> {
+        if self.is_nil { panic!("assignment to entry in nil map"); }
+        self.map.insert(key, value)
+    }
+}
+
+impl<T> std::ops::Deref for GoMap<T> {
+    type Target = HashMap<String, T>;
+    fn deref(&self) -> &Self::Target { &self.map }
+}
+
+impl<T> std::ops::DerefMut for GoMap<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.map }
+}
+
+impl<'a, T> IntoIterator for &'a GoMap<T> {
+    type Item = (&'a String, &'a T);
+    type IntoIter = std::collections::hash_map::Iter<'a, String, T>;
+    fn into_iter(self) -> Self::IntoIter { self.map.iter() }
+}
+
+impl<'a, T> IntoIterator for &'a mut GoMap<T> {
+    type Item = (&'a String, &'a mut T);
+    type IntoIter = std::collections::hash_map::IterMut<'a, String, T>;
+    fn into_iter(self) -> Self::IntoIter { self.map.iter_mut() }
+}
+
+impl<T: Serialize> Serialize for GoMap<T> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where S: Serializer {
+        if self.is_nil {
+            serializer.serialize_none()
+        } else {
+            let mut entries: Vec<_> = self.map.iter().collect();
+            entries.sort_by(|(left, _), (right, _)| {
+                decode_go_string_bytes(left).cmp(&decode_go_string_bytes(right))
+            });
+            let mut map = serializer.serialize_map(Some(entries.len()))?;
+            for (key, value) in entries {
+                map.serialize_entry(&GoJsonString(key), value)?;
+            }
+            map.end()
+        }
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for GoMap<T> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where D: serde::Deserializer<'de> {
+        let map = Option::<HashMap<String, T>>::deserialize(deserializer)?;
+        Ok(match map {
+            Some(map) => Self { map, is_nil: false },
+            None => Self { map: HashMap::new(), is_nil: true },
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Database {
     #[serde(skip)]
@@ -405,10 +465,17 @@ pub struct Database {
     pub admin_id: String,
     #[serde(skip)]
     pub bot_token: String,
-    #[serde(default, deserialize_with = "deserialize_null_default", serialize_with = "serialize_go_string_map")]
-    pub passwords: HashMap<String, Option<PasswordEntry>>,
-    #[serde(default, deserialize_with = "deserialize_null_default", serialize_with = "serialize_go_string_map")]
-    pub devices: HashMap<String, Option<ClientDevice>>,
+    #[serde(default)]
+    pub passwords: GoMap<Option<PasswordEntry>>,
+    #[serde(default)]
+    pub devices: GoMap<Option<ClientDevice>>,
+}
+
+impl Database {
+    pub fn normalize_nil_maps(&mut self) {
+        self.passwords.normalize_nil();
+        self.devices.normalize_nil();
+    }
 }
 
 pub fn password_entry_has_device(entry: Option<&PasswordEntry>, device_id: &str) -> bool {
