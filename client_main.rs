@@ -188,15 +188,21 @@ pub async fn fetch_turn_credentials(
             "account" => {
                 let account_link = link.clone();
                 let account_cancellation = cancellation.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    crate::vk_account::fetch_account_vk_creds(
-                        &account_cancellation,
-                        &account_link,
-                        stream_id,
-                    )
-                })
-                .await
-                .map_err(|error| format!("VK account credential task: {error}"))??;
+                let result = crate::credentials::fetch_serialized(
+                    &cancellation,
+                    || async move {
+                        tokio::task::spawn_blocking(move || {
+                            crate::vk_account::fetch_account_vk_creds(
+                                &account_cancellation,
+                                &account_link,
+                                stream_id,
+                            )
+                        })
+                        .await
+                        .map_err(|error| format!("VK account credential task: {error}"))?
+                    },
+                )
+                .await?;
                 (
                     result.0,
                     result.1,
