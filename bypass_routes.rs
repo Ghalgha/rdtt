@@ -357,8 +357,8 @@ pub fn build_allowed_ips_from_resolved(
             unresolved.push(rule.clone());
             continue;
         };
-        for cidr in cidrs {
-            if !excludes.contains(&cidr) {
+        for cidr in &cidrs {
+            if !excludes.contains(cidr) {
                 excludes.push(cidr);
             }
         }

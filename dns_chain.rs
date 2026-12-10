@@ -232,7 +232,7 @@ fn doh_exchange(endpoint: &str, cancellation: &CancellationToken, query: &[u8]) 
                 }
                 let client = builder.build()
                     .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
-                let request = client.post(request_url)
+                let request = client.post(request_url.as_str())
                     .header("Accept", "application/dns-message")
                     .header("Content-Type", "application/dns-message")
                     .body(query);

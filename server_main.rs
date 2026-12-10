@@ -907,7 +907,7 @@ pub async fn run() -> Result<(), String> {
 
     let wg_endpoint = resolve_socket_addr(&format!("127.0.0.1:{}", flags.wg_port))?;
     let dtls_address = resolve_socket_addr(&flags.listen)?;
-    let dtls_config = crate::server_dtls::new_server_dtls_config()?;
+    let dtls_config = crate::dtls_config::new_server_dtls_config()?;
 
     let mut listeners = Vec::new();
     let mut accept_threads = Vec::new();

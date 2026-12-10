@@ -131,7 +131,7 @@ fn new_teams_client() -> Result<Client, String> {
         .headers(false)
         .build();
     crate::dns_chain::configure_wreq_builder(
-        Client::builder(), &["u.myteam.vmailru.net", "calls.okcdn.ru"],
+        Client::builder(), &["u.myteam.vmailru.net", "calls.okcdn.ru"], &tokio_util::sync::CancellationToken::new(),
     )
         .timeout(Duration::from_secs(20))
         .emulation(emulation)

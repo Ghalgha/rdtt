@@ -256,7 +256,7 @@ fn remove_password_devices_from_wg(db: &Database, entry: &PasswordEntry) {
         ids.push(entry.device_id.clone());
     }
     for id in ids {
-        if let Some(device) = db.devices.get(&id) {
+        if let Some(Some(device)) = db.devices.get(&id) {
             remove_device_peer(device);
         }
     }
@@ -396,7 +396,7 @@ async fn handle_password_action(request: Request<Body>, action: &'static str) ->
                 ids.push(entry.device_id.clone());
             }
             for id in ids {
-                if let Some(device) = db.devices.remove(&id) {
+                if let Some(Some(device)) = db.devices.remove(&id) {
                     remove_device_peer(&device);
                 }
             }
