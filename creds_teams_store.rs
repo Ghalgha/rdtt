@@ -33,7 +33,7 @@ fn is_false(value: &bool) -> bool {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct TeamsStored {
-    #[serde(rename = "Creds")]
+    #[serde(rename = "Creds", default)]
     creds: TurnCredentials,
     #[serde(rename = "Pending", default, skip_serializing_if = "is_false")]
     pending: bool,
