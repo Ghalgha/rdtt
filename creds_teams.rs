@@ -269,7 +269,8 @@ async fn teams_post(
                     break;
                 }
             }
-            let value: Value = serde_json::from_slice(&raw)
+            let json = String::from_utf8_lossy(&raw);
+            let value: Value = serde_json::from_str(&json)
                 .map_err(|_| format!("HTTP {status}, ответ не JSON"))?;
             if !value.is_object() && !value.is_null() {
                 return Err(format!("HTTP {status}, ответ не JSON"));
