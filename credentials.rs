@@ -195,7 +195,10 @@ where
     Fut: std::future::Future<Output = Result<T, String>>,
 {
     let mut last_fetch = vk_request_serializer().lock().await;
-    let min_interval = Duration::from_millis(rand::thread_rng().gen_range(600..=999));
+    let min_interval = {
+        let mut rng = rand::thread_rng();
+        Duration::from_millis(rng.gen_range(600..=999))
+    };
     if let Some(previous) = *last_fetch {
         let elapsed = previous.elapsed();
         if elapsed < min_interval {

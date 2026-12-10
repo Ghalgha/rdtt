@@ -85,12 +85,12 @@ fn usage() {
     println!("  -ping-only -check-hashes -diag -diag-key TOKEN -diag-ports PORTS");
 }
 
-fn resolve_peer(value: &str) -> Result<SocketAddr, String> {
+fn resolve_peer(cancellation: &CancellationToken, value: &str) -> Result<SocketAddr, String> {
     let (host, port) = turn_endpoint::split_host_port_default(value, "")
         .map_err(|error| format!("peer address: {error}"))?;
     let port = port.parse::<u16>()
         .map_err(|error| format!("peer port: {error}"))?;
-    rdtt::dns_chain::resolve_host_port(&host, port)
+    rdtt::dns_chain::resolve_host_port(cancellation, &host, port)
         .map_err(|error| error.to_string())?
         .into_iter().next()
         .ok_or_else(|| format!("peer address did not resolve: {value}"))
@@ -208,7 +208,7 @@ async fn run() -> Result<(), String> {
     if hashes.is_empty() {
         return Err("[КЛИЕНТ] Нужен -vk".to_owned());
     }
-    let peer = resolve_peer(&peer_text)?;
+    let peer = resolve_peer(&cancellation, &peer_text)?;
     let password = args.get("password", "");
     if password.is_empty() {
         return Err("[КЛИЕНТ] Нужен -password: WRAP key выводится из пароля подключения".to_owned());
