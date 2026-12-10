@@ -3,7 +3,7 @@ use crossbeam_channel::{bounded, Receiver, Sender};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 pub const ACCOUNT_CREDS_LIFETIME: Duration = Duration::from_secs(9 * 60);
