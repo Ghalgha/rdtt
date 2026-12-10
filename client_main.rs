@@ -2435,7 +2435,7 @@ fn parse_captcha_error(error: &Value) -> VkCaptchaError {
             .map(|(_, value)| value.into_owned()))
         .unwrap_or_default();
     VkCaptchaError {
-        error_code: error_code(error),
+        error_code: error.get("error_code").and_then(Value::as_f64).unwrap_or_default() as i64,
         error_msg: error.get("error_msg").and_then(Value::as_str).unwrap_or_default().to_owned(),
         captcha_sid: any_to_string(error.get("captcha_sid")),
         captcha_img: error.get("captcha_img").and_then(Value::as_str).unwrap_or_default().to_owned(),
