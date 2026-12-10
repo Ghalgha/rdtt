@@ -52,8 +52,8 @@ rustls-pemfile = "2"
 tokio-rustls = "0.26"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
-wreq = { version = "5", features = ["json", "cookies"] }
-wreq-util = "2"
+wreq = { version = "6.0.0-rc.9", features = ["json", "cookies"] }
+wreq-util = "3.0.0-rc.10"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 
 [[bin]]
@@ -65,5 +65,8 @@ name = "rdtt-server"
 path = "server_bin.rs"
 
 [patch.crates-io]
-wreq = { git = "https://github.com/0x676e67/wreq", tag = "v5.3.0" }
-wreq-util = { git = "https://github.com/0x676e67/wreq-util", tag = "v2.2.6" }
+wreq = { git = "https://github.com/0x676e67/wreq", tag = "v6.0.0-rc.9" }
+wreq-util = { git = "https://github.com/0x676e67/wreq-util", tag = "v3.0.0-rc.10" }
+
+[patch."https://github.com/0x676e67/wreq"]
+wreq = { git = "https://github.com/0x676e67/wreq", tag = "v6.0.0-rc.9" }
