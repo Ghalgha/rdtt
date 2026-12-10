@@ -91,7 +91,9 @@ fn log_teams(message: impl std::fmt::Display) {
     let prefix = format!("{} ", Local::now().format("%Y/%m/%d %H:%M:%S"));
     let mut output = prefix.into_bytes();
     output.extend_from_slice(&decode_teams_raw_bytes(&message.to_string()));
-    output.push(b'\n');
+    if !output.ends_with(b"\n") {
+        output.push(b'\n');
+    }
     let _ = std::io::stderr().lock().write_all(&output);
 }
 
