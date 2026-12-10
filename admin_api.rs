@@ -239,7 +239,7 @@ fn cleanup_expired_passwords_locked(db: &mut Database) -> usize {
             }
         }
         for id in ids {
-            if let Some(device) = db.devices.remove(&id) {
+            if let Some(Some(device)) = db.devices.remove(&id) {
                 remove_device_peer(&device);
             }
         }
