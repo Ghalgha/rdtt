@@ -118,7 +118,15 @@ pub fn load_vk_creds_file(path: &str) -> Result<(), String> {
     let path = path.trim();
     if path.is_empty() { return Ok(()); }
     let raw = fs::read(path).map_err(|error| error.to_string())?;
-    let file: VkCredsFile = serde_json::from_slice(&raw).map_err(|error| error.to_string())?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&raw).map_err(|error| error.to_string())?;
+    let file: VkCredsFile = if value.is_null() {
+        VkCredsFile {
+            hashes: HashMap::new(),
+        }
+    } else {
+        serde_json::from_value(value).map_err(|error| error.to_string())?
+    };
     let count = file.hashes.len();
     for (link, payload) in file.hashes {
         inject_turn_creds(&link, &payload.user, &payload.pass, &payload.urls);
