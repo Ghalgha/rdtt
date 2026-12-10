@@ -117,7 +117,7 @@ pub async fn send_telegram_file(
     file_content: &[u8],
 ) {
     let boundary = format!("----qwdtt{}", uuid::Uuid::new_v4().simple());
-    let escaped_file_name = file_name.replace('\\\\', "\\\\\\\\").replace('"', "\\\\\"");
+    let escaped_file_name = file_name.replace('\\', "\\\\").replace('"', "\\\"");
     let mut body = Vec::new();
     body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{escaped_file_name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
     body.extend_from_slice(file_content);
