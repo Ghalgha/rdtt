@@ -2,6 +2,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use wreq::Client;
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 
 static PUBLIC_IP: OnceLock<Mutex<String>> = OnceLock::new();
@@ -31,16 +32,16 @@ pub async fn get_public_ip() -> String {
     let Ok(client) = client else {
         return "YOUR_SERVER_IP".to_owned();
     };
-    let Ok(mut response) = client.get("https://api.ipify.org").send().await else {
+    let Ok(response) = client.get("https://api.ipify.org").send().await else {
         return "YOUR_SERVER_IP".to_owned();
     };
+    let mut stream = response.bytes_stream();
     let mut bytes = Vec::new();
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
-            Ok(None) => break,
-            Err(_) => return "YOUR_SERVER_IP".to_owned(),
-        }
+    while let Some(chunk) = stream.next().await {
+        let Ok(chunk) = chunk else {
+            return "YOUR_SERVER_IP".to_owned();
+        };
+        bytes.extend_from_slice(&chunk);
     }
     let value = String::from_utf8_lossy(&bytes).trim().to_owned();
     *cache.lock().unwrap() = value.clone();
@@ -131,14 +132,16 @@ pub async fn send_telegram_file(
         .send()
         .await
     {
-        Ok(mut response) if response.status().as_u16() != 200 => {
+        Ok(response) if response.status().as_u16() != 200 => {
+            let status = response.status().as_u16();
+            let mut stream = response.bytes_stream();
             let mut response_body = Vec::new();
-            while let Ok(Some(chunk)) = response.chunk().await {
+            while let Some(Ok(chunk)) = stream.next().await {
                 response_body.extend_from_slice(&chunk);
             }
             eprintln!(
                 "[BOT] sendTelegramFile failed with status {}: {}",
-                response.status().as_u16(),
+                status,
                 String::from_utf8_lossy(&response_body)
             );
         }
@@ -467,10 +470,11 @@ async fn telegram_updates(
         .build()
         .map_err(|error| error.to_string())?;
     let url = format!("https://api.telegram.org/bot{token}/getUpdates?timeout=60&offset={offset}");
-    let mut response = client.get(url).send().await.map_err(|error| error.to_string())?;
+    let response = client.get(url).send().await.map_err(|error| error.to_string())?;
+    let mut stream = response.bytes_stream();
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
-        bytes.extend_from_slice(&chunk);
+    while let Some(chunk) = stream.next().await {
+        bytes.extend_from_slice(&chunk.map_err(|error| error.to_string())?);
     }
     serde_json::from_slice(&bytes).map_err(|error| error.to_string())
 }
