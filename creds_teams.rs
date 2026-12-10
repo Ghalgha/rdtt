@@ -472,6 +472,10 @@ fn parse_teams_http_date(value: &str) -> Option<DateTime<Utc>> {
             .map(|time| time.and_utc())
     };
 
+    if let Ok(time) = DateTime::parse_from_str(value, "%a, %d %b %Y %H:%M:%S %z") {
+        return Some(time.with_timezone(&Utc));
+    }
+
     if let Some(date) = value.strip_suffix(" GMT") {
         if let Ok(time) = NaiveDateTime::parse_from_str(date, "%a, %d %b %Y %H:%M:%S") {
             return Some(time.and_utc());
