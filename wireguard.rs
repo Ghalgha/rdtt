@@ -270,6 +270,7 @@ pub async fn start_userspace_wg(
 pub fn persisted_peers(db: &crate::server_db::Database) -> Vec<Peer> {
     db.devices
         .values()
+        .filter_map(Option::as_ref)
         .filter(|device| !device.pub_key.is_empty() && !device.ip.is_empty())
         .filter_map(|device| {
             let public_key = match decode_public_key(&device.pub_key) {
