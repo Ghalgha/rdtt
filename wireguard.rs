@@ -348,7 +348,9 @@ pub fn sync_persisted_peers(
     db: &crate::server_db::Database,
 ) -> Result<(), String> {
     for client in db.devices.values() {
-        upsert_peer(running, client)?;
+        if let Some(client) = client {
+            upsert_peer(running, client)?;
+        }
     }
     Ok(())
 }
