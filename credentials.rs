@@ -109,10 +109,7 @@ where
     if cancellation.is_cancelled() {
         return Err("context canceled".to_owned());
     }
-    let mut fresh = tokio::select! {
-        _ = cancellation.cancelled() => return Err("context canceled".to_owned()),
-        result = fetch(link.to_owned(), stream_id) => result?,
-    };
+    let mut fresh = fetch(link.to_owned(), stream_id).await?;
     if Utc::now() >= fresh.expires_at
         || fresh.server_addrs.is_empty()
         || fresh.username.is_empty()
