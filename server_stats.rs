@@ -31,7 +31,11 @@ pub fn flush_raw_device_traffic_locked(db: &mut Database) {
     };
     for (id, traffic) in snapshot {
         if traffic.up == 0 && traffic.down == 0 { continue; }
-        let Some(Some(mut device)) = db.devices.remove(&id) else { continue; };
+        let mut device = match db.devices.remove(&id) {
+            None => continue,
+            Some(Some(device)) => device,
+            Some(None) => panic!("nil device"),
+        };
         device.up_bytes += traffic.up;
         device.down_bytes += traffic.down;
         let owner = generated_owner(db, &id, &mut device);
@@ -70,8 +74,11 @@ impl WireGuardTrafficTracker {
                 self.process(&key, traffic, db, &mut result);
                 key = v.to_owned();
                 traffic = PeerTraffic::default();
-            } else if let Some(v) = line.strip_prefix("rx_bytes=") { traffic.rx = v.parse().unwrap_or(0); }
-            else if let Some(v) = line.strip_prefix("tx_bytes=") { traffic.tx = v.parse().unwrap_or(0); }
+            } else if let Some(v) = line.strip_prefix("rx_bytes=") {
+                if let Some(value) = scan_decimal_i64(v) { traffic.rx = value; }
+            } else if let Some(v) = line.strip_prefix("tx_bytes=") {
+                if let Some(value) = scan_decimal_i64(v) { traffic.tx = value; }
+            }
         }
         self.process(&key, traffic, db, &mut result);
         result
@@ -84,7 +91,10 @@ impl WireGuardTrafficTracker {
         if up < 0 || down < 0 { up = current.rx; down = current.tx; }
         self.last.insert(key.to_owned(), current);
         if up == 0 && down == 0 { return; }
-        let id = db.devices.iter().find_map(|(id, d)| (base64_to_hex(&d.as_ref()?.pub_key) == key).then(|| id.clone()));
+        let id = db.devices.iter().find_map(|(id, d)| {
+            let device = d.as_ref().expect("nil device");
+            (base64_to_hex(&device.pub_key) == key).then(|| id.clone())
+        });
         let Some(id) = id else { return; };
         let Some(Some(mut device)) = db.devices.remove(&id) else { return; };
         device.up_bytes += up;
@@ -100,6 +110,21 @@ impl WireGuardTrafficTracker {
         }
         db.devices.insert(id, device);
     }
+}
+
+fn scan_decimal_i64(value: &str) -> Option<i64> {
+    let value = value.trim_start();
+    let bytes = value.as_bytes();
+    let mut end = 0;
+    if bytes.first().is_some_and(|byte| *byte == b'+' || *byte == b'-') {
+        end = 1;
+    }
+    let digits_start = end;
+    while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+        end += 1;
+    }
+    if end == digits_start { return None; }
+    value[..end].parse().ok()
 }
 
 fn base64_to_hex(value: &str) -> String {
@@ -149,6 +174,7 @@ pub async fn stats_loop(
         tokio::time::Instant::now() + Duration::from_secs(10),
         Duration::from_secs(10),
     );
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut save_ticks = 0usize;
 
     loop {
@@ -196,7 +222,18 @@ pub async fn stats_loop(
             "timestamp": crate::server_db::unix_now()
         });
         if let Ok(data) = serde_json::to_vec(&stats) {
-            let _ = std::fs::write(&stats_file, data);
+            let write_result = (|| -> std::io::Result<()> {
+                let mut options = std::fs::OpenOptions::new();
+                options.create(true).write(true).truncate(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o644);
+                }
+                use std::io::Write;
+                options.open(&stats_file)?.write_all(&data)
+            })();
+            let _ = write_result;
         }
     }
 }
