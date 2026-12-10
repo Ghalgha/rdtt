@@ -258,16 +258,24 @@ struct TimedTcpStream {
     request_read_deadline: Pin<Box<Sleep>>,
     request_read_active: bool,
     request_read_timeout_enabled: bool,
+    request_generation: Arc<std::sync::atomic::AtomicU64>,
+    observed_request_generation: u64,
 }
 
 impl TimedTcpStream {
-    fn new(stream: tokio::net::TcpStream) -> Self {
+    fn new(
+        stream: tokio::net::TcpStream,
+        request_generation: Arc<std::sync::atomic::AtomicU64>,
+    ) -> Self {
+        let observed_request_generation = request_generation.load(Ordering::Acquire);
         Self {
             stream,
             read_deadline: Box::pin(tokio::time::sleep(Duration::from_secs(30))),
             request_read_deadline: Box::pin(tokio::time::sleep(Duration::from_secs(10))),
             request_read_active: false,
             request_read_timeout_enabled: true,
+            request_generation,
+            observed_request_generation,
         }
     }
 
@@ -292,6 +300,11 @@ impl AsyncRead for TimedTcpStream {
         cx: &mut Context<'_>,
         buffer: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        let request_generation = self.request_generation.load(Ordering::Acquire);
+        if request_generation != self.observed_request_generation {
+            self.observed_request_generation = request_generation;
+            self.request_read_active = false;
+        }
         if self.read_deadline.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "HTTP idle timeout")));
         }
@@ -320,7 +333,6 @@ impl AsyncWrite for TimedTcpStream {
         let result = Pin::new(&mut self.stream).poll_write(cx, buffer);
         if matches!(result, Poll::Ready(Ok(n)) if n > 0) {
             self.reset_read_deadline();
-            self.request_read_active = false;
         }
         result
     }
@@ -335,6 +347,89 @@ impl AsyncWrite for TimedTcpStream {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+struct RequestReadTimeoutService<S> {
+    inner: S,
+    request_generation: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl<S> RequestReadTimeoutService<S> {
+    fn new(inner: S, request_generation: Arc<std::sync::atomic::AtomicU64>) -> Self {
+        Self { inner, request_generation }
+    }
+}
+
+impl<S> Service<Request<Body>> for RequestReadTimeoutService<S>
+where
+    S: Service<Request<Body>, Response = Response<Body>> + Send + 'static,
+    S::Future: Send + 'static,
+    S::Error: Send + 'static,
+{
+    type Response = Response<Body>;
+    type Error = S::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, request: Request<Body>) -> Self::Future {
+        let future = self.inner.call(request);
+        let request_generation = Arc::clone(&self.request_generation);
+        Box::pin(async move {
+            let response = future.await?;
+            if response.body().is_end_stream() {
+                request_generation.fetch_add(1, Ordering::Release);
+                Ok(response.map(|_| Body::empty()))
+            } else {
+                Ok(response.map(|body| {
+                    Body::new(RequestReadTimeoutBody {
+                        inner: body,
+                        request_generation,
+                        reset: false,
+                    })
+                }))
+            }
+        })
+    }
+}
+
+struct RequestReadTimeoutBody<B> {
+    inner: B,
+    request_generation: Arc<std::sync::atomic::AtomicU64>,
+    reset: bool,
+}
+
+impl<B> http_body::Body for RequestReadTimeoutBody<B>
+where
+    B: http_body::Body + Unpin,
+{
+    type Data = B::Data;
+    type Error = B::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let this = self.as_mut().get_mut();
+        let result = Pin::new(&mut this.inner).poll_frame(cx);
+        if !this.reset
+            && (matches!(&result, Poll::Ready(None)) || this.inner.is_end_stream())
+        {
+            this.request_generation.fetch_add(1, Ordering::Release);
+            this.reset = true;
+        }
+        result
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner.size_hint()
     }
 }
 
@@ -434,7 +529,11 @@ async fn serve_profile_api(
         let app = app.clone();
         let cancellation = cancellation.clone();
         tokio::spawn(async move {
-            let service = app.layer(axum::Extension(ConnectInfo(remote)));
+            let request_generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let service = RequestReadTimeoutService::new(
+                app.layer(axum::Extension(ConnectInfo(remote))),
+                Arc::clone(&request_generation),
+            );
             let mut builder = hyper::server::conn::http1::Builder::new();
             builder
                 .timer(TokioTimer::new())
@@ -444,7 +543,10 @@ async fn serve_profile_api(
             tokio::select! {
                 _ = cancellation.cancelled() => {},
                 result = builder.serve_connection(
-                    TokioIo::new(HttpWriteTimeoutStream::new(TimedTcpStream::new(stream))),
+                    TokioIo::new(HttpWriteTimeoutStream::new(TimedTcpStream::new(
+                        stream,
+                        Arc::clone(&request_generation),
+                    ))),
                     TowerToHyperService::new(service),
                 ) => {
                     if let Err(error) = result {
@@ -704,7 +806,8 @@ async fn serve_admin_api(
         let acceptor = acceptor.clone();
         let cancellation = cancellation.clone();
         tokio::spawn(async move {
-            let timed_stream = TimedTcpStream::new(stream);
+            let request_generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let timed_stream = TimedTcpStream::new(stream, Arc::clone(&request_generation));
             let tls_stream = tokio::select! {
                 _ = cancellation.cancelled() => return,
                 result = acceptor.accept(timed_stream) => match result {
@@ -727,12 +830,14 @@ async fn serve_admin_api(
                     }
                 }
             } else {
-                let service = app
-                    .layer(TimeoutLayer::with_status_code(
+                let service = RequestReadTimeoutService::new(
+                    app.layer(TimeoutLayer::with_status_code(
                         StatusCode::REQUEST_TIMEOUT,
                         Duration::from_secs(10),
                     ))
-                    .layer(axum::Extension(ConnectInfo(remote)));
+                    .layer(axum::Extension(ConnectInfo(remote))),
+                    request_generation,
+                );
                 let mut builder = hyper::server::conn::http1::Builder::new();
                 builder
                     .timer(TokioTimer::new())
