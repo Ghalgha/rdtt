@@ -59,16 +59,9 @@ impl FakeDiagServer {
                     let packet = &plain[..plain_size];
                     if !packet.starts_with(DIAG_REQUEST_MAGIC.as_bytes()) { break; }
                     let Ok(request) = serde_json::from_slice::<DiagRequest>(&packet[DIAG_REQUEST_MAGIC.len()..]) else { break };
-                    let mut reply = DiagReply { nonce: request.nonce, status: status.clone(),
+                    let reply = DiagReply { nonce: request.nonce, status: status.clone(),
                         listener: "dtls".into(), proto: 1, ports: ports.clone(), pad: String::new() };
-                    let mut body = serde_json::to_vec(&reply).unwrap_or_default();
-                    let mut response = [DIAG_REPLY_MAGIC.as_bytes(), body.as_slice()].concat();
-                    let padding = request.reply_size.saturating_sub(response.len() as i64).saturating_sub(9);
-                    if padding > 0 {
-                        reply.pad = "0".repeat(padding as usize);
-                        body = serde_json::to_vec(&reply).unwrap_or_default();
-                        response = [DIAG_REPLY_MAGIC.as_bytes(), body.as_slice()].concat();
-                    }
+                    let response = crate::server_netdiag::build_diag_reply(reply, request.reply_size);
                     if response.len() > max_reply { break; }
                     let Ok(mut config) = obfs::new_obfs_config("audio") else { break };
                     if size > 1 {
