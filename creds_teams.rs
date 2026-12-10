@@ -686,7 +686,10 @@ pub async fn fetch_teams_credentials(
                 if cancellation.is_cancelled() {
                     break;
                 }
-                if error.to_ascii_lowercase().contains("rate limit") {
+                if teams_error_for_api(&error)
+                    .to_ascii_lowercase()
+                    .contains("rate limit")
+                {
                     state.locked_until = Some(Instant::now() + TEAMS_RATE_LIMIT_LOCKOUT);
                     break;
                 }
