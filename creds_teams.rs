@@ -568,6 +568,9 @@ pub async fn fetch_teams_credentials(
             Err(error) => {
                 last_error = Some(error.clone());
                 log_stream(stream_id, format_args!("[VK Teams] Не вышло: {error}"));
+                if cancellation.is_cancelled() {
+                    break;
+                }
                 if error.to_ascii_lowercase().contains("rate limit") {
                     state.locked_until = Some(Instant::now() + TEAMS_RATE_LIMIT_LOCKOUT);
                     break;
