@@ -61,6 +61,25 @@ pub async fn answer_callback(token: &str, callback_id: &str) {
         .await;
 }
 
+fn normalize_go_json_strings(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            *text = crate::server_db::go_json_string(text);
+        }
+        Value::Array(values) => {
+            for value in values {
+                normalize_go_json_strings(value);
+            }
+        }
+        Value::Object(values) => {
+            for value in values.values_mut() {
+                normalize_go_json_strings(value);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub async fn send_telegram(
     token: &str,
     chat_id: i64,
@@ -76,6 +95,7 @@ pub async fn send_telegram(
     if let Some(markup) = reply_markup {
         payload["reply_markup"] = markup;
     }
+    normalize_go_json_strings(&mut payload);
     let _ = telegram_client()
         .post(url)
         .header("Content-Type", "application/json")
