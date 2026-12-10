@@ -1079,9 +1079,7 @@ pub async fn run() -> Result<(), String> {
 
     crate::server_runtime::flush_raw_device_traffic_locked();
     let _ = crate::server_runtime::save_db();
-    let running = Arc::try_unwrap(running)
-        .map_err(|_| "WireGuard device still has active references during shutdown")?;
-    running.device.stop().await;
+    running.stop().await;
     let _ = crate::utilities::run_cmd_silent("ip", &["link", "del", crate::server_core::WG_IFACE_NAME]);
     tokio::time::sleep(Duration::from_secs(2)).await;
     Ok(())
