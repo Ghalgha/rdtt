@@ -177,7 +177,7 @@ async fn resolve_server(server: &str) -> Option<SocketAddr> {
 }
 
 async fn probe_dns_server(server: &str, timeout_ms: u64) -> bool {
-    let tx_id: u16 = rand::thread_rng().gen();
+    let tx_id: u16 = rand::thread_rng().r#gen();
     let query = build_dns_query(tx_id, PROBE_HOST);
     let Some(address) = resolve_server(server).await else { return false; };
     let bind = if address.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
@@ -192,7 +192,7 @@ async fn probe_dns_server(server: &str, timeout_ms: u64) -> bool {
 }
 
 async fn probe_doh_endpoint(endpoint: &str, timeout_ms: u64) -> bool {
-    let tx_id: u16 = rand::thread_rng().gen();
+    let tx_id: u16 = rand::thread_rng().r#gen();
     let query = build_dns_query(tx_id, PROBE_HOST);
     let timeout_ms = timeout_ms.clamp(500, 5000);
     let Ok(client) = wreq::Client::builder()
