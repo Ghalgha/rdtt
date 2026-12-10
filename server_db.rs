@@ -287,7 +287,7 @@ pub fn decode_go_string_bytes(value: &str) -> Vec<u8> {
     output
 }
 
-fn go_json_string(value: &str) -> String {
+pub(crate) fn go_json_string(value: &str) -> String {
     let bytes = decode_go_string_bytes(value);
     let mut output = String::new();
     let mut rest = bytes.as_slice();
