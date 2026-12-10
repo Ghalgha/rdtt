@@ -302,6 +302,12 @@ pub fn extract_admin_cert_pin(output: &str) -> String {
         .and_then(|captures| captures.get(1))
         .map(|value| value.as_str().to_owned())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod deploy_helper_extra_tests {
+    use super::*;
+
     #[test]
     fn dns_server_string_matches_perform_deploy() {
         assert_eq!(build_dns_servers("9.9.9.9", "8.8.8.8"), "9.9.9.9,8.8.8.8");
