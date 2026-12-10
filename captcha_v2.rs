@@ -583,6 +583,24 @@ pub fn captcha_v2_query_escape(value: &str) -> String {
     }
     out
 }
+fn captcha_v2_sort_json(value: &Value) -> Value {
+    match value {
+        Value::Object(object) => {
+            let mut entries: Vec<_> = object.iter().collect();
+            entries.sort_by(|(left, _), (right, _)| left.cmp(right));
+            let mut sorted = serde_json::Map::new();
+            for (key, value) in entries {
+                sorted.insert(key.clone(), captcha_v2_sort_json(value));
+            }
+            Value::Object(sorted)
+        }
+        Value::Array(values) => {
+            Value::Array(values.iter().map(captcha_v2_sort_json).collect())
+        }
+        _ => value.clone(),
+    }
+}
+
 pub fn captcha_v2_stringify_any(value: Option<&Value>) -> String {
     match value {
         None | Some(Value::Null) => String::new(),
@@ -591,7 +609,13 @@ pub fn captcha_v2_stringify_any(value: Option<&Value>) -> String {
             .map(|number| format!("{number}"))
             .unwrap_or_else(|| v.to_string()),
         Some(Value::Bool(v)) => v.to_string(),
-        Some(v) => v.to_string(),
+        Some(v) => serde_json::to_string(&captcha_v2_sort_json(v))
+            .unwrap_or_else(|_| v.to_string())
+            .replace('&', "\\u0026")
+            .replace('<', "\\u003c")
+            .replace('>', "\\u003e")
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029"),
     }
 }
 fn captcha_v2_version(url: &str) -> Option<String> {
