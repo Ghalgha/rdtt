@@ -86,18 +86,20 @@ pub fn handle_conn_raw(
         let is_generated_password = db.passwords.contains_key(password);
         let valid = is_main_password
             || db.passwords.get(password).is_some_and(|entry| {
-                !server_db::is_password_expired(Some(entry), server_db::unix_now())
+                !server_db::is_password_expired(entry.as_ref(), server_db::unix_now())
             });
 
         if valid && is_generated_password
-            && db.passwords.get(password).is_some_and(|entry| entry.is_deactivated)
+            && db.passwords.get(password).is_some_and(|entry| {
+                entry.as_ref().expect("nil password entry").is_deactivated
+            })
         {
             let _ = client_conn.write_packet_stream(b"DENIED:deactivated");
             return;
         }
         if valid && is_generated_password
             && !db.passwords.get_mut(password).is_some_and(|entry| {
-                entry.can_connect_and_bind(device_id)
+                entry.as_mut().expect("nil password entry").can_connect_and_bind(device_id)
             })
         {
             let _ = client_conn.write_packet_stream(b"DENIED:device_mismatch");
@@ -105,7 +107,7 @@ pub fn handle_conn_raw(
         }
         if !valid {
             let expired = db.passwords.get(password).is_some_and(|entry| {
-                server_db::is_password_expired(Some(entry), server_db::unix_now())
+                server_db::is_password_expired(entry.as_ref(), server_db::unix_now())
             });
             let _ = if expired {
                 client_conn.write_packet_stream(b"DENIED:expired")
@@ -130,13 +132,16 @@ pub fn handle_conn_raw(
             db.devices.insert(device_id.to_owned(), device);
             let _ = server_runtime::save_db_locked(&db);
         } else {
-            let needs_raw_ip = db.devices.get(device_id).is_some_and(|device| device.raw_ip.is_empty());
+            let needs_raw_ip = db.devices.get(device_id).is_some_and(|device| {
+                device.as_ref().expect("nil device").raw_ip.is_empty()
+            });
             let next_raw_ip = if needs_raw_ip {
                 Some(server_db::get_next_raw_ip(&db))
             } else {
                 None
             };
             if let Some(device) = db.devices.get_mut(device_id) {
+                let device = device.as_mut().expect("nil device");
                 device.owner_id = wrap_key_id(password);
                 device.raw_owner_id = wrap_key_id(password);
                 if let Some(next_ip) = next_raw_ip {
@@ -148,20 +153,20 @@ pub fn handle_conn_raw(
 
         db.devices
             .get(device_id)
-            .map(|device| device.raw_ip.clone())
+            .map(|device| device.as_ref().expect("nil device").raw_ip.clone())
             .unwrap_or_default()
     } else {
         let mut db = server_runtime::runtime().db.lock().unwrap();
         let is_main_password = !password.is_empty() && password == db.main_password;
         let generated = db.passwords.get(password);
         let valid = is_main_password
-            || generated.is_some_and(|entry| {
+            || generated.and_then(Option::as_ref).is_some_and(|entry| {
                 !server_db::is_password_expired(Some(entry), server_db::unix_now())
                     && !entry.is_deactivated
             });
         let mut bound = is_main_password;
         if valid {
-            if let Some(entry) = db.passwords.get(password) {
+            if let Some(entry) = db.passwords.get(password).and_then(Option::as_ref) {
                 if !is_main_password {
                     bound = entry.device_id == device_id
                         || entry.device_ids.as_ref().is_some_and(|ids| {
@@ -175,22 +180,26 @@ pub fn handle_conn_raw(
             return;
         }
 
-        let needs_raw_ip = db.devices.get(device_id).is_some_and(|device| device.raw_ip.is_empty());
+        let needs_raw_ip = db.devices.get(device_id).is_some_and(|device| {
+                device.as_ref().expect("nil device").raw_ip.is_empty()
+            });
         if needs_raw_ip {
             let next_ip = server_db::get_next_raw_ip(&db);
             if let Some(device) = db.devices.get_mut(device_id) {
+                let device = device.as_mut().expect("nil device");
                 device.owner_id = wrap_key_id(password);
                 device.raw_owner_id = wrap_key_id(password);
                 device.raw_ip = next_ip;
             }
             let _ = server_runtime::save_db_locked(&db);
         } else if let Some(device) = db.devices.get_mut(device_id) {
+            let device = device.as_mut().expect("nil device");
             device.owner_id = wrap_key_id(password);
             device.raw_owner_id = wrap_key_id(password);
         }
         db.devices
             .get(device_id)
-            .map(|device| device.raw_ip.clone())
+            .map(|device| device.as_ref().expect("nil device").raw_ip.clone())
             .unwrap_or_default()
     };
 
