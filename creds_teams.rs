@@ -472,14 +472,8 @@ fn parse_teams_http_date(value: &str) -> Option<DateTime<Utc>> {
             .map(|time| time.and_utc())
     };
 
-    if let Ok(time) = DateTime::parse_from_str(value, "%a, %d %b %Y %H:%M:%S %z") {
-        return Some(time.with_timezone(&Utc));
-    }
-
-    if let Some(date) = value.strip_suffix(" GMT") {
-        if let Ok(time) = NaiveDateTime::parse_from_str(date, "%a, %d %b %Y %H:%M:%S") {
-            return Some(time.and_utc());
-        }
+    if let Some(time) = parse_rfc_zone(value, "%a, %d %b %Y %H:%M:%S") {
+        return Some(time);
     }
 
     // Go's two-digit-year rule is fixed: 69..99 => 1969..1999,
@@ -755,7 +749,7 @@ mod tests {
             .unwrap()
             .with_timezone(&Utc);
         let device_now = server_now - ChronoDuration::days(1);
-        let expiry = teams_expiry("1893528000:user", &server_now.to_rfc2822(), device_now);
+        let expiry = teams_expiry("1893528000:user", "Tue, 01 Jan 2030 12:00:00 GMT", device_now);
         assert_eq!(
             expiry - device_now,
             ChronoDuration::hours(8) - TEAMS_EXPIRY_MARGIN
