@@ -1026,21 +1026,31 @@ pub async fn run() -> Result<(), String> {
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|error| error.to_string())?;
 
-    loop {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => break,
-            #[cfg(unix)]
-            _ = terminate.recv() => break,
-            #[cfg(unix)]
-            _ = hangup.recv() => {
-                eprintln!("[SYS] Получен сигнал SIGHUP. Перезагрузка базы паролей...");
-                match rdtt::server_runtime::reload_db_with_wg(&running) {
-                    Ok(()) => eprintln!(
-                        "[SYS] База паролей успешно перезагружена! Активных ключей в памяти: {}",
-                        rdtt::server_runtime::server_wrap_keys().count()
-                    ),
-                    Err(error) => eprintln!("[ERR] Ошибка перезагрузки базы паролей: {error}"),
+    #[cfg(unix)]
+    {
+        loop {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => break,
+                _ = terminate.recv() => break,
+                _ = hangup.recv() => {
+                    eprintln!("[SYS] Получен сигнал SIGHUP. Перезагрузка базы паролей...");
+                    match rdtt::server_runtime::reload_db_with_wg(&running) {
+                        Ok(()) => eprintln!(
+                            "[SYS] База паролей успешно перезагружена! Активных ключей в памяти: {}",
+                            rdtt::server_runtime::server_wrap_keys().count()
+                        ),
+                        Err(error) => eprintln!("[ERR] Ошибка перезагрузки базы паролей: {error}"),
+                    }
                 }
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        loop {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => break,
             }
         }
     }
