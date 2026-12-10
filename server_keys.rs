@@ -63,16 +63,14 @@ pub fn load_or_generate_keys(dir: impl AsRef<Path>) -> Result<WgKeys, String> {
     let (server_private, server_public) = generate_key_pair()?;
     let (client_private, client_public) = generate_key_pair()?;
     let keys = WgKeys { server_private, server_public, client_private, client_public };
-    if !dir.exists() {
-        let mut directory_builder = fs::DirBuilder::new();
-        directory_builder.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            directory_builder.mode(0o700);
-        }
-        directory_builder.create(dir).map_err(|e| format!("create key directory: {e}"))?;
+    let mut directory_builder = fs::DirBuilder::new();
+    directory_builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        directory_builder.mode(0o700);
     }
+    directory_builder.create(dir).map_err(|e| format!("create key directory: {e}"))?;
     write_secret_file(&file, format!("{}\n{}\n{}\n{}\n",
         keys.server_private, keys.server_public, keys.client_private, keys.client_public).as_bytes())?;
     eprintln!("[WG] Ключи сохранены в {}", file.display());
