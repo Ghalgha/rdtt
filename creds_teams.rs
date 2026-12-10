@@ -472,8 +472,10 @@ fn parse_teams_http_date(value: &str) -> Option<DateTime<Utc>> {
             .map(|time| time.and_utc())
     };
 
-    if let Some(time) = parse_rfc_zone(value, "%a, %d %b %Y %H:%M:%S") {
-        return Some(time);
+    if let Some(date) = value.strip_suffix(" GMT") {
+        if let Ok(time) = NaiveDateTime::parse_from_str(date, "%a, %d %b %Y %H:%M:%S") {
+            return Some(time.and_utc());
+        }
     }
 
     // Go's two-digit-year rule is fixed: 69..99 => 1969..1999,
