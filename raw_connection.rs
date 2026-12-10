@@ -165,15 +165,14 @@ pub fn handle_conn_raw(
                     && !entry.is_deactivated
             });
         let mut bound = is_main_password;
-        if valid {
-            if let Some(entry) = db.passwords.get(password).and_then(Option::as_ref) {
-                if !is_main_password {
-                    bound = entry.device_id == device_id
-                        || entry.device_ids.as_ref().is_some_and(|ids| {
-                            ids.iter().any(|id| id == device_id)
-                        });
-                }
-            }
+        if valid && db.passwords.contains_key(password) {
+            let entry = db.passwords.get(password)
+                .and_then(Option::as_ref)
+                .expect("nil password entry");
+            bound = entry.device_id == device_id
+                || entry.device_ids.as_ref().is_some_and(|ids| {
+                    ids.iter().any(|id| id == device_id)
+                });
         }
         if !valid || !bound {
             let _ = client_conn.write_packet_stream(b"DENIED:device_mismatch");
