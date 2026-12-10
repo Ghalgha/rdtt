@@ -561,13 +561,15 @@ pub fn captcha_v2_varied_device_json(base: &str) -> String {
     if let Some(dpr) = map.get("devicePixelRatio").and_then(Value::as_f64) {
         if rng.gen_range(0..3) != 0 {
             let opts = [1.0,1.25,1.5,2.0,2.5,3.0];
-            map.insert("devicePixelRatio".into(), json!(opts[rng.gen_range(0..opts.len())]));
+            let value = opts[rng.gen_range(0..opts.len())];
+            map.insert("devicePixelRatio".into(), captcha_v2_json_number(value));
         } else {
-            map.insert("devicePixelRatio".into(), json!(dpr));
+            map.insert("devicePixelRatio".into(), captcha_v2_json_number(dpr));
         }
     } else {
         let opts = [1.0,1.25,1.5,2.0,2.5,3.0];
-        map.insert("devicePixelRatio".into(), json!(opts[rng.gen_range(0..opts.len())]));
+        let value = opts[rng.gen_range(0..opts.len())];
+        map.insert("devicePixelRatio".into(), captcha_v2_json_number(value));
     }
     map.insert("hardwareConcurrency".into(), json!(4 + rng.gen_range(0..5)));
     let langs: &[&str] = match rng.gen_range(0..3) {
@@ -577,7 +579,23 @@ pub fn captcha_v2_varied_device_json(base: &str) -> String {
     map.insert("languages".into(), json!(langs));
     let perms = ["default","denied","granted"];
     map.insert("notificationsPermission".into(), json!(perms[rng.gen_range(0..3)]));
-    serde_json::to_string(&value).unwrap_or_else(|_| base.to_owned())
+    serde_json::to_string(&captcha_v2_sort_json(&value))
+        .map(|json| {
+            json.replace('&', "\\u0026")
+                .replace('<', "\\u003c")
+                .replace('>', "\\u003e")
+                .replace('\u{2028}', "\\u2028")
+                .replace('\u{2029}', "\\u2029")
+        })
+        .unwrap_or_else(|_| base.to_owned())
+}
+
+fn captcha_v2_json_number(value: f64) -> Value {
+    if value.fract() == 0.0 && value >= i64::MIN as f64 && value <= i64::MAX as f64 {
+        json!(value as i64)
+    } else {
+        json!(value)
+    }
 }
 
 pub fn captcha_v2_encode_form(values: &[(&str, &str)]) -> String {
