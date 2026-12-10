@@ -117,8 +117,9 @@ pub async fn send_telegram_file(
     file_content: &[u8],
 ) {
     let boundary = format!("----qwdtt{}", uuid::Uuid::new_v4().simple());
+    let escaped_file_name = file_name.replace('\\\\', "\\\\\\\\").replace('"', "\\\\\"");
     let mut body = Vec::new();
-    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{file_name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
+    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{escaped_file_name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
     body.extend_from_slice(file_content);
     body.extend_from_slice(format!("\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n--{boundary}--\r\n").as_bytes());
 
@@ -132,11 +133,8 @@ pub async fn send_telegram_file(
     {
         Ok(mut response) if response.status().as_u16() != 200 => {
             let mut response_body = Vec::new();
-            while response_body.len() < 64 * 1024 {
-                match response.chunk().await {
-                    Ok(Some(chunk)) => response_body.extend_from_slice(&chunk),
-                    _ => break,
-                }
+            while let Ok(Some(chunk)) = response.chunk().await {
+                response_body.extend_from_slice(&chunk);
             }
             eprintln!(
                 "[BOT] sendTelegramFile failed with status {}: {}",
