@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicI64};
 use std::sync::{Mutex, OnceLock};
 
 use crate::server_db::{self, ClientDevice, Database, PasswordEntry};
