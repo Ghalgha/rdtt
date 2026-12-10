@@ -209,10 +209,7 @@ where
         }
     }
 
-    let result = tokio::select! {
-        _ = cancellation.cancelled() => Err("context canceled".to_owned()),
-        result = fetch() => result,
-    };
+    let result = fetch().await;
     *last_fetch = Some(Instant::now());
     result
 }
