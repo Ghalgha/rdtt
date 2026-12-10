@@ -49,7 +49,8 @@ where
     T: DeserializeOwned + Default,
     D: Deserializer<'de>,
 {
-    Ok(Vec::<Option<T>>::deserialize(deserializer)?
+    Ok(Option::<Vec<Option<T>>>::deserialize(deserializer)?
+        .unwrap_or_default()
         .into_iter()
         .map(Option::unwrap_or_default)
         .collect())
@@ -77,7 +78,7 @@ pub struct CaptchaV2Init {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub data: CaptchaV2InitData,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct CaptchaV2InitData {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub show_captcha_type: String,
