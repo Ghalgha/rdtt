@@ -102,10 +102,12 @@ pub async fn send_telegram(
 }
 
 pub fn mask_password(password: &str) -> String {
-    if password.len() <= 3 {
+    let bytes = crate::server_db::decode_go_string_bytes(password);
+    if bytes.len() <= 3 {
         return password.to_owned();
     }
-    format!("{}****", &password[..3])
+    let prefix = crate::server_db::encode_go_string_bytes(&bytes[..3]);
+    format!("{prefix}****")
 }
 
 pub async fn send_telegram_file(
