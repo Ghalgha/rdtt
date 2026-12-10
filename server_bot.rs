@@ -345,8 +345,9 @@ async fn handle_callback(
         };
         if let Some(entry) = entry {
             crate::credential_connections::disconnect_credential_connections(password);
-            let mut ids = entry.device_ids.unwrap_or_default();
-            if ids.is_empty() && !entry.device_id.is_empty() { ids.push(entry.device_id); }
+            let mut ids = Vec::new();
+            if !entry.device_id.is_empty() { ids.push(entry.device_id); }
+            ids.extend(entry.device_ids.unwrap_or_default());
             let db = crate::server_runtime::runtime().db.lock().unwrap();
             for id in ids {
                 if let Some(Some(device)) = db.devices.get(&id) {
