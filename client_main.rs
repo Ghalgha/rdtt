@@ -1825,6 +1825,7 @@ mod diagnostic_decision_tests {
 #[cfg(test)]
 mod diagnostic_network_integration_tests {
     use super::*;
+    use std::net::UdpSocket;
     use crate::client_diag_test_harness::FakeDiagServer;
     use crate::creds_teams_store::TurnCredentials;
     use crate::turn_endpoint::TurnParams;
