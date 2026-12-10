@@ -99,7 +99,7 @@ pub fn normalize_go_dns_servers(raw: Option<&str>) -> String {
         return String::new();
     };
     let mut servers = Vec::new();
-    for item in raw.split(|character| matches!(character, ',' | ' ' | '\\n' | ';')) {
+    for item in raw.split(|character| matches!(character, ',' | ' ' | '\n' | ';')) {
         let value = item.trim();
         let parts: Vec<&str> = value.split('.').collect();
         if parts.len() == 4
@@ -139,7 +139,7 @@ pub fn normalize_go_dns_doh_urls(raw: Option<&str>) -> String {
         return String::new();
     };
     let mut urls = Vec::new();
-    for item in raw.split(|character| matches!(character, ',' | '\\n' | ';')) {
+    for item in raw.split(|character| matches!(character, ',' | '\n' | ';')) {
         if let Some(value) = normalize_go_dns_doh_url_single(item) {
             if !urls.contains(&value) {
                 urls.push(value);
