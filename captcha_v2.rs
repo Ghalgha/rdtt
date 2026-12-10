@@ -305,9 +305,13 @@ impl CaptchaV2Session {
             ("browser_fp", browser_fp), ("device", &device), ("access_token", ""),
         ];
         self.captcha_request("captchaNotRobot.componentDone", &values).await?;
+        let delay = {
+            let mut rng = rand::thread_rng();
+            Duration::from_millis(rng.gen_range(800..1300))
+        };
         wait_captcha_v2_cancellable(
             &self.ctx_cancelled,
-            Duration::from_millis(rand::thread_rng().gen_range(800..1300)),
+            delay,
         ).await?;
         let check = self.perform_captcha_check(session_token, browser_fp, hash, "{}", "[]", debug_info).await?;
         if !check.show_type.is_empty() && !check.show_type.eq_ignore_ascii_case("checkbox") {
