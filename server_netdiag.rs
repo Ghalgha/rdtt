@@ -107,11 +107,6 @@ pub fn load_or_create_diag_secret(dir: impl AsRef<Path>) -> io::Result<Vec<u8>> 
     rand::rngs::OsRng.try_fill_bytes(&mut secret)
         .map_err(|error| io::Error::other(error.to_string()))?;
     fs::create_dir_all(dir.as_ref())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir.as_ref(), fs::Permissions::from_mode(0o700))?;
-    }
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -330,7 +325,7 @@ impl DiagState {
         if !failures.is_empty() {
             out.push_str("\n*Не расшифровано (неверный пароль у клиента):*\n");
             for f in failures.iter().take(8) {
-                let ago = elapsed_seconds(now, f.last).round() as i64;
+                let ago = elapsed_seconds(now, f.last) as i64;
                 out.push_str(&format!("• {} ← `{}`: {} шт., {} назад\n", f.listener.to_ascii_uppercase(), f.source, f.count, human_ago(ago)));
             }
         }
