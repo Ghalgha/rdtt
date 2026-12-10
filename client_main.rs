@@ -1,7 +1,6 @@
 use crate::creds_teams_store::TurnCredentials;
 use crate::vk_anon_disabled::is_vk_anon_disabled_error;
 use std::io::BufRead;
-use std::net::UdpSocket;
 use rand::RngCore;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
@@ -165,7 +164,6 @@ pub fn sanitize_hash_check_message(message: &str) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
 }
 
@@ -1980,7 +1978,7 @@ mod diagnostic_network_integration_tests {
             vec![crate::wrap::derive_wrap_key("good").unwrap().to_vec()],
             "ok", None, 65536, 65536,
         ).unwrap();
-        let dead = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let dead = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let dead_addr = dead.local_addr().unwrap();
         let ports = BTreeMap::from([
             ("dtls".into(), alive.addr().unwrap().port()),
