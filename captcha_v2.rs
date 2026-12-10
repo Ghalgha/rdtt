@@ -191,7 +191,8 @@ impl CaptchaV2Session {
         if hash.is_empty() {
             return Err(captcha_error("captcha pow failed"));
         }
-        let base = captcha_v2_base_values(&captcha_err.session_token, &self.domain);
+        let domain = self.domain.clone();
+        let base = captcha_v2_base_values(&captcha_err.session_token, &domain);
         self.captcha_request("captchaNotRobot.settings", &base)
             .await
             .map_err(|error| captcha_error(format!("captcha settings failed: {error}")))?;

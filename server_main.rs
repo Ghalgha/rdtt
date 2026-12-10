@@ -907,7 +907,7 @@ pub async fn run() -> Result<(), String> {
 
     let wg_endpoint = resolve_socket_addr(&format!("127.0.0.1:{}", flags.wg_port))?;
     let dtls_address = resolve_socket_addr(&flags.listen)?;
-    let dtls_config = crate::dtls_config::new_server_dtls_config()?;
+    let dtls_config = Arc::new(crate::dtls_config::new_server_dtls_config()?);
 
     let mut listeners = Vec::new();
     let mut accept_threads = Vec::new();
@@ -1071,11 +1071,8 @@ pub async fn run() -> Result<(), String> {
         task.abort();
     }
 
-    {
-        let mut db = crate::server_runtime::runtime().db.lock().unwrap();
-        crate::server_runtime::flush_raw_device_traffic_locked(&mut db);
-        let _ = crate::server_runtime::save_db_locked(&db);
-    }
+    crate::server_runtime::flush_raw_device_traffic_locked();
+    let _ = crate::server_runtime::save_db();
     running.device.stop().await;
     let _ = crate::utilities::run_cmd_silent("ip", &["link", "del", crate::server_core::WG_IFACE_NAME]);
     tokio::time::sleep(Duration::from_secs(2)).await;

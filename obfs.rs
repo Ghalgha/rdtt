@@ -358,7 +358,7 @@ mod packet_shape_tests {
             let mut state = new_obfs_state().unwrap();
             let _ = wrap_packet(&key, b"legacy", &config, &mut state).unwrap();
             state.enable_extension();
-            let mut previous_twcc = None;
+            let mut previous_twcc: Option<u16> = None;
             let mut plain = [0u8; 64];
 
             for _ in 0..3 {

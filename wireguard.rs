@@ -236,7 +236,7 @@ pub async fn start_userspace_wg(
     {
         Ok(builder) => builder,
         Err(optimized_error) => {
-            let tun = create_basic_tun_device(WG_IFACE_NAME, WG_MTU)
+            let tun = create_basic_tun_device(WG_IFACE_NAME, WG_MTU as u16)
                 .map_err(|fallback_error| {
                     format!("CreateTUN: {optimized_error}; fallback: {fallback_error}")
                 })?;
@@ -294,7 +294,7 @@ pub fn persisted_peers(db: &crate::server_db::Database) -> Vec<Peer> {
                     return None;
                 }
             };
-            let allowed_ip = match format!("{}/32", device.ip).parse::<ipnetwork::IpNetwork>() {
+            let allowed_ip = match format!("{}/32", device.ip).parse::<ipnetwork21::IpNetwork>() {
                 Ok(network) => network,
                 Err(error) => {
                     eprintln!("[WG] Некорректный IP устройства {}: {error}", device.device_id);
@@ -345,7 +345,8 @@ pub async fn start_from_server_runtime(
         let db = crate::server_runtime::runtime().db.lock().unwrap();
         persisted_peers(&db)
     };
-    let running = start_userspace_wg(listen_port, &keys.server_private, peers, keys).await?;
+    let server_private = keys.server_private.clone();
+    let running = start_userspace_wg(listen_port, &server_private, peers, keys).await?;
     if let Ok(removed) = crate::wireguard_auth::cleanup_expired_passwords_with_wg(&running) {
         if removed > 0 {
             eprintln!("[DB] Удалено истёкших паролей при старте: {removed}");

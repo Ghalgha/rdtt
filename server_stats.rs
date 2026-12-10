@@ -197,9 +197,9 @@ pub async fn stats_loop(
             to_client as f64 / 1024.0 / 1024.0,
         );
 
+        crate::server_runtime::flush_raw_device_traffic_locked();
         let (passwords, devices) = {
-            let mut db = crate::server_runtime::runtime().db.lock().unwrap();
-            crate::server_runtime::flush_raw_device_traffic_locked(&mut db);
+            let db = crate::server_runtime::runtime().db.lock().unwrap();
             save_ticks += 1;
             if save_ticks >= 6 {
                 save_ticks = 0;

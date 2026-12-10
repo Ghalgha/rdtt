@@ -313,8 +313,13 @@ impl Dispatcher {
 
             let packet = if tun_file.is_some() {
                 {
-                    let (pinner, workers) = (&mut state.pinner, &state.workers);
-                    match pinner.send(workers, packet, now) {
+                    let send_result = {
+                        let state = &mut *state;
+                        let pinner = &mut state.pinner;
+                        let workers = &state.workers;
+                        pinner.send(workers, packet, now)
+                    };
+                    match send_result {
                     Ok(()) => {
                         self.tun_sent_count.fetch_add(1, Ordering::SeqCst);
                         drop(state);

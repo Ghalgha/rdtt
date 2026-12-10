@@ -69,6 +69,9 @@ pub fn handle_conn_raw(
         return;
     };
 
+    let device_id = device_id.as_str();
+    let password = password.as_str();
+
     let local = client_conn.local_addr_string().ok();
     let remote = Some(client_conn.remote_addr_string());
     if !crate::server_obfs::connection_credential_matches(
@@ -82,7 +85,7 @@ pub fn handle_conn_raw(
 
     let assigned_ip = if is_get_conf {
         let mut db = server_runtime::runtime().db.lock().unwrap();
-        let is_main_password = !password.is_empty() && password == db.main_password;
+        let is_main_password = !password.is_empty() && password == db.main_password.as_str();
         let is_generated_password = db.passwords.contains_key(password);
         let valid = is_main_password
             || db.passwords.get(password).is_some_and(|entry| {
@@ -157,7 +160,7 @@ pub fn handle_conn_raw(
             .unwrap_or_default()
     } else {
         let mut db = server_runtime::runtime().db.lock().unwrap();
-        let is_main_password = !password.is_empty() && password == db.main_password;
+        let is_main_password = !password.is_empty() && password == db.main_password.as_str();
         let generated = db.passwords.get(password);
         let valid = is_main_password
             || generated.and_then(Option::as_ref).is_some_and(|entry| {
