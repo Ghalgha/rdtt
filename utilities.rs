@@ -8,7 +8,7 @@ pub fn load_optional_secret(value: &str, path: &str) -> Result<String, String> {
         return Ok(value.to_string());
     }
     let data = fs::read(path).map_err(|error| error.to_string())?;
-    let secret = String::from_utf8_lossy(&data).trim().to_string();
+    let secret = crate::server_db::encode_go_string_bytes(&data).trim().to_string();
     if secret.is_empty() {
         return Err(format!("пустой файл {path}"));
     }
