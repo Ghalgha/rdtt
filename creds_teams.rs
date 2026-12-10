@@ -1,4 +1,4 @@
-use chrono::{DateTime, Duration as ChronoDuration, Local, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDateTime, Utc};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -153,6 +153,7 @@ fn new_teams_client() -> Result<Client, String> {
 
 async fn teams_post(
     client: &Client,
+    cancellation: &CancellationToken,
     url: &str,
     content_type: &str,
     body: &str,
@@ -170,42 +171,47 @@ async fn teams_post(
         request = request.header(name, value);
     }
 
-    let response = request
-        .send()
-        .await
-        .map_err(|error| teams_error(error))?;
-    let status = response.status().as_u16();
-    let server_date = response
-        .headers()
-        .get("Date")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("")
-        .to_owned();
-    let mut stream = response.bytes_stream();
-    let mut raw = Vec::with_capacity(1 << 20);
-    while raw.len() < 1 << 20 {
-        let Some(chunk) = stream.next().await else {
-            break;
-        };
-        let chunk = chunk.map_err(|error| teams_error(error))?;
-        let remaining = (1 << 20) - raw.len();
-        let take = chunk.len().min(remaining);
-        raw.extend_from_slice(&chunk[..take]);
-        if take < chunk.len() {
-            break;
-        }
+    tokio::select! {
+        _ = cancellation.cancelled() => Err("context canceled".to_owned()),
+        result = async {
+            let response = request
+                .send()
+                .await
+                .map_err(|error| teams_error(error))?;
+            let status = response.status().as_u16();
+            let server_date = response
+                .headers()
+                .get("Date")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("")
+                .to_owned();
+            let mut stream = response.bytes_stream();
+            let mut raw = Vec::with_capacity(1 << 20);
+            while raw.len() < 1 << 20 {
+                let Some(chunk) = stream.next().await else {
+                    break;
+                };
+                let chunk = chunk.map_err(|error| teams_error(error))?;
+                let remaining = (1 << 20) - raw.len();
+                let take = chunk.len().min(remaining);
+                raw.extend_from_slice(&chunk[..take]);
+                if take < chunk.len() {
+                    break;
+                }
+            }
+            let value: Value = serde_json::from_slice(&raw)
+                .map_err(|_| format!("HTTP {status}, ответ не JSON"))?;
+            if !value.is_object() && !value.is_null() {
+                return Err(format!("HTTP {status}, ответ не JSON"));
+            }
+            Ok((value, server_date))
+        } => result,
     }
-    let raw = raw.as_slice();
-    let value: Value = serde_json::from_slice(raw)
-        .map_err(|_| format!("HTTP {status}, ответ не JSON"))?;
-    if !value.is_object() && !value.is_null() {
-        return Err(format!("HTTP {status}, ответ не JSON"));
-    }
-    Ok((value, server_date))
 }
 
 async fn teams_post_json(
     client: &Client,
+    cancellation: &CancellationToken,
     step: &str,
     path: &str,
     payload: &Value,
@@ -215,6 +221,7 @@ async fn teams_post_json(
         .map_err(|error| format!("VK Teams {step}: {error}"))?;
     teams_post(
         client,
+        cancellation,
         &format!("{TEAMS_BASE_URL}{path}"),
         "application/json",
         &body,
@@ -248,12 +255,14 @@ fn encode_form(values: BTreeMap<&str, String>) -> String {
 
 async fn teams_post_form(
     client: &Client,
+    cancellation: &CancellationToken,
     step: &str,
     url: &str,
     values: BTreeMap<&str, String>,
 ) -> Result<(Value, String), String> {
     teams_post(
         client,
+        cancellation,
         url,
         "application/x-www-form-urlencoded",
         &encode_form(values),
@@ -294,11 +303,7 @@ fn truncate_teams_log(value: &str, limit: usize) -> String {
     if value.len() <= limit {
         return value.to_owned();
     }
-    let mut end = limit;
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}...", &value[..end])
+    format!("{}...", String::from_utf8_lossy(&value.as_bytes()[..limit]))
 }
 
 fn teams_error_summary(response: &Value) -> String {
@@ -337,15 +342,26 @@ fn go_minutes_duration(value: ChronoDuration) -> String {
     if negative { format!("-{rendered}") } else { rendered }
 }
 
+fn parse_teams_http_date(value: &str) -> Option<DateTime<Utc>> {
+    const FORMATS: [&str; 3] = [
+        "%a, %d %b %Y %H:%M:%S GMT",
+        "%A, %d-%b-%y %H:%M:%S GMT",
+        "%a %b %e %H:%M:%S %Y",
+    ];
+    FORMATS.iter().find_map(|format| {
+        NaiveDateTime::parse_from_str(value, format)
+            .ok()
+            .map(|time| time.and_utc())
+    })
+}
+
 fn teams_expiry(username: &str, server_date: &str, now: DateTime<Utc>) -> DateTime<Utc> {
     let fallback = now + ChronoDuration::minutes(9);
     let head = username.split_once(':').map_or(username, |(head, _)| head);
     let Ok(unix) = head.parse::<i64>() else {
         return fallback;
     };
-    let server_now = DateTime::parse_from_rfc2822(server_date)
-        .map(|time| time.with_timezone(&Utc))
-        .unwrap_or(now);
+    let server_now = parse_teams_http_date(server_date).unwrap_or(now);
     let Some(expiry) = DateTime::<Utc>::from_timestamp(unix, 0) else {
         return fallback;
     };
@@ -358,12 +374,14 @@ fn teams_expiry(username: &str, server_date: &str, now: DateTime<Utc>) -> DateTi
 
 async fn mint_teams_credentials(
     client: &Client,
+    cancellation: &CancellationToken,
 ) -> Result<TurnCredentials, String> {
     let device_id = uuid::Uuid::new_v4().to_string();
     let mut server_date: String;
 
     let (response, date) = teams_post_json(
         client,
+        cancellation,
         "guest",
         "/rapi/auth/guest",
         &json!({
@@ -397,6 +415,7 @@ async fn mint_teams_credentials(
     session.insert("events", "myInfo,presence,webrtcMsg".to_owned());
     let (response, date) = teams_post_form(
         client,
+        cancellation,
         "startSession",
         &format!("{TEAMS_BASE_URL}/wim/aim/startSession"),
         session,
@@ -407,6 +426,7 @@ async fn mint_teams_credentials(
 
     let (response, date) = teams_post_json(
         client,
+        cancellation,
         "getAuthToken",
         "/rapi/okcalls/getAuthToken",
         &json!({
@@ -434,6 +454,7 @@ async fn mint_teams_credentials(
     anonym_login.insert("session_data", session_data);
     let (response, date) = teams_post_form(
         client,
+        cancellation,
         "anonymLogin",
         TEAMS_OK_URL,
         anonym_login,
@@ -454,6 +475,7 @@ async fn mint_teams_credentials(
     conversation.insert("createJoinLink", "true".to_owned());
     let (response, date) = teams_post_form(
         client,
+        cancellation,
         "startConversation",
         TEAMS_OK_URL,
         conversation,
@@ -524,10 +546,7 @@ pub async fn fetch_teams_credentials(
                 "[VK Teams] Регистрирую гостя и создаю звонок (попытка {attempt}/{TEAMS_ATTEMPTS})..."
             ),
         );
-        let result = tokio::select! {
-            _ = cancellation.cancelled() => Err("context canceled".to_owned()),
-            result = mint_teams_credentials(&client) => result,
-        };
+        let result = mint_teams_credentials(&client, &cancellation).await;
         let fetched_at = Instant::now();
         state.last_fetch = Some(fetched_at);
         state.recent.push(fetched_at);
