@@ -698,7 +698,7 @@ async fn handle_admin_h2_stream(
 
     let mut service = app;
     let response = tokio::time::timeout_at(deadline, async {
-        poll_fn(|cx| service.poll_ready(cx)).await?;
+        poll_fn(|cx| <Router as Service<Request<Body>>>::poll_ready(&mut service, cx)).await?;
         service.call(request).await
     }).await;
 
@@ -811,7 +811,7 @@ async fn serve_admin_api(
         tokio::spawn(async move {
             let request_generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
             let timed_stream = TimedTcpStream::new(stream, Arc::clone(&request_generation));
-            let tls_stream = tokio::select! {
+            let mut tls_stream = tokio::select! {
                 _ = cancellation.cancelled() => return,
                 result = acceptor.accept(timed_stream) => match result {
                     Ok(stream) => stream,

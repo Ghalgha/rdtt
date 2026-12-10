@@ -391,8 +391,9 @@ async fn handle_callback(
         }
     } else if let Some(password) = data.strip_prefix("unbind_") {
         crate::credential_connections::disconnect_credential_connections(password);
-        let mut db = crate::server_runtime::runtime().db.lock().unwrap();
-        let ids = db.passwords.get(password).and_then(|entry| entry.as_ref()).map(|entry| {
+        {
+            let mut db = crate::server_runtime::runtime().db.lock().unwrap();
+            let ids = db.passwords.get(password).and_then(|entry| entry.as_ref()).map(|entry| {
             let mut ids = entry.device_ids.clone().unwrap_or_default();
             if ids.is_empty() && !entry.device_id.is_empty() { ids.push(entry.device_id.clone()); }
             ids
@@ -409,7 +410,8 @@ async fn handle_callback(
             }
             let _ = crate::server_runtime::save_db_locked(&db);
         }
-        drop(db);
+            drop(db);
+        }
         send_telegram(token, admin_id, &format!("✅ Все устройства отвязаны от пароля `{password}`"), None).await;
     } else if let Some(password) = data.strip_prefix("delpass_") {
         let mut db = crate::server_runtime::runtime().db.lock().unwrap();
