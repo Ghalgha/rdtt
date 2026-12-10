@@ -528,8 +528,10 @@ pub fn password_entry_label(entry: Option<&PasswordEntry>, password: &str, index
         let label = entry.label.trim();
         if !label.is_empty() { return label.to_string(); }
     }
-    if password.len() >= 4 {
-        format!("Доступ …{}", &password[password.len()-4..])
+    let password_bytes = decode_go_string_bytes(password);
+    if password_bytes.len() >= 4 {
+        let suffix = encode_go_string_bytes(&password_bytes[password_bytes.len() - 4..]);
+        format!("Доступ …{suffix}")
     } else {
         format!("Доступ #{index}")
     }
