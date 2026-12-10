@@ -269,7 +269,6 @@ pub fn is_wrapped_rtp_packet(raw: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wrap_key_store::wrap_key_id;
     use crate::obfs::{new_obfs_config, new_obfs_state, unwrap_packet, wrap_packet};
     use crate::rtp_streams::obfs_peer_wants_extension;
     use crate::wrap::derive_wrap_key;
@@ -427,7 +426,6 @@ mod dual_stream_tests {
 
 #[cfg(test)]
 mod released_client_compatibility_tests {
-    use super::*;
     use crate::obfs::{new_obfs_config, new_obfs_state, wrap_packet};
     use crate::rtp_streams::build_nonce;
     use crate::wrap::derive_wrap_key;
@@ -498,7 +496,6 @@ mod released_client_compatibility_tests {
 
 #[cfg(test)]
 mod legacy_packet_tests {
-    use super::*;
     use crate::obfs::{new_obfs_config, new_obfs_state, wrap_packet};
     use crate::wrap::derive_wrap_key;
     use chacha20poly1305::{
