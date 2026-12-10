@@ -43,6 +43,17 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+fn deserialize_null_default_vec<'de, T, D>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    T: DeserializeOwned + Default,
+    D: Deserializer<'de>,
+{
+    Ok(Vec::<Option<T>>::deserialize(deserializer)?
+        .into_iter()
+        .map(Option::unwrap_or_default)
+        .collect())
+}
+
 async fn wait_captcha_v2_cancellable(
     cancelled: &AtomicBool,
     duration: Duration,
@@ -69,10 +80,10 @@ pub struct CaptchaV2Init {
 pub struct CaptchaV2InitData {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub show_captcha_type: String,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
+    #[serde(default, deserialize_with = "deserialize_null_default_vec")]
     pub captcha_settings: Vec<CaptchaV2InitSetting>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct CaptchaV2InitSetting {
     #[serde(rename = "type", default, deserialize_with = "deserialize_null_default")]
     pub kind: String,
