@@ -70,7 +70,13 @@ impl FakeDiagServer {
                         response = [DIAG_REPLY_MAGIC.as_bytes(), body.as_slice()].concat();
                     }
                     if response.len() > max_reply { break; }
-                    let Ok(config) = obfs::new_obfs_config("audio") else { break };
+                    let Ok(mut config) = obfs::new_obfs_config("audio") else { break };
+                    if size > 1 {
+                        config.payload_type = wire[1] & 0x7f;
+                        if config.payload_type == 96 {
+                            config.padding_max = 60;
+                        }
+                    }
                     let Ok(mut state) = obfs::new_obfs_state() else { break };
                     if let Ok(wrapped) = obfs::wrap_packet(key, &response, &config, &mut state) {
                         let _ = worker_socket.send_to(&wrapped, peer);

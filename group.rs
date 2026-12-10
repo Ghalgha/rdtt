@@ -168,7 +168,7 @@ mod tests {
         }
         for attempt in [0, 1, 2, 3, 5, 50] {
             let delay = worker_retry_delay(attempt);
-            let base = match attempt { 1 => 500, 2 => 1000, 3 => 2000, 4 => 4000, _ => 8000 };
+            let base = match attempt { 0 | 1 => 500, 2 => 1000, 3 => 2000, 4 => 4000, _ => 8000 };
             assert!(delay >= Duration::from_millis(base));
             assert!(delay < Duration::from_millis(base + 500));
         }
