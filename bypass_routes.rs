@@ -666,7 +666,7 @@ async fn is_udp_server_reachable(server_ip: &str) -> bool {
 }
 
 async fn query_doh_a(endpoint: &str, hostname: &str, timeout_ms: u64) -> Result<Vec<Ipv4Cidr>, String> {
-    let tx_id: u16 = rand::thread_rng().gen();
+    let tx_id: u16 = rand::thread_rng().r#gen();
     let query = build_dns_query(tx_id, hostname).ok_or_else(|| format!("invalid DNS hostname: {hostname}"))?;
     let timeout_duration = Duration::from_millis(timeout_ms.clamp(500, 8000) + 500);
     let client = wreq::Client::builder()
