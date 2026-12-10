@@ -66,4 +66,4 @@ jobs:
       # Native Go build tasks are not part of this Rust migration checkout.
       # This job validates the Android/Kotlin source compilation only.
       - name: Compile Android Kotlin sources
-        run: ./gradlew :app:compileDebugKotlin -x :app:buildNativeLibs -x :app:buildServerAsset --build-cache --no-daemon --stacktrace
+        run: bash ./gradlew :app:compileDebugKotlin -x :app:buildNativeLibs -x :app:buildServerAsset --build-cache --no-daemon --stacktrace
