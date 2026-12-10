@@ -125,8 +125,29 @@ fn teams_error(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+fn sort_teams_json_keys(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            let mut sorted = BTreeMap::new();
+            for (key, mut child) in std::mem::take(object) {
+                sort_teams_json_keys(&mut child);
+                sorted.insert(key, child);
+            }
+            object.extend(sorted);
+        }
+        Value::Array(values) => {
+            for child in values {
+                sort_teams_json_keys(child);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn teams_json_marshal(value: &Value) -> Result<String, serde_json::Error> {
-    Ok(serde_json::to_string(value)?
+    let mut value = value.clone();
+    sort_teams_json_keys(&mut value);
+    Ok(serde_json::to_string(&value)?
         .replace('&', "\\u0026")
         .replace('<', "\\u003c")
         .replace('>', "\\u003e")
