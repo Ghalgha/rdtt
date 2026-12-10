@@ -998,18 +998,21 @@ impl ClientDiagRelay {
             });
         }
         drop(sender);
-        let deadline = std::time::Instant::now() + CLIENT_DIAG_PROBE_WINDOW;
         for _ in 0..self.keys.len() {
-            if cancellation.is_cancelled() {
-                cancelled.store(true, Ordering::Release);
-                return None;
-            }
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() { break; }
-            match receiver.recv_timeout(remaining.min(Duration::from_millis(50))) {
-                Ok(Some(result)) => return Some(result),
-                Ok(None) => {}
-                Err(_) => break,
+            loop {
+                if cancellation.is_cancelled() {
+                    cancelled.store(true, Ordering::Release);
+                    return None;
+                }
+                match receiver.recv_timeout(Duration::from_millis(50)) {
+                    Ok(Some(result)) => {
+                        cancelled.store(true, Ordering::Release);
+                        return Some(result);
+                    }
+                    Ok(None) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+                }
             }
         }
         None
