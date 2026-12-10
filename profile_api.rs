@@ -125,13 +125,17 @@ pub fn unbind_devices(db: &mut Database, password: &str, target_device_id: &str)
     if target_device_id.is_empty() {
         if !entry.device_id.is_empty() {
             if let Some(device) = devices.remove(&entry.device_id) {
+                let device = device.expect("nil device");
                 removed.push((entry.device_id.clone(), device.pub_key));
             }
             entry.device_id.clear();
         }
         if let Some(ids) = entry.device_ids.take() {
             for id in ids {
-                if let Some(device) = devices.remove(&id) { removed.push((id, device.pub_key)); }
+                if let Some(device) = devices.remove(&id) {
+                    let device = device.expect("nil device");
+                    removed.push((id, device.pub_key));
+                }
             }
         }
     } else {
@@ -140,7 +144,10 @@ pub fn unbind_devices(db: &mut Database, password: &str, target_device_id: &str)
         let mut kept = Vec::new();
         for id in ids {
             if id == target_device_id {
-                if let Some(device) = devices.remove(&id) { removed.push((id, device.pub_key)); }
+                if let Some(device) = devices.remove(&id) {
+                    let device = device.expect("nil device");
+                    removed.push((id, device.pub_key));
+                }
             } else { kept.push(id); }
         }
         entry.device_ids = Some(kept.clone());
@@ -155,6 +162,7 @@ pub fn unbind_devices(db: &mut Database, password: &str, target_device_id: &str)
 
 fn remove_device(db: &mut Database, id: &str, removed: &mut Vec<(String, String)>) {
     if let Some(device) = db.devices.remove(id) {
+        let device = device.expect("nil device");
         removed.push((id.to_owned(), device.pub_key));
     }
 }
