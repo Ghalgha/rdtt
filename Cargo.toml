@@ -22,6 +22,7 @@ hex = "0.4"
 h2 = "0.4"
 http-body = "1"
 form_urlencoded = "1"
+futures-util = "0.3"
 libc = "0.2"
 md-5 = "0.10"
 multer = "3"
@@ -52,7 +53,7 @@ rustls-pemfile = "2"
 tokio-rustls = "0.26"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
-wreq = { version = "0.16.5", features = ["json", "cookies"] }
+wreq = { version = "0.16.5", features = ["json", "cookies", "stream"] }
 wreq-util = "0.2.1"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 
