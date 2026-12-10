@@ -383,7 +383,7 @@ pub fn relay_wireguard(
     let uplink_stop = std::sync::Arc::clone(&stop);
     let uplink_done = done_tx.clone();
     let uplink = thread::Builder::new().name("wg-client-uplink".into()).spawn(move || {
-        let mut buffer = vec![0u8; 65535];
+        let mut buffer = vec![0u8; 1600];
         loop {
             if uplink_stop.load(Ordering::Acquire) {
                 break;
@@ -417,7 +417,7 @@ pub fn relay_wireguard(
     let downlink_stop = std::sync::Arc::clone(&stop);
     let downlink_done = done_tx;
     let downlink = thread::Builder::new().name("wg-client-downlink".into()).spawn(move || {
-        let mut buffer = vec![0u8; 65535];
+        let mut buffer = vec![0u8; 1600];
         loop {
             if downlink_stop.load(Ordering::Acquire) {
                 break;
