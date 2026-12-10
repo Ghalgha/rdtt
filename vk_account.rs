@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 pub const ACCOUNT_CREDS_LIFETIME: Duration = Duration::from_secs(9 * 60);
 pub const VK_AUTH_MODE_ANONYMOUS: &str = "anonymous";
@@ -48,6 +49,7 @@ static AUTH_MODE: OnceLock<RwLock<String>> = OnceLock::new();
 static ANON_PATH: OnceLock<RwLock<String>> = OnceLock::new();
 static INJECTED: OnceLock<RwLock<HashMap<String, InjectedTurnCreds>>> = OnceLock::new();
 static RESULT_CHANNEL: OnceLock<(Sender<TurnCredsPayload>, Receiver<TurnCredsPayload>)> = OnceLock::new();
+static RESULT_NOTIFY: OnceLock<Notify> = OnceLock::new();
 
 fn auth_mode() -> &'static RwLock<String> {
     AUTH_MODE.get_or_init(|| RwLock::new(VK_AUTH_MODE_ANONYMOUS.to_owned()))
@@ -60,6 +62,9 @@ fn injected() -> &'static RwLock<HashMap<String, InjectedTurnCreds>> {
 }
 fn result_channel() -> &'static (Sender<TurnCredsPayload>, Receiver<TurnCredsPayload>) {
     RESULT_CHANNEL.get_or_init(|| bounded(1))
+}
+fn result_notify() -> &'static Notify {
+    RESULT_NOTIFY.get_or_init(Notify::new)
 }
 
 pub fn set_vk_auth_mode(mode: &str) -> String {
@@ -143,6 +148,7 @@ pub fn handle_turn_creds_stdin_line(line: &str) -> Result<bool, String> {
     if line.starts_with("error:") {
         drain_result_channel();
         result_channel().0.send(TurnCredsPayload::default()).map_err(|e| e.to_string())?;
+        result_notify().notify_one();
         return Ok(true);
     }
     let Some((link, encoded)) = line.split_once('|') else { return Ok(false); };
@@ -159,13 +165,14 @@ pub fn handle_turn_creds_stdin_line(line: &str) -> Result<bool, String> {
     normalized.urls = normalized_addresses(&normalized.urls);
     drain_result_channel();
     result_channel().0.send(normalized.clone()).map_err(|e| e.to_string())?;
+    result_notify().notify_one();
     eprintln!("[VK Auth] Account TURN creds received for link {link} (urls={})", normalized.urls.len());
     Ok(true)
 }
 pub fn short_link(link: &str) -> String {
     String::from_utf8_lossy(&link.as_bytes()[..link.len().min(8)]).into_owned()
 }
-pub fn request_account_turn_creds(
+pub async fn request_account_turn_creds(
     cancellation: &tokio_util::sync::CancellationToken,
     link: &str,
     stream_id: i64,
@@ -177,21 +184,26 @@ pub fn request_account_turn_creds(
     println!("VK_AUTH_REQUIRED|{link}");
     eprintln!("[STREAM {stream_id}] [VK Auth] Waiting for account TURN creds (link={}...)", short_link(link));
 
-    let deadline = Instant::now() + timeout;
+    let deadline = tokio::time::Instant::now() + timeout;
     let receiver = &result_channel().1;
     let payload = loop {
         if cancellation.is_cancelled() {
             return Err("VK account auth timeout: context canceled".to_owned());
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err("VK account auth timeout: context deadline exceeded".to_owned());
-        }
-        match receiver.recv_timeout(remaining.min(Duration::from_millis(50))) {
+        match receiver.try_recv() {
             Ok(payload) => break payload,
-            Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
-            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
                 return Err("VK account auth channel closed".to_owned());
+            }
+            Err(crossbeam_channel::TryRecvError::Empty) => {}
+        }
+        tokio::select! {
+            _ = cancellation.cancelled() => {
+                return Err("VK account auth timeout: context canceled".to_owned());
+            }
+            _ = result_notify().notified() => {}
+            _ = tokio::time::sleep_until(deadline) => {
+                return Err("VK account auth timeout: context deadline exceeded".to_owned());
             }
         }
     };
@@ -200,7 +212,7 @@ pub fn request_account_turn_creds(
     if let Some(creds) = get_injected_turn_creds(link) { return Ok(creds); }
     Ok((payload.user, payload.pass, normalized_addresses(&payload.urls)))
 }
-pub fn fetch_account_vk_creds(
+pub async fn fetch_account_vk_creds(
     cancellation: &tokio_util::sync::CancellationToken,
     link: &str,
     stream_id: i64,
@@ -209,7 +221,7 @@ pub fn fetch_account_vk_creds(
         eprintln!("[STREAM {stream_id}] [VK Auth] Using injected account creds (urls={})", creds.2.len());
         return Ok(creds);
     }
-    request_account_turn_creds(cancellation, link, stream_id, Duration::from_secs(5 * 60))
+    request_account_turn_creds(cancellation, link, stream_id, Duration::from_secs(5 * 60)).await
 }
 
 
