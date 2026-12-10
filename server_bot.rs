@@ -169,61 +169,64 @@ pub async fn send_password_list(
     running: &crate::wireguard::RunningWireGuard,
 ) {
     let _ = crate::wireguard_auth::cleanup_expired_passwords_with_wg(running);
-    let db = crate::server_runtime::runtime().db.lock().unwrap();
+    let (text, inline_keyboard) = {
+        let db = crate::server_runtime::runtime().db.lock().unwrap();
 
-    let mut text = "🔐 *Пароли:*\n\n".to_owned();
-    text += &format!("🔒 Главный: `{}` (владелец)\n\n", db.main_password);
+        let mut text = "🔐 *Пароли:*\n\n".to_owned();
+        text += &format!("🔒 Главный: `{}` (владелец)\n\n", db.main_password);
 
-    let mut inline_keyboard: Vec<Vec<Value>> = vec![vec![json!({
-        "text": "🔗 Ссылка на главный пароль",
-        "callback_data": "mainlink"
-    })]];
+        let mut inline_keyboard: Vec<Vec<Value>> = vec![vec![json!({
+            "text": "🔗 Ссылка на главный пароль",
+            "callback_data": "mainlink"
+        })]];
 
-    if db.passwords.is_empty() {
-        text += "_Нет сгенерированных паролей._\n";
-    } else {
-        text += &format!(
-            "_Активно: {}/{}_\n\n",
-            db.passwords.len(),
-            crate::server_db::MAX_GENERATED_PASSWORDS
-        );
-        let mut index = 0;
-        for (password, entry) in &db.passwords {
-            index += 1;
-            let entry = entry.as_ref().expect("nil password entry");
-            let label = crate::server_db::password_entry_label(Some(entry), password, index);
-            let status = if !entry.device_id.is_empty()
-                || entry.device_ids.as_ref().is_some_and(|ids| !ids.is_empty())
-            {
-                "🔗"
-            } else {
-                "🟢"
-            };
-            let expiry = if entry.expires_at > 0 {
-                let now_nanos = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos();
-                let expires_nanos = entry.expires_at as u128 * 1_000_000_000;
-                if expires_nanos > now_nanos {
-                    let remaining_nanos = expires_nanos - now_nanos;
-                    format!("{}d", remaining_nanos / 86_400_000_000_000 + 1)
+        if db.passwords.is_empty() {
+            text += "_Нет сгенерированных паролей._\n";
+        } else {
+            text += &format!(
+                "_Активно: {}/{}_\n\n",
+                db.passwords.len(),
+                crate::server_db::MAX_GENERATED_PASSWORDS
+            );
+            let mut index = 0;
+            for (password, entry) in &db.passwords {
+                index += 1;
+                let entry = entry.as_ref().expect("nil password entry");
+                let label = crate::server_db::password_entry_label(Some(entry), password, index);
+                let status = if !entry.device_id.is_empty()
+                    || entry.device_ids.as_ref().is_some_and(|ids| !ids.is_empty())
+                {
+                    "🔗"
                 } else {
-                    "❌".to_owned()
-                }
-            } else {
-                "♾".to_owned()
-            };
-            text += &format!("{status} *{label}* ({expiry})\n");
-            inline_keyboard.push(vec![json!({
-                "text": format!("🔍 {label}"),
-                "callback_data": format!("viewpass_{password}")
-            })]);
+                    "🟢"
+                };
+                let expiry = if entry.expires_at > 0 {
+                    let now_nanos = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_nanos();
+                    let expires_nanos = entry.expires_at as u128 * 1_000_000_000;
+                    if expires_nanos > now_nanos {
+                        let remaining_nanos = expires_nanos - now_nanos;
+                        format!("{}d", remaining_nanos / 86_400_000_000_000 + 1)
+                    } else {
+                        "❌".to_owned()
+                    }
+                } else {
+                    "♾".to_owned()
+                };
+                text += &format!("{status} *{label}* ({expiry})\n");
+                inline_keyboard.push(vec![json!({
+                    "text": format!("🔍 {label}"),
+                    "callback_data": format!("viewpass_{password}")
+                })]);
+            }
         }
-    }
 
-    text += "\n🟢 = свободен | 🔗 = привязан";
-    drop(db);
+        text += "\n🟢 = свободен | 🔗 = привязан";
+        (text, inline_keyboard)
+    };
+
     send_telegram(
         token,
         admin_id,
@@ -232,7 +235,6 @@ pub async fn send_password_list(
     )
     .await;
 }
-
 
 async fn handle_callback(
     token: &str,
