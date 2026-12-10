@@ -14,11 +14,20 @@ pub const VK_ANON_PATH_VKCALLS: &str = "vkcalls";
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct TurnCredsPayload {
-    #[serde(rename = "u")]
+    #[serde(rename = "u", default, deserialize_with = "deserialize_null_default")]
     pub user: String,
-    #[serde(rename = "p")]
+    #[serde(rename = "p", default, deserialize_with = "deserialize_null_default")]
     pub pass: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub urls: Vec<String>,
+}
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[derive(Clone, Debug)]
@@ -31,7 +40,7 @@ pub struct InjectedTurnCreds {
 
 #[derive(Deserialize)]
 struct VkCredsFile {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     hashes: HashMap<String, TurnCredsPayload>,
 }
 
