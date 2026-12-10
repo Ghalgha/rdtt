@@ -225,8 +225,10 @@ pub fn flush_raw_device_traffic_locked() {
             continue;
         }
 
-        let Some(Some(mut device)) = db.devices.get(&device_id).cloned() else {
-            continue;
+        let mut device = match db.devices.get(&device_id) {
+            None => continue,
+            Some(Some(device)) => device.clone(),
+            Some(None) => panic!("nil device"),
         };
         device.up_bytes += counter.up;
         device.down_bytes += counter.down;
