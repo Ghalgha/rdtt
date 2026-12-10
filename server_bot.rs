@@ -1,5 +1,5 @@
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use wreq::Client;
 use serde_json::{Value, json};
@@ -197,9 +197,14 @@ pub async fn send_password_list(
                 "🟢"
             };
             let expiry = if entry.expires_at > 0 {
-                let remaining = entry.expires_at - crate::server_db::unix_now();
-                if remaining > 0 {
-                    format!("{}d", remaining / 86400 + 1)
+                let now_nanos = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos();
+                let expires_nanos = entry.expires_at as u128 * 1_000_000_000;
+                if expires_nanos > now_nanos {
+                    let remaining_nanos = expires_nanos - now_nanos;
+                    format!("{}d", remaining_nanos / 86_400_000_000_000 + 1)
                 } else {
                     "❌".to_owned()
                 }
