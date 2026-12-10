@@ -521,7 +521,39 @@ async fn handle_new_password(
     let new_password = {
         let mut db = crate::server_runtime::runtime().db.lock().unwrap();
         if db.passwords.len() >= crate::server_db::MAX_GENERATED_PASSWORDS {
-            drop(db);
+            Err(0)
+        } else {
+            let mut generated = String::new();
+            for _ in 0..10 {
+                let Ok(candidate) = crate::server_db::generate_password() else { break; };
+                if !db.passwords.contains_key(&candidate) {
+                    generated = candidate;
+                    break;
+                }
+            }
+            if generated.is_empty() {
+                Err(1)
+            } else if crate::server_runtime::server_wrap_keys().add_password(&generated).is_err() {
+                Err(2)
+            } else {
+                let expires_at = crate::server_db::unix_now() + state.temp_days * 24 * 60 * 60;
+                let label = crate::server_db::next_password_label(&db);
+                db.passwords.insert(generated.clone(), Some(crate::server_db::PasswordEntry {
+                    label: label.clone(),
+                    expires_at,
+                    max_devices: state.temp_max_devices,
+                    vk_hash: hash.clone(),
+                    ports: state.temp_ports.clone(),
+                    ..Default::default()
+                }));
+                let _ = crate::server_runtime::save_db_locked(&db);
+                Ok((generated, label, expires_at))
+            }
+        }
+    };
+    let (password, label, expires_at) = match new_password {
+        Ok(value) => value,
+        Err(0) => {
             send_telegram(
                 token, admin_id,
                 &format!("❌ Лимит паролей: максимум {} активных. Удалите ненужный пароль через /list.", crate::server_db::MAX_GENERATED_PASSWORDS),
@@ -529,38 +561,15 @@ async fn handle_new_password(
             ).await;
             return;
         }
-        let mut generated = String::new();
-        for _ in 0..10 {
-            let Ok(candidate) = crate::server_db::generate_password() else { break; };
-            if !db.passwords.contains_key(&candidate) {
-                generated = candidate;
-                break;
-            }
-        }
-        if generated.is_empty() {
-            drop(db);
+        Err(1) => {
             send_telegram(token, admin_id, "❌ Не удалось создать уникальный пароль. Повторите /new.", None).await;
             return;
         }
-        if crate::server_runtime::server_wrap_keys().add_password(&generated).is_err() {
-            drop(db);
+        Err(_) => {
             send_telegram(token, admin_id, "❌ Не удалось создать WRAP-ключ для пароля. Повторите /new.", None).await;
             return;
         }
-        let expires_at = crate::server_db::unix_now() + state.temp_days * 24 * 60 * 60;
-        let label = crate::server_db::next_password_label(&db);
-        db.passwords.insert(generated.clone(), Some(crate::server_db::PasswordEntry {
-            label: label.clone(),
-            expires_at,
-            max_devices: state.temp_max_devices,
-            vk_hash: hash.clone(),
-            ports: state.temp_ports.clone(),
-            ..Default::default()
-        }));
-        let _ = crate::server_runtime::save_db_locked(&db);
-        (generated, label, expires_at)
     };
-    let (password, label, expires_at) = new_password;
     let date = chrono::DateTime::from_timestamp(expires_at, 0)
         .map(|value| value.format("%d.%m.%Y").to_string()).unwrap_or_default();
     let server_ip = get_public_ip().await;
