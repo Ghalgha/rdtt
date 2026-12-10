@@ -291,7 +291,7 @@ impl Dispatcher {
                 }
             }
 
-            let packet = get_pkt_buf(count);
+            let mut packet = get_pkt_buf(count);
             packet.copy_from_slice(&buffer[..count]);
             let packet_size = count;
             let mut state = self.state.lock().unwrap();
@@ -312,13 +312,16 @@ impl Dispatcher {
             }
 
             let packet = if tun_file.is_some() {
-                match state.pinner.send(&state.workers, packet, now) {
+                {
+                    let (pinner, workers) = (&mut state.pinner, &state.workers);
+                    match pinner.send(workers, packet, now) {
                     Ok(()) => {
                         self.tun_sent_count.fetch_add(1, Ordering::SeqCst);
                         drop(state);
                         continue;
                     }
                     Err(packet) => packet,
+                    }
                 }
             } else {
                 packet

@@ -2,6 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::{Mutex, OnceLock};
 use url::Url;
+use rand::Rng;
 
 pub const MAX_RULES: usize = 100;
 pub const MAX_EXCLUDE_PREFIXES: usize = 400;
@@ -359,7 +360,7 @@ pub fn build_allowed_ips_from_resolved(
         };
         for cidr in &cidrs {
             if !excludes.contains(cidr) {
-                excludes.push(cidr);
+                excludes.push(cidr.clone());
             }
         }
         if is_domain && resolved_preview.len() < 4 {

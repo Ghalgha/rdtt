@@ -682,7 +682,7 @@ mod chain_exchange_tests {
         let chain = test_chain(&primary, &fallback);
         let cancellation = CancellationToken::new();
         let reply = chain.resolve(&cancellation, &query()).unwrap();
-        assert_eq!(response_ip(&reply), "1.1.1.1".parse().unwrap());
+        assert_eq!(response_ip(&reply), "1.1.1.1".parse::<std::net::IpAddr>().unwrap());
         assert_eq!(fallback.count.load(Ordering::SeqCst), 0);
     }
 
@@ -694,12 +694,12 @@ mod chain_exchange_tests {
         let started = Instant::now();
         let cancellation = CancellationToken::new();
         let reply = chain.resolve(&cancellation, &query()).unwrap();
-        assert_eq!(response_ip(&reply), "2.2.2.2".parse().unwrap());
+        assert_eq!(response_ip(&reply), "2.2.2.2".parse::<std::net::IpAddr>().unwrap());
         assert!(started.elapsed() <= DNS_UDP_TIMEOUT + Duration::from_secs(1));
 
         let cancellation = CancellationToken::new();
         let reply = chain.resolve(&cancellation, &query()).unwrap();
-        assert_eq!(response_ip(&reply), "2.2.2.2".parse().unwrap());
+        assert_eq!(response_ip(&reply), "2.2.2.2".parse::<std::net::IpAddr>().unwrap());
         assert_eq!(primary.count.load(Ordering::SeqCst), 1);
     }
 
@@ -710,7 +710,7 @@ mod chain_exchange_tests {
         let chain = test_chain(&primary, &fallback);
         let cancellation = CancellationToken::new();
         let reply = chain.resolve(&cancellation, &query()).unwrap();
-        assert_eq!(response_ip(&reply), "2.2.2.2".parse().unwrap());
+        assert_eq!(response_ip(&reply), "2.2.2.2".parse::<std::net::IpAddr>().unwrap());
     }
 
     #[test]

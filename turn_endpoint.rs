@@ -136,7 +136,7 @@ impl PacketConn for ConnectedUdpPacketConn {
     #[cfg(unix)]
     fn as_raw_fd(&self) -> std::os::fd::RawFd {
         use std::os::fd::AsRawFd;
-        self.socket.as_raw_fd()
+        std::os::fd::AsRawFd::as_raw_fd(&self.socket)
     }
 }
 

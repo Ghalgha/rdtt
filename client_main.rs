@@ -1,6 +1,8 @@
 use crate::creds_teams_store::TurnCredentials;
 use crate::vk_anon_disabled::is_vk_anon_disabled_error;
 use std::io::BufRead;
+use std::net::UdpSocket;
+use rand::RngCore;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 static LEGACY_CAPTCHA_RESULT_CHAN: std::sync::OnceLock<(std::sync::mpsc::SyncSender<String>, std::sync::Mutex<std::sync::mpsc::Receiver<String>>)> = std::sync::OnceLock::new();
@@ -1481,7 +1483,8 @@ async fn run_client_diagnostics_with_credentials(
         }
     }
     let stun_relay = Arc::clone(&relay);
-    let stun = tokio::task::spawn_blocking(move || stun_relay.stun_check(&stun_addresses)).await.ok().flatten();
+    let stun_addresses_for_check = stun_addresses.clone();
+    let stun = tokio::task::spawn_blocking(move || stun_relay.stun_check(&stun_addresses_for_check)).await.ok().flatten();
     let stun_ok = stun.is_some();
     if let Some(who) = stun.as_deref() {
         reporter.step("relay", "Выход VK в интернет", "ok", &format!("relay VK выпускает трафик (ответил {who})"));

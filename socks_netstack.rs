@@ -401,6 +401,7 @@ fn run(
                     from_stack,
                     ack,
                 }) => {
+                    let mut ack = Some(ack);
                     let mut socket = tcp::Socket::new(
                         tcp::SocketBuffer::new(vec![0; 65536]),
                         tcp::SocketBuffer::new(vec![0; 65536]),
@@ -409,7 +410,7 @@ fn run(
                     let mut attempts = 0usize;
                     let local_port = loop {
                         if attempts >= 16384 {
-                            let _ = ack.send(Err("no ephemeral TCP ports available".to_owned()));
+                            if let Some(ack) = ack.take() { let _ = ack.send(Err("no ephemeral TCP ports available".to_owned())); }
                             break None;
                         }
                         let candidate = next_port;
@@ -438,7 +439,7 @@ fn run(
                                 download_staging: VecDeque::new(),
                                 remote_eof: false,
                                 connected: false,
-                                ack: Some(ack),
+                                ack: ack.take(),
                                 local_addr,
                                 staging: VecDeque::new(),
                                 client_gone: false,
@@ -447,7 +448,7 @@ fn run(
                             });
                         }
                         Err(error) => {
-                            let _ = ack.send(Err(error.to_string()));
+                            if let Some(ack) = ack.take() { let _ = ack.send(Err(error.to_string())); }
                         }
                     }
                 }
