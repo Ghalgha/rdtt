@@ -107,10 +107,10 @@ where
     }
 
     if cancellation.is_cancelled() {
-        return Err("credential request cancelled".to_owned());
+        return Err("context canceled".to_owned());
     }
     let mut fresh = tokio::select! {
-        _ = cancellation.cancelled() => return Err("credential request cancelled".to_owned()),
+        _ = cancellation.cancelled() => return Err("context canceled".to_owned()),
         result = fetch(link.to_owned(), stream_id) => result?,
     };
     if Utc::now() >= fresh.expires_at
@@ -203,14 +203,14 @@ where
         let elapsed = previous.elapsed();
         if elapsed < min_interval {
             tokio::select! {
-                _ = cancellation.cancelled() => return Err("credential request cancelled".to_owned()),
+                _ = cancellation.cancelled() => return Err("context canceled".to_owned()),
                 _ = tokio::time::sleep(min_interval - elapsed) => {}
             }
         }
     }
 
     let result = tokio::select! {
-        _ = cancellation.cancelled() => Err("credential request cancelled".to_owned()),
+        _ = cancellation.cancelled() => Err("context canceled".to_owned()),
         result = fetch() => result,
     };
     *last_fetch = Some(Instant::now());
