@@ -198,7 +198,7 @@ async fn teams_post(
     let raw = raw.as_slice();
     let value: Value = serde_json::from_slice(raw)
         .map_err(|_| format!("HTTP {status}, ответ не JSON"))?;
-    if !value.is_object() {
+    if !value.is_object() && !value.is_null() {
         return Err(format!("HTTP {status}, ответ не JSON"));
     }
     Ok((value, server_date))
@@ -224,12 +224,26 @@ async fn teams_post_json(
     .map_err(|error| format!("VK Teams {step}: {error}"))
 }
 
-fn encode_form(values: BTreeMap<&str, String>) -> String {
-    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-    for (key, value) in values {
-        serializer.append_pair(key, &value);
+fn teams_query_escape(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                escaped.push(byte as char);
+            }
+            b' ' => escaped.push('+'),
+            _ => escaped.push_str(&format!("%{byte:02X}")),
+        }
     }
-    serializer.finish()
+    escaped
+}
+
+fn encode_form(values: BTreeMap<&str, String>) -> String {
+    values
+        .into_iter()
+        .map(|(key, value)| format!("{}={}", teams_query_escape(key), teams_query_escape(&value)))
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 async fn teams_post_form(
