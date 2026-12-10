@@ -343,16 +343,52 @@ fn go_minutes_duration(value: ChronoDuration) -> String {
 }
 
 fn parse_teams_http_date(value: &str) -> Option<DateTime<Utc>> {
-    const FORMATS: [&str; 3] = [
-        "%a, %d %b %Y %H:%M:%S GMT",
-        "%A, %d-%b-%y %H:%M:%S GMT",
-        "%a %b %e %H:%M:%S %Y",
-    ];
-    FORMATS.iter().find_map(|format| {
-        NaiveDateTime::parse_from_str(value, format)
+    // net/http.ParseTime accepts RFC1123, RFC850 and ANSI C asctime dates.
+    // The zone abbreviation in the two RFC forms is parsed by Go as an
+    // abbreviation; unknown abbreviations have a zero offset. HTTP servers
+    // normally send GMT, but do not require that spelling here.
+    let parse_rfc_zone = |date: &str, format: &str| {
+        let (date, zone) = date.rsplit_once(' ')?;
+        if zone.is_empty() || zone.bytes().any(|byte| byte.is_ascii_whitespace()) {
+            return None;
+        }
+        NaiveDateTime::parse_from_str(date, format)
             .ok()
             .map(|time| time.and_utc())
-    })
+    };
+
+    if let Some(time) = parse_rfc_zone(value, "%a, %d %b %Y %H:%M:%S") {
+        return Some(time);
+    }
+
+    // Go's two-digit-year rule is fixed: 69..99 => 1969..1999,
+    // 00..68 => 2000..2068. Chrono's %y pivot differs at 69.
+    if let Some((prefix, rest)) = value.split_once(", ") {
+        if let Some((date, clock_and_zone)) = rest.split_once(' ') {
+            let mut fields = date.split('-');
+            let day = fields.next()?;
+            let month = fields.next()?;
+            let year = fields.next()?;
+            if fields.next().is_none() && year.len() == 2 {
+                let short_year = year.parse::<u32>().ok()?;
+                let full_year = if short_year >= 69 {
+                    1900 + short_year
+                } else {
+                    2000 + short_year
+                };
+                let expanded = format!("{prefix}, {day}-{month}-{full_year} {clock_and_zone}");
+                if let Some(time) =
+                    parse_rfc_zone(&expanded, "%A, %d-%b-%Y %H:%M:%S")
+                {
+                    return Some(time);
+                }
+            }
+        }
+    }
+
+    NaiveDateTime::parse_from_str(value, "%a %b %e %H:%M:%S %Y")
+        .ok()
+        .map(|time| time.and_utc())
 }
 
 fn teams_expiry(username: &str, server_date: &str, now: DateTime<Utc>) -> DateTime<Utc> {
