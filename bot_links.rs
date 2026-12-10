@@ -84,13 +84,13 @@ pub fn build_qwdtt_link<D: ServerDiagnostics>(
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct QwdttConfFile<'a> {
-    pub name: &'a str,
+pub struct QwdttConfFile {
+    pub name: String,
     pub peer: String,
-    pub vk_hashes: &'a str,
+    pub vk_hashes: String,
     pub workers_per_hash: i32,
     pub listen_port: i32,
-    pub password: &'a str,
+    pub password: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub diag_key: String,
     #[serde(skip_serializing_if = "is_zero")]
@@ -125,12 +125,12 @@ pub fn build_qwdtt_conf<D: ServerDiagnostics>(
     diagnostics: &D,
 ) -> Vec<u8> {
     let conf = QwdttConfFile {
-        name,
+        name: crate::server_db::go_json_string(name),
         peer: server_peer_address(server_ip, diagnostics),
-        vk_hashes: hashes,
+        vk_hashes: crate::server_db::go_json_string(hashes),
         workers_per_hash: 9,
         listen_port: 9000,
-        password,
+        password: crate::server_db::go_json_string(password),
         diag_key: diagnostics.token(),
         raw_port: diagnostics.port("raw"),
         direct_port: diagnostics.port("direct"),
@@ -227,5 +227,18 @@ mod source_link_compatibility_tests {
         let separators_text = String::from_utf8(separators).unwrap();
         assert!(separators_text.contains(r"\u2028\u2029"));
         assert_eq!(value["name"], "My \"srv\"");
+    }
+
+    #[test]
+    fn conf_replaces_invalid_go_string_bytes_like_encoding_json() {
+        let invalid = crate::server_db::encode_go_string_bytes(&[0xff, b'A']);
+        let conf = build_qwdtt_conf(&invalid, "203.0.113.5", &invalid, &invalid, &TestDiagnostics);
+        let text = String::from_utf8(conf).unwrap();
+        assert!(text.contains("\\u{fffd}A"));
+        assert!(!text.contains("\\u{f0000}"));
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["name"], "�A");
+        assert_eq!(value["vkHashes"], "�A");
+        assert_eq!(value["password"], "�A");
     }
 }
