@@ -66,13 +66,13 @@ pub fn spawn_stdin_handler(
         let mut bytes = Vec::new();
         loop {
             bytes.clear();
-            match reader.read_until(b'\\n', &mut bytes) {
+            match reader.read_until(b'\n', &mut bytes) {
                 Ok(0) | Err(_) => return,
                 Ok(_) => {}
             }
-            if bytes.last() == Some(&b'\\n') {
+            if bytes.last() == Some(&b'\n') {
                 bytes.pop();
-                if bytes.last() == Some(&b'\\r') {
+                if bytes.last() == Some(&b'\r') {
                     bytes.pop();
                 }
             }
