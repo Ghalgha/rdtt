@@ -20,8 +20,9 @@ pub fn server_peer_address<D: ServerDiagnostics>(server_ip: &str, diagnostics: &
 }
 
 fn go_query_escape(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for byte in value.bytes() {
+    let bytes = crate::server_db::decode_go_string_bytes(value);
+    let mut escaped = String::with_capacity(bytes.len());
+    for byte in bytes {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 escaped.push(byte as char);
