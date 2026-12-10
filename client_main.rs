@@ -227,8 +227,10 @@ pub async fn fetch_turn_credentials(
                     username,
                     password,
                     urls,
-                    Utc::now() + ChronoDuration::from_std(crate::credentials::CREDENTIAL_LIFETIME)
-                        .unwrap_or_else(|_| ChronoDuration::minutes(10)),
+                    Utc::now() + ChronoDuration::from_std(
+                        crate::credentials::CREDENTIAL_LIFETIME - crate::credentials::CACHE_SAFETY_MARGIN,
+                    )
+                    .unwrap_or_else(|_| ChronoDuration::minutes(9)),
                 )
             }
         };
