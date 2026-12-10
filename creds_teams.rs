@@ -55,6 +55,17 @@ fn teams_state() -> &'static Mutex<TeamsRuntimeState> {
 const TEAMS_RAW_BYTES_START: char = '\u{F0000}';
 const TEAMS_RAW_BYTES_END: char = '\u{F0001}';
 
+fn escape_teams_markers(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        if character == TEAMS_RAW_BYTES_START || character == TEAMS_RAW_BYTES_END {
+            escaped.push(TEAMS_RAW_BYTES_START);
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
 fn encode_teams_raw_bytes(bytes: &[u8]) -> String {
     let mut encoded = String::with_capacity(bytes.len() + 2);
     encoded.push(TEAMS_RAW_BYTES_START);
@@ -66,19 +77,41 @@ fn encode_teams_raw_bytes(bytes: &[u8]) -> String {
 }
 
 fn decode_teams_raw_bytes(value: &str) -> Vec<u8> {
+    let characters: Vec<char> = value.chars().collect();
     let mut output = Vec::with_capacity(value.len());
-    let mut raw = false;
-    for character in value.chars() {
+    let mut index = 0;
+    while index < characters.len() {
+        let character = characters[index];
         if character == TEAMS_RAW_BYTES_START {
-            raw = true;
-        } else if character == TEAMS_RAW_BYTES_END {
-            raw = false;
-        } else if raw && (0xE000..=0xE0FF).contains(&(character as u32)) {
-            output.push((character as u32 - 0xE000) as u8);
-        } else {
-            let mut buffer = [0; 4];
-            output.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
+            if let Some(next) = characters.get(index + 1).copied() {
+                if next == TEAMS_RAW_BYTES_START || next == TEAMS_RAW_BYTES_END {
+                    let mut buffer = [0; 4];
+                    output.extend_from_slice(next.encode_utf8(&mut buffer).as_bytes());
+                    index += 2;
+                    continue;
+                }
+            }
+
+            index += 1;
+            while index < characters.len() && characters[index] != TEAMS_RAW_BYTES_END {
+                let raw_character = characters[index];
+                if (0xE000..=0xE0FF).contains(&(raw_character as u32)) {
+                    output.push((raw_character as u32 - 0xE000) as u8);
+                } else {
+                    let mut buffer = [0; 4];
+                    output.extend_from_slice(raw_character.encode_utf8(&mut buffer).as_bytes());
+                }
+                index += 1;
+            }
+            if index < characters.len() {
+                index += 1;
+            }
+            continue;
         }
+
+        let mut buffer = [0; 4];
+        output.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
+        index += 1;
     }
     output
 }
@@ -124,7 +157,7 @@ fn go_duration(value: Duration) -> String {
 }
 
 fn teams_error(error: impl std::fmt::Display) -> String {
-    error.to_string()
+    escape_teams_markers(&error.to_string())
 }
 
 fn sort_teams_json_keys(value: &mut Value) {
@@ -372,11 +405,11 @@ fn teams_need(step: &str, response: &Value, key: &str) -> Result<String, String>
 
 fn truncate_teams_log(value: &str, limit: usize) -> String {
     if value.len() <= limit {
-        return value.to_owned();
+        return escape_teams_markers(value);
     }
     let prefix = &value.as_bytes()[..limit];
     match std::str::from_utf8(prefix) {
-        Ok(valid) => format!("{valid}..."),
+        Ok(valid) => format!("{}...", escape_teams_markers(valid)),
         Err(_) => {
             let mut encoded = encode_teams_raw_bytes(prefix);
             encoded.push_str("...");
