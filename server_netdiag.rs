@@ -504,14 +504,13 @@ mod server_probe_compatibility_tests {
     use crate::obfs::unwrap_packet;
     use crate::wrap::derive_wrap_key;
     use crate::wrap_key_store::wrap_key_id;
-    use std::collections::HashMap;
     use std::sync::Mutex;
 
     static DATABASE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn install_test_database() -> Database {
         let now = server_db::unix_now();
-        let mut passwords = HashMap::new();
+        let mut passwords = crate::server_db::GoMap::default();
         passwords.insert(
             "good".to_owned(),
             Some(PasswordEntry {

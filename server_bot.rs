@@ -243,14 +243,13 @@ async fn handle_callback(
     if let Some(password) = data.strip_prefix("viewpass_") {
         let snapshot = {
             let db = crate::server_runtime::runtime().db.lock().unwrap();
-            let Some(Some(entry)) = db.passwords.get(password).cloned() else {
-                drop(db);
-                send_telegram(token, admin_id, "❌ Пароль не найден", None).await;
-                return;
-            };
-            (entry, db.devices.clone())
+            db.passwords.get(password).cloned().flatten()
+                .map(|entry| (entry, db.devices.clone()))
         };
-        let (entry, devices) = snapshot;
+        let Some((entry, devices)) = snapshot else {
+            send_telegram(token, admin_id, "❌ Пароль не найден", None).await;
+            return;
+        };
         let server_ip = get_public_ip().await;
         let label = crate::server_db::password_entry_label(Some(&entry), password, 0);
         let diagnostics = Diagnostics;

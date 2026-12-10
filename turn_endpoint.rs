@@ -109,7 +109,8 @@ fn resolve_turn_address(value: &str) -> io::Result<SocketAddr> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     let port = port.parse::<u16>()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    let addresses = crate::dns_chain::resolve_host_port(&host, port)?;
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    let addresses = crate::dns_chain::resolve_host_port(&cancellation, &host, port)?;
     addresses.into_iter().next()
         .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "TURN address did not resolve"))
 }

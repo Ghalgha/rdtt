@@ -18,7 +18,7 @@ use axum::http::StatusCode;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, Response};
-use http_body::Frame;
+use http_body::{Body as HttpBody, Frame};
 use tower::Service;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -350,6 +350,7 @@ impl AsyncWrite for TimedTcpStream {
     }
 }
 
+#[derive(Clone)]
 struct RequestReadTimeoutService<S> {
     inner: S,
     request_generation: Arc<std::sync::atomic::AtomicU64>,
@@ -361,9 +362,9 @@ impl<S> RequestReadTimeoutService<S> {
     }
 }
 
-impl<S> Service<Request<Body>> for RequestReadTimeoutService<S>
+impl<S> Service<Request<hyper::body::Incoming>> for RequestReadTimeoutService<S>
 where
-    S: Service<Request<Body>, Response = Response<Body>> + Send + 'static,
+    S: Service<Request<Body>, Response = Response<Body>> + Clone + Send + 'static,
     S::Future: Send + 'static,
     S::Error: Send + 'static,
 {
@@ -375,7 +376,9 @@ where
         self.inner.poll_ready(cx)
     }
 
-    fn call(&mut self, request: Request<Body>) -> Self::Future {
+    fn call(&mut self, request: Request<hyper::body::Incoming>) -> Self::Future {
+        let (parts, body) = request.into_parts();
+        let request = Request::from_parts(parts, Body::new(body));
         let future = self.inner.call(request);
         let request_generation = Arc::clone(&self.request_generation);
         Box::pin(async move {
