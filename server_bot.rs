@@ -397,7 +397,7 @@ async fn handle_callback(
             }
             if let Some(Some(entry)) = db.passwords.get_mut(password) {
                 entry.device_id.clear();
-                entry.device_ids = Some(Vec::new());
+                entry.device_ids = None;
             }
             let _ = crate::server_runtime::save_db_locked(&db);
         }
