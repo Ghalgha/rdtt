@@ -5,7 +5,7 @@ use crate::{
 };
 use rand::{Rng, RngCore};
 use regex::Regex;
-use serde::Deserialize;
+use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -35,6 +35,14 @@ fn captcha_error(message: impl Into<String>) -> Box<dyn Error + Send + Sync> {
     Box::new(std::io::Error::new(std::io::ErrorKind::Other, message.into()))
 }
 
+fn deserialize_null_default<'de, T, D>(deserializer: D) -> Result<T, D::Error>
+where
+    T: DeserializeOwned + Default,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 async fn wait_captcha_v2_cancellable(
     cancelled: &AtomicBool,
     duration: Duration,
@@ -54,20 +62,21 @@ async fn wait_captcha_v2_cancellable(
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct CaptchaV2Init {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub data: CaptchaV2InitData,
 }
 #[derive(Clone, Debug, Deserialize)]
 pub struct CaptchaV2InitData {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub show_captcha_type: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub captcha_settings: Vec<CaptchaV2InitSetting>,
 }
 #[derive(Clone, Debug, Deserialize)]
 pub struct CaptchaV2InitSetting {
-    #[serde(rename = "type")]
+    #[serde(rename = "type", default, deserialize_with = "deserialize_null_default")]
     pub kind: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub settings: String,
 }
 #[derive(Clone, Debug, Default)]
