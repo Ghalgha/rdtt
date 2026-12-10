@@ -2596,7 +2596,7 @@ async fn solve_captcha_by_selected_mode(
                 }
             }
         }
-        tokio::time::sleep(random_delay(250, 499)).await;
+        cancellable_delay(cancellation, random_delay(250, 499)).await?;
     }
 
     eprintln!("[STREAM {stream_id}] [КАПЧА] AUTO: финальная Go v2 попытка после WBV");
