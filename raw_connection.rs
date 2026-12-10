@@ -249,10 +249,10 @@ pub fn handle_conn_raw(
     }
     let _device_registration = DeviceRegistration(device_id.to_owned());
 
-    let assigned_address = match assigned_ip.parse::<std::net::Ipv4Addr>() {
-        Ok(address) => address.octets(),
-        Err(_) => return,
-    };
+    let assigned_address = assigned_ip
+        .parse::<std::net::Ipv4Addr>()
+        .ok()
+        .map(|address| address.octets());
     let mut buffer = crate::buffers::get_buf();
     let mut last_activity = Instant::now();
 
@@ -260,12 +260,8 @@ pub fn handle_conn_raw(
         if cancelled.load(Ordering::Relaxed) {
             return;
         }
-        if client_conn
-            .set_read_deadline(Some(Instant::now() + Duration::from_secs(20)))
-            .is_err()
-        {
-            return;
-        }
+        let _ = client_conn
+            .set_read_deadline(Some(Instant::now() + Duration::from_secs(20)));
         let count = match client_conn.read_packet_stream(buffer.as_mut_slice()) {
             Ok(count) => count,
             Err(error) if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
@@ -287,7 +283,7 @@ pub fn handle_conn_raw(
         }
         if count < 20
             || buffer[0] >> 4 != 4
-            || buffer[12..16] != assigned_address
+            || assigned_address.is_none_or(|address| buffer[12..16] != address)
         {
             continue;
         }
