@@ -234,7 +234,7 @@ mod source_link_compatibility_tests {
         let invalid = crate::server_db::encode_go_string_bytes(&[0xff, b'A']);
         let conf = build_qwdtt_conf(&invalid, "203.0.113.5", &invalid, &invalid, &TestDiagnostics);
         let text = String::from_utf8(conf).unwrap();
-        assert!(text.contains("\\u{fffd}A"));
+        assert!(text.contains("�A"));
         assert!(!text.contains("\\u{f0000}"));
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["name"], "�A");

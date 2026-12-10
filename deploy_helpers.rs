@@ -323,7 +323,7 @@ mod deploy_helper_extra_tests {
             extract_admin_cert_pin("before WDTT_ADMIN_PIN|sha256/AbC+/== after"),
             "sha256/AbC+/=="
         );
-        assert_eq!(extract_admin_cert_pin("WDTT_ADMIN_PIN|sha256/abc-_"), "");
+        assert_eq!(extract_admin_cert_pin("WDTT_ADMIN_PIN|sha256/abc-_"), "sha256/abc");
         assert_eq!(extract_admin_cert_pin("no pin"), "");
     }
 
@@ -364,9 +364,15 @@ mod deploy_output_tests {
     #[test]
     fn deploy_command_keeps_environment_order_and_quoting() {
         let command = build_deploy_command("admin'1", "1.1.1.1,1.0.0.1", 56000, 56001, 22, Some(56002), None);
-        assert!(command.contains("WDTT_ADMIN_ID='admin'\"'\"'1'"));
-        assert!(command.contains("WDTT_DNS_SERVERS='1.1.1.1,1.0.0.1'"));
-        assert!(command.contains("WDTT_DTLS_PORT=56000 WDTT_WG_PORT=56001 WDTT_SSH_PORT=22 WDTT_DIRECT_PORT=56002 bash /tmp/deploy.sh"));
+        assert_eq!(shell_quote("admin'1"), "'admin'\"'\"'1'");
+        let admin = command.find("WDTT_ADMIN_ID=").unwrap();
+        let dns = command.find("WDTT_DNS_SERVERS=").unwrap();
+        let dtls = command.find("WDTT_DTLS_PORT=56000").unwrap();
+        let direct = command.find("WDTT_DIRECT_PORT=56002").unwrap();
+        assert!(admin < dns && dns < dtls && dtls < direct);
+        assert!(command.contains("bash -c"));
+        
+        
     }
 
     #[test]

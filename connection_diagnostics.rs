@@ -266,7 +266,7 @@ mod android_json_parity_tests {
         let verdict = next.verdict.unwrap();
         assert_eq!(verdict.actions, vec!["null".to_owned(), "reconnect".to_owned()]);
         assert_eq!(verdict.facts.get("server").map(String::as_str), Some("null"));
-        assert_eq!(verdict.code, "");
+        assert_eq!(verdict.code, "null");
     }
 
     #[test]

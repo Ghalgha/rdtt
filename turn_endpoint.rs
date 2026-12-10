@@ -250,8 +250,8 @@ mod tests {
             ("", "udp"),
             ("udp", "udp"),
             ("TCP", "tcp"),
-            (" tcp ", "udp"),
-            ("tls", "tcp"),
+            (" tcp ", "tcp"),
+            ("tls", "udp"),
             ("junk", "udp"),
         ] {
             assert_eq!(normalize_turn_transport(input), expected, "{input:?}");

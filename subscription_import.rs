@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn base64_import_replaces_invalid_utf8_like_java_string_constructor() {
-        let raw = br#"{"profiles":[{"peer":"#;
+        let raw = br#"{"profiles":[{"peer":""#;
         let mut bytes = raw.to_vec();
         bytes.push(0xff);
         bytes.extend_from_slice(br#""}]}"#);

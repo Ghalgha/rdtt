@@ -240,7 +240,7 @@ mod tests {
     #[test]
     fn turn_host_sanitization_filters_and_truncates() {
         assert_eq!(
-            sanitize_turn_hosts("turn.example.com:3478;[2001:db8::1]:443/\\n"),
+            sanitize_turn_hosts("turn.example.com:3478;[2001:db8::1]:443/\n"),
             "turn.example.com:3478;[2001:db8::1]:443"
         );
         assert_eq!(sanitize_turn_hosts(&"a".repeat(513)).len(), 512);
@@ -282,7 +282,7 @@ mod tests {
     #[test]
     fn go_dns_server_normalization_matches_source_pattern() {
         assert_eq!(
-            normalize_go_dns_servers(Some("1.1.1.1, 8.8.8.8;1.1.1.1\\n999.999.999.999")),
+            normalize_go_dns_servers(Some("1.1.1.1, 8.8.8.8;1.1.1.1\n999.999.999.999")),
             "1.1.1.1,8.8.8.8,999.999.999.999"
         );
         assert_eq!(normalize_go_dns_servers(Some("not dns")), "");

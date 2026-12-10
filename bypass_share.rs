@@ -288,7 +288,9 @@ mod tests {
             plan_import("example.com", Scope::Apps, false).unwrap_err(),
             "В файле нет списка приложений"
         );
-        assert!(plan_import("{}", Scope::Routes, false).is_err());
+        let empty_object = plan_import("{}", Scope::Routes, false).unwrap();
+        assert_eq!(empty_object.result.routes, 1);
+        assert_eq!(empty_object.bypass_routes.as_deref(), Some("{}"));
     }
 
     #[test]

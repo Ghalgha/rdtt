@@ -162,7 +162,7 @@ mod tests {
     fn retry_delays_follow_exponential_caps() {
         for streak in [0, 1, 2, 3, 4, 5, 6, 20] {
             let delay = quota_retry_delay(streak);
-            let base = match streak { 1 => 2, 2 => 4, 3 => 8, 4 => 16, _ => 30 };
+            let base = match streak { 0 | 1 => 2, 2 => 4, 3 => 8, 4 => 16, _ => 30 };
             assert!(delay >= Duration::from_secs(base));
             assert!(delay < Duration::from_secs(base) + Duration::from_secs(1));
         }
