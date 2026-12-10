@@ -66,3 +66,4 @@ path = "server_bin.rs"
 
 [patch.crates-io]
 wreq = { git = "https://github.com/0x676e67/wreq", tag = "v5.3.0" }
+wreq-util = { git = "https://github.com/0x676e67/wreq-util", tag = "v2.2.6" }
