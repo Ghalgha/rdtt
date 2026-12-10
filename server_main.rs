@@ -320,6 +320,7 @@ impl AsyncWrite for TimedTcpStream {
         let result = Pin::new(&mut self.stream).poll_write(cx, buffer);
         if matches!(result, Poll::Ready(Ok(n)) if n > 0) {
             self.reset_read_deadline();
+            self.request_read_active = false;
         }
         result
     }
