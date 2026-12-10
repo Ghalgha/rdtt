@@ -129,7 +129,7 @@ pub fn handle_conn_raw(
             };
             device.owner_id = wrap_key_id(password);
             device.raw_owner_id = wrap_key_id(password);
-            db.devices.insert(device_id.to_owned(), device);
+            db.devices.insert(device_id.to_owned(), Some(device));
             let _ = server_runtime::save_db_locked(&db);
         } else {
             let needs_raw_ip = db.devices.get(device_id).is_some_and(|device| {

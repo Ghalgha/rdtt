@@ -77,7 +77,7 @@ pub fn handle_get_config(
             Ok((private_key, public_key)) if !device.ip.is_empty() => {
                 device.priv_key = private_key;
                 device.pub_key = public_key;
-                db.devices.insert(device_id.to_owned(), device.clone());
+                db.devices.insert(device_id.to_owned(), Some(device.clone()));
                 let _ = server_runtime::save_db_locked(db);
                 eprintln!("[WG] Сгенерированы ключи для устройства {device_id} (IP: {})", device.ip);
             }
@@ -85,7 +85,7 @@ pub fn handle_get_config(
         }
     }
 
-    db.devices.insert(device_id.to_owned(), device.clone());
+    db.devices.insert(device_id.to_owned(), Some(device.clone()));
 
     let text = build_client_config(
         server_public,

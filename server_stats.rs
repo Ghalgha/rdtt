@@ -40,7 +40,7 @@ pub fn flush_raw_device_traffic_locked(db: &mut Database) {
         device.down_bytes += traffic.down;
         let owner = generated_owner(db, &id, &mut device);
         if let Some(entry) = owner { entry.up_bytes += traffic.up; entry.down_bytes += traffic.down; }
-        db.devices.insert(id, device);
+        db.devices.insert(id, Some(device));
     }
 }
 
@@ -108,7 +108,7 @@ impl WireGuardTrafficTracker {
             result.main_password_up += up;
             result.main_password_down += down;
         }
-        db.devices.insert(id, device);
+        db.devices.insert(id, Some(device));
     }
 }
 

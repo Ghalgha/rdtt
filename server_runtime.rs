@@ -263,7 +263,7 @@ pub fn flush_raw_device_traffic_locked() {
                 entry.down_bytes += counter.down;
             }
         }
-        db.devices.insert(device_id, device);
+        db.devices.insert(device_id, Some(device));
     }
 }
 
