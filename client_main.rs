@@ -2312,7 +2312,9 @@ fn now_unix() -> i64 {
 }
 
 fn query_escape(value: &str) -> String {
-    form_urlencoded::byte_serialize(value.as_bytes()).collect()
+    form_urlencoded::byte_serialize(value.as_bytes())
+        .collect::<String>()
+        .replace("%20", "+")
 }
 
 fn random_delay(min_ms: u64, max_ms: u64) -> Duration {
