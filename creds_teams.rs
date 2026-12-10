@@ -2,6 +2,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDateTime, Utc};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -51,8 +52,47 @@ fn teams_state() -> &'static Mutex<TeamsRuntimeState> {
     TEAMS_STATE.get_or_init(|| Mutex::new(TeamsRuntimeState::default()))
 }
 
+const TEAMS_RAW_BYTES_START: char = '\u{F0000}';
+const TEAMS_RAW_BYTES_END: char = '\u{F0001}';
+
+fn encode_teams_raw_bytes(bytes: &[u8]) -> String {
+    let mut encoded = String::with_capacity(bytes.len() + 2);
+    encoded.push(TEAMS_RAW_BYTES_START);
+    for byte in bytes {
+        encoded.push(char::from_u32(0xE000 + u32::from(*byte)).unwrap());
+    }
+    encoded.push(TEAMS_RAW_BYTES_END);
+    encoded
+}
+
+fn decode_teams_raw_bytes(value: &str) -> Vec<u8> {
+    let mut output = Vec::with_capacity(value.len());
+    let mut raw = false;
+    for character in value.chars() {
+        if character == TEAMS_RAW_BYTES_START {
+            raw = true;
+        } else if character == TEAMS_RAW_BYTES_END {
+            raw = false;
+        } else if raw && (0xE000..=0xE0FF).contains(&(character as u32)) {
+            output.push((character as u32 - 0xE000) as u8);
+        } else {
+            let mut buffer = [0; 4];
+            output.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
+        }
+    }
+    output
+}
+
+fn teams_error_for_api(value: &str) -> String {
+    String::from_utf8_lossy(&decode_teams_raw_bytes(value)).into_owned()
+}
+
 fn log_teams(message: impl std::fmt::Display) {
-    eprintln!("{} {message}", Local::now().format("%Y/%m/%d %H:%M:%S"));
+    let prefix = format!("{} ", Local::now().format("%Y/%m/%d %H:%M:%S"));
+    let mut output = prefix.into_bytes();
+    output.extend_from_slice(&decode_teams_raw_bytes(&message.to_string()));
+    output.push(b'\\n');
+    let _ = std::io::stderr().lock().write_all(&output);
 }
 
 fn log_stream(stream_id: i64, message: impl std::fmt::Display) {
@@ -303,7 +343,15 @@ fn truncate_teams_log(value: &str, limit: usize) -> String {
     if value.len() <= limit {
         return value.to_owned();
     }
-    format!("{}...", String::from_utf8_lossy(&value.as_bytes()[..limit]))
+    let prefix = &value.as_bytes()[..limit];
+    match std::str::from_utf8(prefix) {
+        Ok(valid) => format!("{valid}..."),
+        Err(_) => {
+            let mut encoded = encode_teams_raw_bytes(prefix);
+            encoded.push_str("...");
+            encoded
+        }
+    }
 }
 
 fn teams_error_summary(response: &Value) -> String {
@@ -615,7 +663,9 @@ pub async fn fetch_teams_credentials(
         }
     }
 
-    Err(last_error.unwrap_or_else(|| "VK Teams: credential request failed".to_owned()))
+    Err(teams_error_for_api(
+        &last_error.unwrap_or_else(|| "VK Teams: credential request failed".to_owned()),
+    ))
 }
 
 
