@@ -56,14 +56,14 @@ impl Default for ServerFlags {
             admin_token_file: String::new(),
             admin_cert: String::new(),
             admin_key: String::new(),
-            wg_port: rdtt::server_core::DEFAULT_INTERNAL_WG_PORT,
+            wg_port: crate::server_core::DEFAULT_INTERNAL_WG_PORT,
             config_dir: "/etc/wdtt".into(),
             password: String::new(),
             password_file: String::new(),
             admin: String::new(),
             bot_token: String::new(),
             bot_token_file: String::new(),
-            dns: rdtt::server_core::DEFAULT_DNS.into(),
+            dns: crate::server_core::DEFAULT_DNS.into(),
         }
     }
 }
@@ -135,8 +135,8 @@ fn retain_connection_thread(threads: &ConnectionThreads, handle: JoinHandle<()>)
 }
 
 fn spawn_dtls_accept_loop(
-    listener: Arc<rdtt::server_listener::WrappedUdpListener>,
-    running: Arc<rdtt::wireguard::RunningWireGuard>,
+    listener: Arc<crate::server_listener::WrappedUdpListener>,
+    running: Arc<crate::wireguard::RunningWireGuard>,
     config: Arc<rtci_dtls::config::HandshakeConfig>,
     dns: String,
     wg_endpoint: SocketAddr,
@@ -158,11 +158,11 @@ fn spawn_dtls_accept_loop(
             let dns = dns.clone();
             let threads_for_connection = Arc::clone(&threads);
             let handle = thread::spawn(move || {
-                rdtt::server_runtime::TOTAL_CONNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                match rdtt::server_dtls::ServerDtlsConnection::accept(packet_connection, config) {
+                crate::server_runtime::TOTAL_CONNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                match crate::server_dtls::ServerDtlsConnection::accept(packet_connection, config) {
                     Ok(connection) => {
-                        let connection: Arc<dyn rdtt::server_connections::BidirectionalConnection> = connection;
-                        if let Err(error) = rdtt::server_connections::handle_direct_connection_counted(
+                        let connection: Arc<dyn crate::server_connections::BidirectionalConnection> = connection;
+                        if let Err(error) = crate::server_connections::handle_direct_connection_counted(
                             connection, &running, &dns, wg_endpoint,
                         ) {
                             eprintln!("[DTLS] connection: {error}");
@@ -177,8 +177,8 @@ fn spawn_dtls_accept_loop(
 }
 
 fn spawn_direct_accept_loop(
-    listener: Arc<rdtt::server_listener::WrappedUdpListener>,
-    running: Arc<rdtt::wireguard::RunningWireGuard>,
+    listener: Arc<crate::server_listener::WrappedUdpListener>,
+    running: Arc<crate::wireguard::RunningWireGuard>,
     dns: String,
     wg_endpoint: SocketAddr,
     cancelled: Arc<AtomicBool>,
@@ -197,11 +197,11 @@ fn spawn_direct_accept_loop(
             let running = Arc::clone(&running);
             let dns = dns.clone();
             let handle = thread::spawn(move || {
-                let direct = Arc::new(rdtt::server_connections::DirectConnection::new(
+                let direct = Arc::new(crate::server_connections::DirectConnection::new(
                     packet_connection, remote,
                 ));
-                let connection: Arc<dyn rdtt::server_connections::BidirectionalConnection> = direct;
-                if let Err(error) = rdtt::server_connections::handle_direct_connection(
+                let connection: Arc<dyn crate::server_connections::BidirectionalConnection> = direct;
+                if let Err(error) = crate::server_connections::handle_direct_connection(
                     connection, &running, &dns, wg_endpoint,
                 ) {
                     eprintln!("[DIRECT] connection: {error}");
@@ -213,8 +213,8 @@ fn spawn_direct_accept_loop(
 }
 
 fn spawn_raw_accept_loop(
-    listener: Arc<rdtt::server_listener::WrappedUdpListener>,
-    router: Arc<rdtt::raw_downlink::RawRouter>,
+    listener: Arc<crate::server_listener::WrappedUdpListener>,
+    router: Arc<crate::raw_downlink::RawRouter>,
     dns: String,
     cancelled: Arc<AtomicBool>,
     threads: ConnectionThreads,
@@ -233,11 +233,11 @@ fn spawn_raw_accept_loop(
             let dns = dns.clone();
             let cancelled_for_connection = Arc::clone(&cancelled);
             let handle = thread::spawn(move || {
-                let direct = Arc::new(rdtt::server_connections::DirectConnection::new(
+                let direct = Arc::new(crate::server_connections::DirectConnection::new(
                     packet_connection, remote,
                 ));
-                let connection: Arc<dyn rdtt::server_connections::BidirectionalConnection> = direct;
-                rdtt::raw_connection::handle_conn_raw(
+                let connection: Arc<dyn crate::server_connections::BidirectionalConnection> = direct;
+                crate::raw_connection::handle_conn_raw(
                     connection, router, &dns, &cancelled_for_connection,
                 );
             });
@@ -518,7 +518,7 @@ async fn serve_profile_api(
 ) -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(address).await
         .map_err(|error| format!("HTTP API listen {address}: {error}"))?;
-    let app: Router = rdtt::profile_http::register_profile_api_routes();
+    let app: Router = crate::profile_http::register_profile_api_routes();
 
     loop {
         let (stream, remote) = tokio::select! {
@@ -794,7 +794,7 @@ async fn serve_admin_api(
     let acceptor = TlsAcceptor::from(Arc::new(tls_config));
     let listener = tokio::net::TcpListener::bind(address).await
         .map_err(|error| format!("admin HTTPS listen {address}: {error}"))?;
-    let app: Router = rdtt::admin_api::register_admin_api_routes();
+    let app: Router = crate::admin_api::register_admin_api_routes();
 
     loop {
         let (stream, remote) = tokio::select! {
@@ -862,10 +862,10 @@ async fn serve_admin_api(
 
 pub async fn run() -> Result<(), String> {
     let flags = ServerFlags::parse()?;
-    let main_password = rdtt::utilities::load_optional_secret(
+    let main_password = crate::utilities::load_optional_secret(
         &flags.password, &flags.password_file,
     ).map_err(|error| format!("[CONFIG] Пароль владельца: {error}"))?;
-    let bot_token = rdtt::utilities::load_optional_secret(
+    let bot_token = crate::utilities::load_optional_secret(
         &flags.bot_token, &flags.bot_token_file,
     ).map_err(|error| format!("[CONFIG] Telegram Bot Token: {error}"))?;
 
@@ -874,40 +874,40 @@ pub async fn run() -> Result<(), String> {
     eprintln!("══════════════════════════════════════════");
 
     let cancellation = CancellationToken::new();
-    rdtt::server_runtime::init_db(
+    crate::server_runtime::init_db(
         &flags.config_dir,
         &main_password,
         &flags.admin,
         &bot_token,
     )?;
 
-    match rdtt::server_netdiag::load_or_create_diag_secret(&flags.config_dir) {
+    match crate::server_netdiag::load_or_create_diag_secret(&flags.config_dir) {
         Ok(secret) => {
-            if let Err(error) = rdtt::server_netdiag::server_diag().configure(&secret) {
+            if let Err(error) = crate::server_netdiag::server_diag().configure(&secret) {
                 eprintln!("[DIAG] Ключ диагностики: {error}");
             }
         }
         Err(error) => eprintln!("[DIAG] Ключ диагностики недоступен: {error}"),
     }
-    rdtt::server_netdiag::server_diag().set_port("dtls", &flags.listen);
+    crate::server_netdiag::server_diag().set_port("dtls", &flags.listen);
     if !flags.listen_direct.is_empty() {
-        rdtt::server_netdiag::server_diag().set_port("direct", &flags.listen_direct);
+        crate::server_netdiag::server_diag().set_port("direct", &flags.listen_direct);
     }
     if !flags.listen_raw.is_empty() {
-        rdtt::server_netdiag::server_diag().set_port("raw", &flags.listen_raw);
+        crate::server_netdiag::server_diag().set_port("raw", &flags.listen_raw);
     }
 
-    rdtt::optimization::enable_bbr();
+    crate::optimization::enable_bbr();
     let running = Arc::new(
-        rdtt::wireguard::start_from_server_runtime(&flags.config_dir, flags.wg_port).await?,
+        crate::wireguard::start_from_server_runtime(&flags.config_dir, flags.wg_port).await?,
     );
-    if rdtt::server_runtime::server_wrap_keys().count() == 0 {
+    if crate::server_runtime::server_wrap_keys().count() == 0 {
         return Err("[WRAP] нет активных паролей для WRAP".into());
     }
 
     let wg_endpoint = resolve_socket_addr(&format!("127.0.0.1:{}", flags.wg_port))?;
     let dtls_address = resolve_socket_addr(&flags.listen)?;
-    let dtls_config = rdtt::server_dtls::new_server_dtls_config()?;
+    let dtls_config = crate::server_dtls::new_server_dtls_config()?;
 
     let mut listeners = Vec::new();
     let mut accept_threads = Vec::new();
@@ -915,8 +915,8 @@ pub async fn run() -> Result<(), String> {
     let cancelled = Arc::new(AtomicBool::new(false));
 
     let dtls_listener = Arc::new(
-        rdtt::server_listener::WrappedUdpListener::bind(
-            "dtls", dtls_address, rdtt::server_runtime::server_wrap_keys(),
+        crate::server_listener::WrappedUdpListener::bind(
+            "dtls", dtls_address, crate::server_runtime::server_wrap_keys(),
         ).map_err(|error| format!("[WRAP] {error}"))?,
     );
     listeners.push(Arc::clone(&dtls_listener));
@@ -929,8 +929,8 @@ pub async fn run() -> Result<(), String> {
         let address = resolve_socket_addr(&flags.listen_direct)
             .map_err(|error| format!("[DIRECT] address: {error}"))?;
         let listener = Arc::new(
-            rdtt::server_listener::WrappedUdpListener::bind(
-                "direct", address, rdtt::server_runtime::server_wrap_keys(),
+            crate::server_listener::WrappedUdpListener::bind(
+                "direct", address, crate::server_runtime::server_wrap_keys(),
             ).map_err(|error| format!("[DIRECT] {error}"))?,
         );
         eprintln!("   DIRECT (no-DTLS): {}", flags.listen_direct);
@@ -942,13 +942,13 @@ pub async fn run() -> Result<(), String> {
     }
 
     if !flags.listen_raw.is_empty() {
-        let router = rdtt::raw_downlink::new_raw_router()
+        let router = crate::raw_downlink::new_raw_router()
             .map_err(|error| format!("[RAW] {error}"))?;
         let address = resolve_socket_addr(&flags.listen_raw)
             .map_err(|error| format!("[RAW] address: {error}"))?;
         let listener = Arc::new(
-            rdtt::server_listener::WrappedUdpListener::bind(
-                "raw", address, rdtt::server_runtime::server_wrap_keys(),
+            crate::server_listener::WrappedUdpListener::bind(
+                "raw", address, crate::server_runtime::server_wrap_keys(),
             ).map_err(|error| format!("[RAW] {error}"))?,
         );
         eprintln!("   RAW (без WireGuard, без DTLS): {}", flags.listen_raw);
@@ -977,7 +977,7 @@ pub async fn run() -> Result<(), String> {
         if flags.admin_cert.is_empty() || flags.admin_key.is_empty() {
             return Err("[ADMIN API] нужны -admin-cert и -admin-key".into());
         }
-        rdtt::admin_api::set_admin_api_token(&token);
+        crate::admin_api::set_admin_api_token(&token);
         let address = resolve_socket_addr(&flags.admin_listen)?;
         let admin_cancel = cancellation.clone();
         let certificate = flags.admin_cert.clone();
@@ -989,21 +989,21 @@ pub async fn run() -> Result<(), String> {
         });
     }
 
-    let stats_task = tokio::spawn(rdtt::server_stats::stats_loop(
+    let stats_task = tokio::spawn(crate::server_stats::stats_loop(
         cancellation.clone(),
         std::path::PathBuf::from(&flags.config_dir),
         Arc::clone(&running),
     ));
     let janitor_running = Arc::clone(&running);
     let janitor_task = tokio::spawn(async move {
-        rdtt::wireguard_auth::expired_password_janitor(&janitor_running).await;
+        crate::wireguard_auth::expired_password_janitor(&janitor_running).await;
     });
     let bot_task = if !bot_token.is_empty() && !flags.admin.is_empty() {
         let bot_running = Arc::clone(&running);
         let token = bot_token.clone();
         let admin = flags.admin.clone();
         Some(tokio::spawn(async move {
-            rdtt::server_bot::bot_loop(token, admin, bot_running).await;
+            crate::server_bot::bot_loop(token, admin, bot_running).await;
         }))
     } else {
         None
@@ -1011,11 +1011,11 @@ pub async fn run() -> Result<(), String> {
 
     eprintln!(
         "   DTLS: {} | WG: 127.0.0.1:{} | NAT: {}",
-        flags.listen, flags.wg_port, rdtt::nat::nat_type()
+        flags.listen, flags.wg_port, crate::nat::nat_type()
     );
     eprintln!(
         "   WRAP: password HKDF + RTP AEAD | keys: {}",
-        rdtt::server_runtime::server_wrap_keys().count()
+        crate::server_runtime::server_wrap_keys().count()
     );
     eprintln!("[SERVER] Готов");
 
@@ -1034,10 +1034,10 @@ pub async fn run() -> Result<(), String> {
                 _ = terminate.recv() => break,
                 _ = hangup.recv() => {
                     eprintln!("[SYS] Получен сигнал SIGHUP. Перезагрузка базы паролей...");
-                    match rdtt::server_runtime::reload_db_with_wg(&running) {
+                    match crate::server_runtime::reload_db_with_wg(&running) {
                         Ok(()) => eprintln!(
                             "[SYS] База паролей успешно перезагружена! Активных ключей в памяти: {}",
-                            rdtt::server_runtime::server_wrap_keys().count()
+                            crate::server_runtime::server_wrap_keys().count()
                         ),
                         Err(error) => eprintln!("[ERR] Ошибка перезагрузки базы паролей: {error}"),
                     }
@@ -1072,12 +1072,12 @@ pub async fn run() -> Result<(), String> {
     }
 
     {
-        let mut db = rdtt::server_runtime::runtime().db.lock().unwrap();
-        rdtt::server_runtime::flush_raw_device_traffic_locked(&mut db);
-        let _ = rdtt::server_runtime::save_db_locked(&db);
+        let mut db = crate::server_runtime::runtime().db.lock().unwrap();
+        crate::server_runtime::flush_raw_device_traffic_locked(&mut db);
+        let _ = crate::server_runtime::save_db_locked(&db);
     }
     running.device.stop().await;
-    let _ = rdtt::utilities::run_cmd_silent("ip", &["link", "del", rdtt::server_core::WG_IFACE_NAME]);
+    let _ = crate::utilities::run_cmd_silent("ip", &["link", "del", crate::server_core::WG_IFACE_NAME]);
     tokio::time::sleep(Duration::from_secs(2)).await;
     Ok(())
 }
