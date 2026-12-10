@@ -1,4 +1,5 @@
 use chrono::{DateTime, Duration as ChronoDuration, Local, Utc};
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -169,16 +170,13 @@ async fn teams_post(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_owned();
-    let mut response = response;
+    let mut stream = response.bytes_stream();
     let mut raw = Vec::with_capacity(1 << 20);
     while raw.len() < 1 << 20 {
-        let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|error| teams_error(error))?
-        else {
+        let Some(chunk) = stream.next().await else {
             break;
         };
+        let chunk = chunk.map_err(|error| teams_error(error))?;
         let remaining = (1 << 20) - raw.len();
         let take = chunk.len().min(remaining);
         raw.extend_from_slice(&chunk[..take]);
