@@ -1,5 +1,21 @@
 use crate::wireguard::RunningWireGuard;
 use std::io::{self, Read, Write};
+use std::fmt;
+
+#[derive(Debug)]
+pub(crate) struct NetworkReadError(String);
+
+impl fmt::Display for NetworkReadError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NetworkReadError {}
+
+pub(crate) fn network_read_error(kind: io::ErrorKind, message: impl Into<String>) -> io::Error {
+    io::Error::new(kind, NetworkReadError(message.into()))
+}
 use std::net::SocketAddr;
 use std::time::Duration;
 use crate::wireguard_auth::{self, AuthResult, GetConfigResult};
@@ -29,10 +45,8 @@ impl<T: PacketConnection> PacketConnection for std::sync::Arc<T> {
 }
 
 fn is_network_error(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::TimedOut | io::ErrorKind::UnexpectedEof
-    )
+    error.kind() == io::ErrorKind::TimedOut
+        || error.get_ref().is_some_and(|source| source.is::<NetworkReadError>())
 }
 
 pub trait PacketConnection: Send + Sync {

@@ -12,6 +12,7 @@ use crate::wrap_key_store::WrapKeyStore;
 
 enum IncomingMessage {
     Packet(Vec<u8>),
+    NetworkError(io::ErrorKind, String),
     DeadlineChanged,
 }
 
@@ -91,14 +92,19 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
                                 io::ErrorKind::TimedOut,
                                 "packet read deadline",
                             ),
-                            mpsc::RecvTimeoutError::Disconnected => io::Error::new(
-                                io::ErrorKind::UnexpectedEof,
-                                "packet connection closed",
-                            ),
+                            mpsc::RecvTimeoutError::Disconnected => {
+                                crate::server_connections::network_read_error(
+                                    io::ErrorKind::UnexpectedEof,
+                                    "packet connection closed",
+                                )
+                            },
                         })?
                     }
                     None => receiver.recv().map_err(|_| {
-                        io::Error::new(io::ErrorKind::UnexpectedEof, "packet connection closed")
+                        crate::server_connections::network_read_error(
+                            io::ErrorKind::UnexpectedEof,
+                            "packet connection closed",
+                        )
                     })?,
                 }
             };
@@ -106,6 +112,9 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
                 IncomingMessage::Packet(packet) => {
                     self.incoming_size.fetch_sub(packet.len() + 2, Ordering::AcqRel);
                     break packet;
+                }
+                IncomingMessage::NetworkError(kind, message) => {
+                    return Err(crate::server_connections::network_read_error(kind, message));
                 }
                 IncomingMessage::DeadlineChanged => continue,
             }
@@ -321,8 +330,18 @@ impl WrappedUdpListener {
                             || error.kind() == io::ErrorKind::Interrupted => continue,
                         Err(error) => {
                             eprintln!("[WRAP] UDP receive error on {name}: {error}");
+                            let kind = error.kind();
+                            let message = error.to_string();
                             *thread_accept_error.lock().unwrap() =
-                                Some((error.kind(), error.to_string()));
+                                Some((kind, message.clone()));
+                            for peer in thread_peers.lock().unwrap().values() {
+                                if let Some(sender) = peer.incoming_tx.lock().unwrap().as_ref() {
+                                    let _ = sender.send(IncomingMessage::NetworkError(
+                                        kind,
+                                        message.clone(),
+                                    ));
+                                }
+                            }
                             break;
                         }
                     };
