@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gotatun::device::{
     Device, DeviceBuilder, Peer,
-    uapi::{UapiClient, UapiServer},
+    uapi::UapiServer,
 };
 use gotatun::packet::{Packet, PacketBufPool};
 use gotatun::tun::tun_async_device::TunDevice;
