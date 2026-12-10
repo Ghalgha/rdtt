@@ -432,19 +432,20 @@ async fn handle_callback(
         }
         send_telegram(token, admin_id, &format!("✅ Пароль `{password}` и его устройства удалены"), None).await;
     } else if let Some(device_id) = data.strip_prefix("deldev_") {
-        let mut db = crate::server_runtime::runtime().db.lock().unwrap();
-        if let Some(Some(device)) = db.devices.remove(device_id) {
-            let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
-            for entry in db.passwords.values_mut() {
-                let Some(entry) = entry.as_mut() else { continue; };
-                if entry.device_id == device_id { entry.device_id.clear(); }
-                if let Some(ids) = entry.device_ids.as_mut() {
-                    ids.retain(|id| id != device_id);
+        {
+            let mut db = crate::server_runtime::runtime().db.lock().unwrap();
+            if let Some(Some(device)) = db.devices.remove(device_id) {
+                let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
+                for entry in db.passwords.values_mut() {
+                    let Some(entry) = entry.as_mut() else { continue; };
+                    if entry.device_id == device_id { entry.device_id.clear(); }
+                    if let Some(ids) = entry.device_ids.as_mut() {
+                        ids.retain(|id| id != device_id);
+                    }
                 }
+                let _ = crate::server_runtime::save_db_locked(&db);
             }
-            let _ = crate::server_runtime::save_db_locked(&db);
         }
-        drop(db);
         send_telegram(token, admin_id, &format!("✅ Устройство `{device_id}` удалено"), None).await;
     } else if data == "backlist" {
         send_password_list(token, admin_id, running).await;
