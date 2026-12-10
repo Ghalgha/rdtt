@@ -1,7 +1,7 @@
 use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDateTime, Utc};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -384,7 +384,10 @@ fn teams_find<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
                     return Some(value);
                 }
             }
-            object.values().find_map(|child| teams_find(child, key))
+            let children: HashMap<_, _> = object.iter().collect();
+            children
+                .into_values()
+                .find_map(|child| teams_find(child, key))
         }
         Value::Array(values) => values.iter().find_map(|child| teams_find(child, key)),
         _ => None,
