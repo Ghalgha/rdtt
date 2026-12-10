@@ -18,6 +18,7 @@ use std::{
     time::Duration,
 };
 use wreq::{header::OrigHeaderMap, Client};
+use wreq_util::{Emulation, Profile as HttpProfile};
 
 pub const CAPTCHA_V2_API_VERSION: &str = "5.131";
 pub const CAPTCHA_V2_SCRIPT_VERSION: &str = "1.1.1324";
@@ -370,9 +371,28 @@ impl CaptchaV2Session {
         if self.ctx_cancelled.load(Ordering::SeqCst) {
             return Err(captcha_error("operation cancelled"));
         }
+        let mut emulation = wreq::IntoEmulation::into_emulation(
+            Emulation::builder()
+                .profile(HttpProfile::Chrome146)
+                .headers(false)
+                .build(),
+        );
+        emulation.http2_options = Some(
+            wreq::http2::Http2Options::builder()
+                .headers_pseudo_order(
+                    wreq::http2::PseudoOrder::builder()
+                        .push(wreq::http2::PseudoId::Method)
+                        .push(wreq::http2::PseudoId::Path)
+                        .push(wreq::http2::PseudoId::Authority)
+                        .push(wreq::http2::PseudoId::Scheme)
+                        .build(),
+                )
+                .build(),
+        );
         let mut request = self.client.request(
             wreq::Method::from_bytes(method.as_bytes())?, endpoint
         )
+        .emulation(emulation)
         .header("User-Agent", &self.profile.user_agent)
         .header("sec-ch-ua", &self.profile.sec_ch_ua)
         .header("sec-ch-ua-mobile", &self.profile.sec_ch_ua_mobile)

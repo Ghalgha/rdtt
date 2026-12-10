@@ -2332,16 +2332,6 @@ fn new_client(cancellation: &CancellationToken, cookie_jar: Arc<Jar>) -> Result<
         .profile(HttpProfile::Chrome146)
         .headers(false)
         .build();
-    let http2_options = wreq::http2::Http2Options::builder()
-        .headers_pseudo_order(
-            wreq::http2::PseudoOrder::builder()
-                .push(wreq::http2::PseudoId::Method)
-                .push(wreq::http2::PseudoId::Path)
-                .push(wreq::http2::PseudoId::Authority)
-                .push(wreq::http2::PseudoId::Scheme)
-                .build(),
-        )
-        .build();
     crate::dns_chain::configure_wreq_builder(
         Client::builder(),
         &["login.vk.ru", "api.vk.ru", "calls.okcdn.ru"],
@@ -2349,7 +2339,6 @@ fn new_client(cancellation: &CancellationToken, cookie_jar: Arc<Jar>) -> Result<
     )
     .timeout(Duration::from_secs(20))
     .emulation(emulation)
-    .http2_options(http2_options)
     .cookie_provider(cookie_jar)
     .build()
     .map_err(|error| format!("failed to initialize tls_client: {error}"))
