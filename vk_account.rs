@@ -167,11 +167,11 @@ pub fn request_account_turn_creds(
     let receiver = &result_channel().1;
     let payload = loop {
         if cancellation.is_cancelled() {
-            return Err("context canceled".to_owned());
+            return Err("VK account auth timeout: context canceled".to_owned());
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err("VK account auth timeout".to_owned());
+            return Err("VK account auth timeout: context deadline exceeded".to_owned());
         }
         match receiver.recv_timeout(remaining.min(Duration::from_millis(50))) {
             Ok(payload) => break payload,
