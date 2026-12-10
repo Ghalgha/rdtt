@@ -17,7 +17,7 @@ use std::{
     },
     time::Duration,
 };
-use wreq::Client;
+use wreq::{header::OrigHeaderMap, Client};
 
 pub const CAPTCHA_V2_API_VERSION: &str = "5.131";
 pub const CAPTCHA_V2_SCRIPT_VERSION: &str = "1.1.1324";
@@ -359,6 +359,28 @@ impl CaptchaV2Session {
         for (key, value) in extra {
             request = request.header(*key, *value);
         }
+        let mut original_headers = OrigHeaderMap::new();
+        for name in [
+            "host",
+            "content-length",
+            "sec-ch-ua-platform",
+            "accept-language",
+            "sec-ch-ua",
+            "content-type",
+            "sec-ch-ua-mobile",
+            "user-agent",
+            "accept",
+            "origin",
+            "sec-fetch-site",
+            "sec-fetch-mode",
+            "sec-fetch-dest",
+            "referer",
+            "accept-encoding",
+            "priority",
+        ] {
+            original_headers.insert(name);
+        }
+        request = request.orig_headers(original_headers);
         let operation = async {
             let response = request.send().await?;
             response.text().await
