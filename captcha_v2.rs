@@ -216,7 +216,10 @@ impl CaptchaV2Session {
                 eprintln!("[КАПЧА] v2: у VK новая версия скрипта капчи (у нас {}, у VK {})", CAPTCHA_V2_SCRIPT_VERSION, version);
             }
         }
-        let debug_info = self.fetch_debug_info(&page.script_url).await?;
+        let debug_info = self.fetch_debug_info(&page.script_url).await
+            .map_err(|error| captcha_error(format!(
+                "failed to fetch debug info: {error} (script_version={CAPTCHA_V2_SCRIPT_VERSION})"
+            )))?;
         let mut show_type = page.init.as_ref().map(|v| v.data.show_captcha_type.clone()).unwrap_or_default();
         let token = loop {
             let result = match show_type.as_str() {
@@ -285,7 +288,8 @@ impl CaptchaV2Session {
             ("Origin", "https://id.vk.com"), ("Referer", "https://id.vk.com/"),
             ("Priority", "u=1, i"),
         ]).await?;
-        Ok(serde_json::from_str(&text)?)
+        serde_json::from_str(&text)
+            .map_err(|error| captcha_error(format!("captcha api decode: {error}")))
     }
 
     pub async fn perform_captcha_check(
@@ -301,7 +305,8 @@ impl CaptchaV2Session {
             ("connectionDownlink", "[]"), ("browser_fp", browser_fp), ("hash", hash),
             ("answer", &answer), ("debug_info", debug_info), ("access_token", ""),
         ];
-        let raw = self.captcha_request("captchaNotRobot.check", &values).await?;
+        let raw = self.captcha_request("captchaNotRobot.check", &values).await
+            .map_err(|error| captcha_error(format!("captcha check failed: {error}")))?;
         parse_captcha_v2_check(&raw)
     }
 
@@ -313,7 +318,8 @@ impl CaptchaV2Session {
             ("session_token", session_token), ("domain", &self.domain), ("adFp", ""),
             ("browser_fp", browser_fp), ("device", &device), ("access_token", ""),
         ];
-        self.captcha_request("captchaNotRobot.componentDone", &values).await?;
+        self.captcha_request("captchaNotRobot.componentDone", &values).await
+            .map_err(|error| captcha_error(format!("captcha componentDone failed: {error}")))?;
         let delay = {
             let mut rng = rand::thread_rng();
             Duration::from_millis(rng.gen_range(800..1300))
@@ -460,14 +466,16 @@ pub fn parse_captcha_v2_page(html: &str) -> CaptchaResult<CaptchaV2Page> {
     let pow_re = Regex::new(r#"const\s+powInput\s*=\s*"([^"]+)""#)?;
     let difficulty_re = Regex::new(r"const\s+difficulty\s*=\s*(\d+)")?;
     let init_text = init_re.captures(html).and_then(|c| c.get(1)).ok_or_else(|| captcha_error("captcha init json not found"))?.as_str();
-    let init: CaptchaV2Init = serde_json::from_str(init_text)?;
+    let init: CaptchaV2Init = serde_json::from_str(init_text)
+        .map_err(|error| captcha_error(format!("captcha init json parse: {error}")))?;
     let script_url = script_re.captures(html).and_then(|c| c.get(1)).ok_or_else(|| captcha_error("captcha script url not found"))?.as_str().to_owned();
     let pow_input = pow_re.captures(html).and_then(|c| c.get(1)).map(|m| m.as_str().to_owned()).unwrap_or_default();
     if pow_input.is_empty() {
         return Ok(CaptchaV2Page { pow_input, pow_difficulty: 0, script_url, init: Some(init) });
     }
     let difficulty_text = difficulty_re.captures(html).and_then(|c| c.get(1)).ok_or_else(|| captcha_error("captcha difficulty const not found"))?.as_str();
-    let difficulty: usize = difficulty_text.parse()?;
+    let difficulty: usize = difficulty_text.parse()
+        .map_err(|_| captcha_error(format!("invalid captcha difficulty \"{difficulty_text}\"")))?;
     if difficulty == 0 { return Err(captcha_error(format!("invalid captcha difficulty {difficulty_text}"))); }
     Ok(CaptchaV2Page { pow_input, pow_difficulty: difficulty, script_url, init: Some(init) })
 }
