@@ -573,7 +573,9 @@ pub fn captcha_v2_stringify_any(value: Option<&Value>) -> String {
     match value {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(v)) => v.clone(),
-        Some(Value::Number(v)) => v.to_string(),
+        Some(Value::Number(v)) => v.as_f64()
+            .map(|number| format!("{number}"))
+            .unwrap_or_else(|| v.to_string()),
         Some(Value::Bool(v)) => v.to_string(),
         Some(v) => v.to_string(),
     }
