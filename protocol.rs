@@ -59,19 +59,95 @@ pub fn request_raw_config<C: ProtocolConn>(
         return Err(format!("FATAL_AUTH: {message}"));
     }
     let raw = response.strip_prefix(b"RAWCONF:")
-        .ok_or_else(|| format!("неожиданный ответ RAWCONF: {response:?}"))?;
+        .ok_or_else(|| format!("неожиданный ответ RAWCONF: {}", go_quote_bytes(response)))?;
     let mut parts = raw.split(|byte| *byte == b'|');
     let ip = trim_go_space(parts.next().unwrap_or_default()).to_vec();
     let dns = trim_go_space(parts.next().unwrap_or_default()).to_vec();
     let mtu_text = trim_go_space(parts.next().unwrap_or_default());
     if parts.next().is_some() {
-        return Err(format!("некорректный формат RAWCONF: {:?}", String::from_utf8_lossy(response)));
+        return Err(format!("некорректный формат RAWCONF: {}", go_quote_bytes(response)));
     }
     let mtu = std::str::from_utf8(mtu_text)
-        .map_err(|_| format!("некорректный MTU в RAWCONF: {:?}", String::from_utf8_lossy(mtu_text)))?
+        .map_err(|_| format!("некорректный MTU в RAWCONF: {}", go_quote_bytes(mtu_text)))?
         .parse::<isize>()
         .map_err(|_| format!("некорректный MTU в RAWCONF: {:?}", String::from_utf8_lossy(mtu_text)))?;
     Ok((ip, dns, mtu))
+}
+
+
+fn go_quote_bytes(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let mut quoted = String::with_capacity(bytes.len() + 2);
+    quoted.push('"');
+    let mut remaining = bytes;
+
+    while !remaining.is_empty() {
+        match std::str::from_utf8(remaining) {
+            Ok(valid) => {
+                for character in valid.chars() {
+                    match character {
+                        '"' => quoted.push_str("\\\""),
+                        '\\' => quoted.push_str("\\\\"),
+                        '\u{0007}' => quoted.push_str("\\a"),
+                        '\u{0008}' => quoted.push_str("\\b"),
+                        '\u{000C}' => quoted.push_str("\\f"),
+                        '\n' => quoted.push_str("\\n"),
+                        '\r' => quoted.push_str("\\r"),
+                        '\t' => quoted.push_str("\\t"),
+                        '\u{000B}' => quoted.push_str("\\v"),
+                        character if character.is_control() || character == '\u{2028}' || character == '\u{2029}' => {
+                            let code = character as u32;
+                            if code <= 0xFFFF {
+                                let _ = write!(quoted, "\\u{code:04x}");
+                            } else {
+                                let _ = write!(quoted, "\\U{code:08x}");
+                            }
+                        }
+                        character => quoted.push(character),
+                    }
+                }
+                break;
+            }
+            Err(error) => {
+                let valid_len = error.valid_up_to();
+                if valid_len > 0 {
+                    let valid = std::str::from_utf8(&remaining[..valid_len]).unwrap();
+                    for character in valid.chars() {
+                        match character {
+                            '"' => quoted.push_str("\\\""),
+                            '\\' => quoted.push_str("\\\\"),
+                            '\u{0007}' => quoted.push_str("\\a"),
+                            '\u{0008}' => quoted.push_str("\\b"),
+                            '\u{000C}' => quoted.push_str("\\f"),
+                            '\n' => quoted.push_str("\\n"),
+                            '\r' => quoted.push_str("\\r"),
+                            '\t' => quoted.push_str("\\t"),
+                            '\u{000B}' => quoted.push_str("\\v"),
+                            character if character.is_control() || character == '\u{2028}' || character == '\u{2029}' => {
+                                let code = character as u32;
+                                if code <= 0xFFFF {
+                                    let _ = write!(quoted, "\\u{code:04x}");
+                                } else {
+                                    let _ = write!(quoted, "\\U{code:08x}");
+                                }
+                            }
+                            character => quoted.push(character),
+                        }
+                    }
+                }
+                let invalid = &remaining[valid_len..];
+                let invalid_len = error.error_len().unwrap_or(invalid.len()).max(1);
+                for byte in &invalid[..invalid_len] {
+                    let _ = write!(quoted, "\\x{byte:02x}");
+                }
+                remaining = &invalid[invalid_len..];
+            }
+        }
+    }
+
+    quoted.push('"');
+    quoted
 }
 
 fn trim_go_space(mut bytes: &[u8]) -> &[u8] {
