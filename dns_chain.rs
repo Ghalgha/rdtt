@@ -66,13 +66,13 @@ impl DnsChain {
         alive
     }
 
-    fn mark_failed(&self, i: usize, err: &str) {
+    fn mark_failed(&self, i: usize, err: &io::Error) {
         let mut state = self.state.lock().unwrap();
         let first = state.failed_until[i].is_none_or(|until| Instant::now() >= until);
         state.failed_until[i] = Some(Instant::now() + DNS_FAIL_COOLDOWN);
         state.announced[i] = false;
         drop(state);
-        if first { eprintln!("[DNS] {} не отвечает ({}) — пробуем следующий", self.upstreams[i].label(), short_dns_err(&io::Error::new(err.kind(), err))); }
+        if first { eprintln!("[DNS] {} не отвечает ({}) — пробуем следующий", self.upstreams[i].label(), short_dns_err(err)); }
     }
 
     fn mark_ok(&self, i: usize) {
@@ -109,7 +109,7 @@ impl DnsChain {
                     if cancellation.is_cancelled() {
                         return Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled"));
                     }
-                    self.mark_failed(i, &err.to_string());
+                    self.mark_failed(i, &err);
                     last_error = Some(err);
                 }
             }
