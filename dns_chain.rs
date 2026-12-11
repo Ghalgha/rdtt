@@ -4,6 +4,7 @@ use crate::doh::{
     go_doh_endpoints_for_arg,
 };
 use std::collections::HashMap;
+use futures_util::StreamExt;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -334,10 +335,23 @@ impl DnsChain {
                             if !response.status().is_success() {
                                 return Err(io::Error::new(io::ErrorKind::Other, format!("HTTP {}", response.status().as_u16())));
                             }
-                            response.bytes().await.map(|bytes| bytes.to_vec()).map_err(|error| {
-                                let kind = if error.is_timeout() { io::ErrorKind::TimedOut } else { io::ErrorKind::Other };
-                                io::Error::new(kind, error.to_string())
-                            })
+                            if response.content_length().is_some_and(|length| length > u16::MAX as u64) {
+                                return Err(io::Error::new(io::ErrorKind::InvalidData, "DoH response exceeds 65535 bytes"));
+                            }
+                            let capacity = response.content_length().unwrap_or(0).min(u16::MAX as u64) as usize;
+                            let mut body = Vec::with_capacity(capacity);
+                            let mut stream = response.bytes_stream();
+                            while let Some(chunk) = stream.next().await {
+                                let chunk = chunk.map_err(|error| {
+                                    let kind = if error.is_timeout() { io::ErrorKind::TimedOut } else { io::ErrorKind::Other };
+                                    io::Error::new(kind, error.to_string())
+                                })?;
+                                if chunk.len() > u16::MAX as usize - body.len() {
+                                    return Err(io::Error::new(io::ErrorKind::InvalidData, "DoH response exceeds 65535 bytes"));
+                                }
+                                body.extend_from_slice(&chunk);
+                            }
+                            Ok(body)
                         } => result,
                     }
                 })
