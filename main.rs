@@ -158,24 +158,43 @@ async fn run() -> Result<(), String> {
         #[cfg(unix)]
         {
             use tokio::signal::unix::{signal, SignalKind};
-            let mut terminate = match signal(SignalKind::terminate()) {
+            let mut interrupt = match signal(SignalKind::interrupt()) {
                 Ok(signal) => signal,
                 Err(error) => {
-                    eprintln!("[КЛИЕНТ] Не удалось подписаться на SIGTERM: {error}");
+                    eprintln!("[КЛИЕНТ] Не удалось подписаться на SIGINT: {error}");
                     let _ = tokio::signal::ctrl_c().await;
                     signal_cancel.cancel();
                     let _ = tokio::signal::ctrl_c().await;
                     std::process::exit(1);
                 }
             };
+            let mut terminate = match signal(SignalKind::terminate()) {
+                Ok(signal) => Some(signal),
+                Err(error) => {
+                    eprintln!("[КЛИЕНТ] Не удалось подписаться на SIGTERM: {error}");
+                    None
+                }
+            };
             tokio::select! {
-                _ = tokio::signal::ctrl_c() => eprintln!("[КЛИЕНТ] Сигнал SIGINT, завершаю..."),
-                _ = terminate.recv() => eprintln!("[КЛИЕНТ] Сигнал SIGTERM, завершаю..."),
+                _ = interrupt.recv() => eprintln!("[КЛИЕНТ] Сигнал SIGINT, завершаю..."),
+                _ = async {
+                    if let Some(signal) = terminate.as_mut() {
+                        signal.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => eprintln!("[КЛИЕНТ] Сигнал SIGTERM, завершаю..."),
             }
             signal_cancel.cancel();
             tokio::select! {
-                _ = tokio::signal::ctrl_c() => eprintln!("[КЛИЕНТ] Повторный SIGINT, принудительный выход"),
-                _ = terminate.recv() => eprintln!("[КЛИЕНТ] Повторный SIGTERM, принудительный выход"),
+                _ = interrupt.recv() => eprintln!("[КЛИЕНТ] Повторный SIGINT, принудительный выход"),
+                _ = async {
+                    if let Some(signal) = terminate.as_mut() {
+                        signal.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => eprintln!("[КЛИЕНТ] Повторный SIGTERM, принудительный выход"),
             }
         }
         #[cfg(not(unix))]

@@ -20,11 +20,18 @@ impl Stats {
     pub fn run_loop(&self, shutdown: Receiver<()>) {
         let interval = Duration::from_secs(3);
         let mut next_tick = Instant::now() + interval;
+        let mut pending_tick = false;
 
         loop {
-            match shutdown.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
+            let timeout = if pending_tick {
+                Duration::ZERO
+            } else {
+                next_tick.saturating_duration_since(Instant::now())
+            };
+            match shutdown.recv_timeout(timeout) {
                 Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout) => {
+                    pending_tick = false;
                     let active = self.active_connections.load(Ordering::SeqCst);
                     let up = self.total_bytes_up.load(Ordering::SeqCst);
                     let down = self.total_bytes_down.load(Ordering::SeqCst);
@@ -36,11 +43,12 @@ impl Stats {
                         "{timestamp} [СТАТИСТИКА] Активных: {active} | Трафик: {total_mb:.2} МБ | ↓{down_mb:.2} МБ / ↑{up_mb:.2} МБ"
                     );
 
-                    next_tick += interval;
                     let now = Instant::now();
                     if next_tick <= now {
-                        // Go's ticker keeps at most one pending tick and drops the rest.
-                        next_tick = now;
+                        pending_tick = true;
+                        while next_tick <= now {
+                            next_tick += interval;
+                        }
                     }
                 }
             }
