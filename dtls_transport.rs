@@ -18,6 +18,7 @@ use crate::turn_client::{TurnError, TurnRelay};
 use crate::turn_session::TurnObfsConn;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
+const PING_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const RECEIVE_POLL: Duration = Duration::from_millis(50);
 
 static HANDSHAKE_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
@@ -97,14 +98,42 @@ impl DtlsIo {
         peer: SocketAddr,
         cancellation: &CancellationToken,
     ) -> Result<Arc<Self>, String> {
-        let permit = tokio::select! {
-            _ = cancellation.cancelled() => return Err("DTLS handshake cancelled".to_owned()),
-            result = handshake_semaphore().clone().acquire_owned() => {
-                result.map_err(|error| error.to_string())?
-            }
+        Self::connect_with_options(
+            transport, local_addr, peer, cancellation, true, HANDSHAKE_TIMEOUT,
+        ).await
+    }
+
+    pub async fn connect_ping(
+        transport: Arc<dyn DatagramIo>,
+        local_addr: SocketAddr,
+        peer: SocketAddr,
+        cancellation: &CancellationToken,
+    ) -> Result<Arc<Self>, String> {
+        Self::connect_with_options(
+            transport, local_addr, peer, cancellation, false, PING_HANDSHAKE_TIMEOUT,
+        ).await
+    }
+
+    async fn connect_with_options(
+        transport: Arc<dyn DatagramIo>,
+        local_addr: SocketAddr,
+        peer: SocketAddr,
+        cancellation: &CancellationToken,
+        limit_parallel_handshakes: bool,
+        handshake_timeout: Duration,
+    ) -> Result<Arc<Self>, String> {
+        let permit = if limit_parallel_handshakes {
+            Some(tokio::select! {
+                _ = cancellation.cancelled() => return Err("DTLS handshake cancelled".to_owned()),
+                result = handshake_semaphore().clone().acquire_owned() => {
+                    result.map_err(|error| error.to_string())?
+                }
+            })
+        } else {
+            None
         };
 
-        let config = Arc::new(new_session_dtls_config()?);
+        let config = Arc::new(crate::dtls_config::new_session_dtls_config_with_timeout(handshake_timeout)?);
         let (commands, command_rx) = mpsc::channel();
         let (incoming_tx, incoming) = mpsc::channel();
         let (handshake_tx, handshake_rx) = oneshot::channel();
@@ -141,7 +170,7 @@ impl DtlsIo {
                 connection.close();
                 return Err("DTLS handshake cancelled".to_owned());
             }
-            result = tokio::time::timeout(HANDSHAKE_TIMEOUT + Duration::from_secs(1), handshake_rx) => {
+            result = tokio::time::timeout(handshake_timeout, handshake_rx) => {
                 match result {
                     Ok(Ok(result)) => result,
                     Ok(Err(_)) => Err("DTLS driver stopped during handshake".to_owned()),
@@ -281,7 +310,7 @@ fn drive_dtls(
     command_rx: Receiver<DtlsCommand>,
     incoming_tx: Sender<Result<Vec<u8>, String>>,
     handshake_tx: oneshot::Sender<Result<(), String>>,
-    permit: tokio::sync::OwnedSemaphorePermit,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
 ) {
     let mut endpoint = Endpoint::new(local_addr, TransportProtocol::UDP, None);
     let mut handshake_tx = Some(handshake_tx);
@@ -305,7 +334,7 @@ fn drive_dtls(
     }
 
     let mut handshake_complete = false;
-    let mut handshake_permit = Some(permit);
+    let mut handshake_permit = permit;
     let mut buffer = vec![0u8; 2048];
 
     loop {

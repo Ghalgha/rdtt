@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::io::Write;
 
 
@@ -70,8 +70,8 @@ impl SessionLiveness {
 
 pub struct LivenessPlanner {
     liveness: std::sync::Arc<SessionLiveness>,
-    last_tick_ms: i64,
-    next_keepalive_ms: i64,
+    last_tick: Instant,
+    next_keepalive: Instant,
     was_sleeping: bool,
 }
 
@@ -84,15 +84,15 @@ pub struct LivenessStep {
 }
 
 impl LivenessPlanner {
-    pub fn new(liveness: SessionLiveness, now_ms: i64) -> Self {
-        Self::new_arc(std::sync::Arc::new(liveness), now_ms)
+    pub fn new(liveness: SessionLiveness, now: Instant) -> Self {
+        Self::new_arc(std::sync::Arc::new(liveness), now)
     }
 
-    pub fn new_arc(liveness: std::sync::Arc<SessionLiveness>, now_ms: i64) -> Self {
+    pub fn new_arc(liveness: std::sync::Arc<SessionLiveness>, now: Instant) -> Self {
         Self {
             liveness,
-            last_tick_ms: now_ms,
-            next_keepalive_ms: now_ms + KEEPALIVE_INTERVAL.as_millis() as i64,
+            last_tick: now,
+            next_keepalive: now + KEEPALIVE_INTERVAL,
             was_sleeping: false,
         }
     }
@@ -101,31 +101,31 @@ impl LivenessPlanner {
         self.liveness.as_ref()
     }
 
-    pub fn step(&mut self, now_ms: i64, sleeping: bool) -> LivenessStep {
+    pub fn step(&mut self, now: Instant, wall_now_ms: i64, sleeping: bool) -> LivenessStep {
         let (timeout, interval) = if sleeping {
             (LIVENESS_TIMEOUT_SLEEP, KEEPALIVE_INTERVAL_SLEEP)
         } else {
             (LIVENESS_TIMEOUT, KEEPALIVE_INTERVAL)
         };
-        let froze = now_ms.saturating_sub(self.last_tick_ms) > LIVENESS_FREEZE_GAP.as_millis() as i64;
+        let froze = now.saturating_duration_since(self.last_tick) > LIVENESS_FREEZE_GAP;
         let screen_on = self.was_sleeping && !sleeping;
-        self.last_tick_ms = now_ms;
+        self.last_tick = now;
         self.was_sleeping = sleeping;
 
         let mut step = LivenessStep::default();
         if froze || screen_on {
-            self.liveness.grace(now_ms, timeout);
-            self.next_keepalive_ms = now_ms;
+            self.liveness.grace(wall_now_ms, timeout);
+            self.next_keepalive = now;
             step.woke = true;
         }
 
-        (step.silent, step.dead) = self.liveness.silent_for(now_ms, timeout);
+        (step.silent, step.dead) = self.liveness.silent_for(wall_now_ms, timeout);
         if step.dead {
             return step;
         }
-        if now_ms >= self.next_keepalive_ms {
+        if now >= self.next_keepalive {
             step.send_keepalive = true;
-            self.next_keepalive_ms = now_ms + interval.as_millis() as i64;
+            self.next_keepalive = now + interval;
         }
         step
     }
@@ -139,6 +139,7 @@ mod tests {
     struct Sim {
         now: i64,
         start: i64,
+        monotonic_start: Instant,
         planner: LivenessPlanner,
         sent: Vec<i64>,
     }
@@ -150,10 +151,12 @@ mod tests {
 
         fn new_shared(shared: &'static AtomicBool) -> Self {
             let now = 1_000_000_000i64;
+            let monotonic_start = Instant::now();
             Self {
                 now,
                 start: now,
-                planner: LivenessPlanner::new(SessionLiveness::new_shared(now, shared), now),
+                monotonic_start,
+                planner: LivenessPlanner::new(SessionLiveness::new_shared(now, shared), monotonic_start),
                 sent: Vec::new(),
             }
         }
@@ -162,7 +165,8 @@ mod tests {
             let end = self.now + duration.as_millis() as i64;
             while self.now < end {
                 self.now += LIVENESS_TICK.as_millis() as i64;
-                let step = self.planner.step(self.now, sleeping);
+                let monotonic_now = self.monotonic_start + Duration::from_millis((self.now - self.start) as u64);
+                let step = self.planner.step(monotonic_now, self.now, sleeping);
                 if step.dead {
                     return Some(Duration::from_millis((self.now - self.start) as u64));
                 }

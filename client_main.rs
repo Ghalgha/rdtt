@@ -326,7 +326,7 @@ pub async fn run_ping(
         } else {
             Arc::new(RawTurnDatagram::new(session.relay_arc())) as Arc<dyn DatagramIo>
         };
-        let dtls = DtlsIo::connect(
+        let dtls = DtlsIo::connect_ping(
             transport,
             session.relay().local_addr(),
             peer,

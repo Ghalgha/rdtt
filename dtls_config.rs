@@ -9,6 +9,10 @@ use rtci_dtls::{
 };
 
 pub fn new_session_dtls_config() -> Result<HandshakeConfig, String> {
+    new_session_dtls_config_with_timeout(Duration::from_secs(20))
+}
+
+pub fn new_session_dtls_config_with_timeout(timeout: Duration) -> Result<HandshakeConfig, String> {
     let provider: Arc<dyn RTCCryptoProvider> =
         default_provider().map_err(|error| error.to_string())?;
     let certificate = Certificate::generate_self_signed(
@@ -25,7 +29,7 @@ pub fn new_session_dtls_config() -> Result<HandshakeConfig, String> {
         ])
         .with_extended_master_secret(ExtendedMasterSecretType::Require)
         .with_flight_interval(Duration::from_millis(500))
-        .with_handshake_timeout(Some(Duration::from_secs(20)))
+        .with_handshake_timeout(Some(timeout))
         .with_mtu(1100)
         .with_connection_id(Some(0))
         .with_insecure_skip_verify(true)

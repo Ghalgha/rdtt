@@ -4,7 +4,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rand::RngCore;
+use rand::Rng;
 use tokio::sync::mpsc as async_mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -230,6 +230,9 @@ where
         counted: false,
     };
 
+    stats.active_connections.fetch_add(1, Ordering::SeqCst);
+    cleanup.counted = true;
+
     let mut config_delivered = false;
     let mut protocol_conn = ProtocolAdapter {
         inner: Arc::clone(&active_conn),
@@ -279,8 +282,6 @@ where
         crate::creds_teams_store::confirm_teams_stored(credentials::cache_id(stream_id));
     }
 
-    stats.active_connections.fetch_add(1, Ordering::SeqCst);
-    cleanup.counted = true;
     let slot = Arc::new(WorkerSlot::new(
         session_id,
         WORKER_SEND_BUFFER,
@@ -309,13 +310,13 @@ where
     let keepalive_thread = thread::Builder::new()
         .name(format!("session-keepalive-{session_id}"))
         .spawn(move || {
-            let mut planner = LivenessPlanner::new_arc(keepalive_liveness, unix_millis());
+            let mut planner = LivenessPlanner::new_arc(keepalive_liveness, Instant::now());
             while !keepalive_cancel.is_cancelled() {
                 thread::sleep(LIVENESS_TICK);
                 if keepalive_cancel.is_cancelled() {
                     return;
                 }
-                let step = planner.step(unix_millis(), LOW_POWER_MODE.load(Ordering::SeqCst));
+                let step = planner.step(Instant::now(), unix_millis(), LOW_POWER_MODE.load(Ordering::SeqCst));
                 if step.dead {
                     report_session_error(
                         &keepalive_error,
@@ -329,7 +330,7 @@ where
                 }
                 let mut random = [0u8; 1];
                 let _ = rand::rngs::OsRng.try_fill_bytes(&mut random);
-                let size = 25 + usize::from(random[0] % 20);
+                let size = 25 + rand::thread_rng().gen_range(0..20);
                 let mut packet = vec![0xFF; size];
                 packet[1..17].copy_from_slice(&device_id_bytes);
                 let _ = keepalive_slot.prio_ch.try_send(packet);
