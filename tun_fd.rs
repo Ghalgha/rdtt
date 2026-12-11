@@ -1,9 +1,12 @@
+use nix::sys::socket::{
+    accept, bind, listen, socket, AddressFamily, Backlog, SockFlag, SockType, UnixAddr,
+};
 use nix::sys::socket::{recvmsg, ControlMessageOwned, MsgFlags};
 use std::fs::{self, File};
 use std::io::{self, IoSliceMut};
-use std::path::PathBuf;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
 
 struct UnixSocketPathCleanup(PathBuf);
 
@@ -15,6 +18,41 @@ impl Drop for UnixSocketPathCleanup {
 
 pub fn recv_tun_fd(sock_path: &str) -> io::Result<File> {
     crate::raw_diagf!("recvTunFD: listen unix {:?}", sock_path);
+
+    if let Some(name) = sock_path.strip_prefix('@') {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let address = UnixAddr::new_abstract(name.as_bytes()).map_err(nix_error)?;
+            let listener = socket(
+                AddressFamily::Unix,
+                SockType::Stream,
+                SockFlag::empty(),
+                None,
+            )
+            .map_err(nix_error)?;
+            bind(listener.as_raw_fd(), &address).map_err(|error| {
+                crate::raw_diagf!("recvTunFD: ListenUnix FAILED: {error}");
+                nix_error(error)
+            })?;
+            listen(&listener, Backlog::MAXCONN).map_err(nix_error)?;
+            crate::raw_diagf!("recvTunFD: listening, waiting for Android to connect...");
+            let fd = accept(listener.as_raw_fd()).map_err(|error| {
+                crate::raw_diagf!("recvTunFD: AcceptUnix FAILED: {error}");
+                nix_error(error)
+            })?;
+            let stream = unsafe { UnixStream::from_raw_fd(fd) };
+            return recv_tun_fd_from_stream(stream);
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let _ = name;
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "abstract Unix sockets are only supported on Linux and Android",
+            ));
+        }
+    }
+
     let listener = UnixListener::bind(sock_path).map_err(|error| {
         crate::raw_diagf!("recvTunFD: ListenUnix FAILED: {error}");
         io::Error::new(error.kind(), format!("tun-fd-sock listen: {error}"))
@@ -28,32 +66,11 @@ pub fn recv_tun_fd(sock_path: &str) -> io::Result<File> {
     recv_tun_fd_from_stream(stream)
 }
 
-pub fn recv_tun_fd_timeout(sock_path: &str, timeout: std::time::Duration) -> io::Result<File> {
-    crate::raw_diagf!("recvTunFD: listen unix {:?} (timeout {:?})", sock_path, timeout);
-    let listener = UnixListener::bind(sock_path).map_err(|error| {
-        crate::raw_diagf!("recvTunFD: ListenUnix FAILED: {error}");
-        io::Error::new(error.kind(), format!("tun-fd-sock listen: {error}"))
-    })?;
-    let _socket_path_cleanup = UnixSocketPathCleanup(PathBuf::from(sock_path));
-    listener.set_nonblocking(true)?;
-    let deadline = std::time::Instant::now() + timeout;
-    let (stream, _) = loop {
-        match listener.accept() {
-            Ok(value) => break value,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                if std::time::Instant::now() >= deadline {
-                    return Err(io::Error::new(io::ErrorKind::TimedOut, "tun-fd-sock accept timeout"));
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            Err(error) => return Err(error),
-        }
-    };
-    stream.set_read_timeout(Some(timeout))?;
-    recv_tun_fd_from_stream(stream)
+fn nix_error(error: nix::errno::Errno) -> io::Error {
+    io::Error::from_raw_os_error(error as i32)
 }
 
-fn recv_tun_fd_from_stream(stream: std::os::unix::net::UnixStream) -> io::Result<File> {
+fn recv_tun_fd_from_stream(stream: UnixStream) -> io::Result<File> {
     crate::raw_diagf!("recvTunFD: accept OK, waiting for SCM_RIGHTS...");
     let mut payload = [0u8; 4];
     let mut iov = [IoSliceMut::new(&mut payload)];
