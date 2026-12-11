@@ -209,6 +209,12 @@ pub async fn run_socks5_server(
         .await
         .map_err(|error| format!("WireGuard device startup: {error}"))?;
 
+    let addresses = cfg.addresses.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ");
+    socks_log_print(&format!(
+        "[SOCKS] WireGuard поднят: адрес [{}], сервер {}",
+        addresses, cfg.endpoint
+    ));
+
     let (netstack, netstack_stop, netstack_thread) = crate::socks_netstack::spawn(
         cfg.addresses.clone(),
         cfg.dns.clone(),
@@ -498,7 +504,7 @@ fn normalize_ipv4_mapped(address: IpAddr) -> IpAddr {
 }
 
 fn socks_log_print(message: &str) {
-    let timestamp = Local::now().format("%Y/%m/%d %H:%M:%S%.6f");
+    let timestamp = Local::now().format("%Y/%m/%d %H:%M:%S");
     eprintln!("{timestamp} {message}");
 }
 
