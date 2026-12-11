@@ -131,37 +131,27 @@ android {
     }
 }
 
-tasks.register<Exec>("buildNativeLibs") {
-    group = "build"
-    description = "Build Go client binaries for Android ABIs and copy them into app/src/main/jniLibs"
-    workingDir = rootDir
-    commandLine("bash", rootDir.resolve("scripts/build-native-libs.sh").absolutePath)
-    environment(
-        "TARGET_ABIS",
-        providers.gradleProperty("targetAbis").orNull?.replace(',', ' ')
-            ?: "arm64-v8a armeabi-v7a x86_64",
-    )
-}
-
 tasks.register<Exec>("buildServerAsset") {
     group = "build"
-    description = "Build Linux server binary and copy it into app assets"
+    description = "Build the Rust Linux server binary and copy it into app assets"
     workingDir = rootDir
-    environment("GOOS", "linux")
-    environment("GOARCH", "amd64")
-    environment("CGO_ENABLED", "0")
     commandLine(
-        "go",
+        "cargo",
         "build",
-        "-trimpath",
-        "-o",
-        rootDir.resolve("app/src/main/assets/server").absolutePath,
-        "./server",
+        "--release",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--bin",
+        "rdtt-server",
     )
+    doLast {
+        val serverBinary = rootProject.file("target/x86_64-unknown-linux-gnu/release/rdtt-server")
+        val serverAsset = rootProject.file("app/src/main/assets/server")
+        serverBinary.copyTo(serverAsset, overwrite = true)
+    }
 }
 
 tasks.named("preBuild").configure {
-    dependsOn("buildNativeLibs")
     dependsOn("buildServerAsset")
 }
 

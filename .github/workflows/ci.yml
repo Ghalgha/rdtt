@@ -37,7 +37,7 @@ jobs:
         run: cargo test --all-targets
 
   android:
-    name: Android Kotlin compilation
+    name: Android APK build
     runs-on: ubuntu-latest
     steps:
       - name: Configure Git for SHA-256 repository
@@ -47,6 +47,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.ref }}
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -63,7 +66,5 @@ jobs:
       - name: Cache Gradle dependencies and build outputs
         uses: gradle/actions/setup-gradle@v4
 
-      # Native Go build tasks are not part of this Rust migration checkout.
-      # This job validates the Android/Kotlin source compilation only.
-      - name: Compile Android Kotlin sources
-        run: bash ./gradlew :app:compileDebugKotlin -x :app:buildNativeLibs -x :app:buildServerAsset --build-cache --no-daemon --stacktrace
+      - name: Build Android APK
+        run: bash ./gradlew :app:assembleDebug --build-cache --no-daemon --stacktrace
