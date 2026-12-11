@@ -146,6 +146,7 @@ impl WgQuickConfig {
     }
 }
 
+use chrono::Local;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -226,8 +227,7 @@ pub async fn run_socks5_server(
         }
     };
 
-    eprintln!("[SOCKS] WireGuard userspace поднят: {endpoint}");
-    eprintln!("[SOCKS] listening {listen_addr}");
+    socks_log_print(&format!("[SOCKS] listening {listen_addr}"));
 
     let serve_result = loop {
         tokio::select! {
@@ -248,7 +248,7 @@ pub async fn run_socks5_server(
                             ).await {
                                 let message = format!("[ERR] socks: Failed to handle request: {error}");
                                 if !is_benign_socks_noise(&message) {
-                                    eprintln!("{message}");
+                                    socks_log_print(&message);
                                 }
                             }
                         });
@@ -497,8 +497,13 @@ fn normalize_ipv4_mapped(address: IpAddr) -> IpAddr {
     }
 }
 
+fn socks_log_print(message: &str) {
+    let timestamp = Local::now().format("%Y/%m/%d %H:%M:%S%.6f");
+    eprintln!("{timestamp} {message}");
+}
+
 fn is_benign_socks_noise(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
+    let lower = message.to_lowercase();
     if lower.contains("blocked by rules") || lower.contains("ipv6") {
         return true;
     }
