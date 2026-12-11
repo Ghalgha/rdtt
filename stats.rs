@@ -38,7 +38,7 @@ impl Stats {
                     let total_mb = (up + down) as f64 / (1024.0 * 1024.0);
                     let up_mb = up as f64 / (1024.0 * 1024.0);
                     let down_mb = down as f64 / (1024.0 * 1024.0);
-                    let timestamp = chrono::Local::now().format("%Y/%m/%d %H:%M:%S%.6f");
+                    let timestamp = chrono::Local::now().format("%Y/%m/%d %H:%M:%S");
                     eprintln!(
                         "{timestamp} [СТАТИСТИКА] Активных: {active} | Трафик: {total_mb:.2} МБ | ↓{down_mb:.2} МБ / ↑{up_mb:.2} МБ"
                     );
