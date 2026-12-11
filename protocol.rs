@@ -70,7 +70,7 @@ pub fn request_raw_config<C: ProtocolConn>(
     let mtu = std::str::from_utf8(mtu_text)
         .map_err(|_| format!("некорректный MTU в RAWCONF: {}", go_quote_bytes(mtu_text)))?
         .parse::<isize>()
-        .map_err(|_| format!("некорректный MTU в RAWCONF: {:?}", String::from_utf8_lossy(mtu_text)))?;
+        .map_err(|_| format!("некорректный MTU в RAWCONF: {}", go_quote_bytes(mtu_text)))?;
     Ok((ip, dns, mtu))
 }
 
