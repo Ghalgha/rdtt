@@ -193,7 +193,7 @@ fn read_teams_store_locked(path: Option<&Path>) -> BTreeMap<String, TeamsStored>
         return BTreeMap::new();
     };
     let Ok(raw) = fs::read(path) else {
-        return HashMap::new();
+        return BTreeMap::new();
     };
     serde_json::from_slice(&raw).unwrap_or_default()
 }
