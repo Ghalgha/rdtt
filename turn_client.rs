@@ -163,6 +163,15 @@ impl TurnClient {
         self.perform_transaction_until_cancelled(message, ignore_result, None, None)
     }
 
+    fn perform_transaction_until(
+        self: &Arc<Self>,
+        message: Message,
+        ignore_result: bool,
+        deadline: Option<Instant>,
+    ) -> Result<TransactionResult, TurnError> {
+        self.perform_transaction_until_cancelled(message, ignore_result, deadline, None)
+    }
+
     fn perform_transaction_until_cancelled(
         self: &Arc<Self>,
         message: Message,
