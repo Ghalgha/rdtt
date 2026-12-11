@@ -23,7 +23,7 @@ pub fn request_config<C: ProtocolConn>(
             b"wrong_password" => "неверный пароль подключения".to_string(),
             b"expired" => "срок действия пароля истёк".to_string(),
             b"device_mismatch" => "пароль привязан к другому устройству".to_string(),
-            _ => format!("доступ запрещён ({})", String::from_utf8_lossy(reason)),
+            _ => format!("доступ запрещён ({})", go_bytes_text(reason)),
         };
         return Err(format!("FATAL_AUTH: {message}"));
     }
@@ -63,17 +63,25 @@ pub fn request_raw_config<C: ProtocolConn>(
     let mut parts = raw.split(|byte| *byte == b'|');
     let ip = trim_go_space(parts.next().unwrap_or_default()).to_vec();
     let dns = trim_go_space(parts.next().unwrap_or_default()).to_vec();
-    let mtu_text = trim_go_space(parts.next().unwrap_or_default());
+    let mtu_part = parts.next().unwrap_or_default();
+    let mtu_text = trim_go_space(mtu_part);
     if parts.next().is_some() {
         return Err(format!("некорректный формат RAWCONF: {}", go_quote_bytes(response)));
     }
     let mtu = std::str::from_utf8(mtu_text)
-        .map_err(|_| format!("некорректный MTU в RAWCONF: {}", go_quote_bytes(mtu_text)))?
+        .map_err(|_| format!("некорректный MTU в RAWCONF: {}", go_quote_bytes(mtu_part)))?
         .parse::<isize>()
-        .map_err(|_| format!("некорректный MTU в RAWCONF: {}", go_quote_bytes(mtu_text)))?;
+        .map_err(|_| format!("некорректный MTU в RAWCONF: {}", go_quote_bytes(mtu_part)))?;
     Ok((ip, dns, mtu))
 }
 
+
+fn go_bytes_text(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(value) => value.to_string(),
+        Err(_) => go_quote_bytes(bytes),
+    }
+}
 
 fn go_quote_bytes(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
@@ -86,26 +94,7 @@ fn go_quote_bytes(bytes: &[u8]) -> String {
         match std::str::from_utf8(remaining) {
             Ok(valid) => {
                 for character in valid.chars() {
-                    match character {
-                        '"' => quoted.push_str("\\\""),
-                        '\\' => quoted.push_str("\\\\"),
-                        '\u{0007}' => quoted.push_str("\\a"),
-                        '\u{0008}' => quoted.push_str("\\b"),
-                        '\u{000C}' => quoted.push_str("\\f"),
-                        '\n' => quoted.push_str("\\n"),
-                        '\r' => quoted.push_str("\\r"),
-                        '\t' => quoted.push_str("\\t"),
-                        '\u{000B}' => quoted.push_str("\\v"),
-                        character if character.is_control() || character == '\u{2028}' || character == '\u{2029}' => {
-                            let code = character as u32;
-                            if code <= 0xFFFF {
-                                let _ = write!(quoted, "\\u{code:04x}");
-                            } else {
-                                let _ = write!(quoted, "\\U{code:08x}");
-                            }
-                        }
-                        character => quoted.push(character),
-                    }
+                    go_quote_char(&mut quoted, character);
                 }
                 break;
             }
@@ -114,26 +103,7 @@ fn go_quote_bytes(bytes: &[u8]) -> String {
                 if valid_len > 0 {
                     let valid = std::str::from_utf8(&remaining[..valid_len]).unwrap();
                     for character in valid.chars() {
-                        match character {
-                            '"' => quoted.push_str("\\\""),
-                            '\\' => quoted.push_str("\\\\"),
-                            '\u{0007}' => quoted.push_str("\\a"),
-                            '\u{0008}' => quoted.push_str("\\b"),
-                            '\u{000C}' => quoted.push_str("\\f"),
-                            '\n' => quoted.push_str("\\n"),
-                            '\r' => quoted.push_str("\\r"),
-                            '\t' => quoted.push_str("\\t"),
-                            '\u{000B}' => quoted.push_str("\\v"),
-                            character if character.is_control() || character == '\u{2028}' || character == '\u{2029}' => {
-                                let code = character as u32;
-                                if code <= 0xFFFF {
-                                    let _ = write!(quoted, "\\u{code:04x}");
-                                } else {
-                                    let _ = write!(quoted, "\\U{code:08x}");
-                                }
-                            }
-                            character => quoted.push(character),
-                        }
+                        go_quote_char(&mut quoted, character);
                     }
                 }
                 let invalid = &remaining[valid_len..];
@@ -148,6 +118,34 @@ fn go_quote_bytes(bytes: &[u8]) -> String {
 
     quoted.push('"');
     quoted
+}
+
+fn go_quote_char(quoted: &mut String, character: char) {
+    use std::fmt::Write as _;
+
+    match character {
+        '"' => quoted.push_str("\\\""),
+        '\\' => quoted.push_str("\\\\"),
+        '\u{0007}' => quoted.push_str("\\a"),
+        '\u{0008}' => quoted.push_str("\\b"),
+        '\u{000C}' => quoted.push_str("\\f"),
+        '\n' => quoted.push_str("\\n"),
+        '\r' => quoted.push_str("\\r"),
+        '\t' => quoted.push_str("\\t"),
+        '\u{000B}' => quoted.push_str("\\v"),
+        character if character.is_ascii_control() => {
+            let _ = write!(quoted, "\\x{:02x}", character as u32);
+        }
+        character if character.is_control() || character == '\u{2028}' || character == '\u{2029}' => {
+            let code = character as u32;
+            if code <= 0xFFFF {
+                let _ = write!(quoted, "\\u{code:04x}");
+            } else {
+                let _ = write!(quoted, "\\U{code:08x}");
+            }
+        }
+        character => quoted.push(character),
+    }
 }
 
 fn trim_go_space(mut bytes: &[u8]) -> &[u8] {
