@@ -469,7 +469,7 @@ fn run(
                     }
 
                     if has_v6 {
-                        match dns_socket.start_query(interface.context(), &name, DnsQueryType::AAAA) {
+                        match dns_socket.start_query(interface.context(), &name, DnsQueryType::Aaaa) {
                             Ok(handle) => handles.push((handle, false)),
                             Err(_) => had_error = true,
                         }
