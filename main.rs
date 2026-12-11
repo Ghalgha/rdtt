@@ -7,6 +7,7 @@ use rdtt::{
     turn_endpoint::{self, TurnParams},
 };
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::net::SocketAddr;
 use std::sync::atomic::AtomicI32;
 use std::sync::{Arc, mpsc as std_mpsc};
@@ -38,7 +39,13 @@ impl Args {
         let mut result = Self::default();
         let mut args = std::env::args().skip(1);
         while let Some(raw) = args.next() {
-            let name = raw.trim_start_matches('-');
+            if raw == "--" || raw == "-" || !raw.starts_with('-') {
+                break;
+            }
+            let mut name = &raw[1..];
+            if let Some(rest) = name.strip_prefix('-') {
+                name = rest;
+            }
             if name.is_empty() {
                 return Err(format!("invalid argument {raw:?}"));
             }
@@ -66,8 +73,8 @@ impl Args {
     fn boolean(&self, key: &str, default: bool) -> Result<bool, String> {
         match self.values.get(key).map(String::as_str) {
             None => Ok(default),
-            Some("true" | "1") => Ok(true),
-            Some("false" | "0") => Ok(false),
+            Some("1" | "t" | "T" | "true" | "TRUE" | "True") => Ok(true),
+            Some("0" | "f" | "F" | "false" | "FALSE" | "False") => Ok(false),
             Some(value) => Err(format!("invalid boolean -{key}={value}")),
         }
     }
@@ -75,6 +82,34 @@ impl Args {
     fn number<T: std::str::FromStr>(&self, key: &str, default: &str) -> Result<T, String> {
         self.get(key, default).parse().map_err(|_| format!("invalid -{key} value"))
     }
+}
+
+fn add_default_wireguard_mtu(config: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(config);
+    if text.contains("MTU =") {
+        return config.to_vec();
+    }
+
+    let mut lines = Vec::new();
+    for line in text.split('\n') {
+        lines.push(line);
+        if line.trim() == "[Interface]" {
+            lines.push("MTU = 1280");
+        }
+    }
+    lines.join("\n").into_bytes()
+}
+
+fn write_wireguard_config(contents: &[u8]) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open("wg-turn.conf")?;
+    file.write_all(contents)
 }
 
 fn usage() {
@@ -129,19 +164,27 @@ async fn run() -> Result<(), String> {
                     eprintln!("[КЛИЕНТ] Не удалось подписаться на SIGTERM: {error}");
                     let _ = tokio::signal::ctrl_c().await;
                     signal_cancel.cancel();
-                    return;
+                    let _ = tokio::signal::ctrl_c().await;
+                    std::process::exit(1);
                 }
             };
             tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = terminate.recv() => {}
+                _ = tokio::signal::ctrl_c() => eprintln!("[КЛИЕНТ] Сигнал SIGINT, завершаю..."),
+                _ = terminate.recv() => eprintln!("[КЛИЕНТ] Сигнал SIGTERM, завершаю..."),
+            }
+            signal_cancel.cancel();
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => eprintln!("[КЛИЕНТ] Повторный SIGINT, принудительный выход"),
+                _ = terminate.recv() => eprintln!("[КЛИЕНТ] Повторный SIGTERM, принудительный выход"),
             }
         }
         #[cfg(not(unix))]
         {
             let _ = tokio::signal::ctrl_c().await;
+            signal_cancel.cancel();
+            let _ = tokio::signal::ctrl_c().await;
         }
-        signal_cancel.cancel();
+        std::process::exit(1);
     });
 
     let active_mode = match args.get("mode", "vpn").trim().to_ascii_lowercase().as_str() {
@@ -406,10 +449,11 @@ async fn run() -> Result<(), String> {
             return;
         }
 
-        println!("{}", String::from_utf8_lossy(&config));
-        let mut config_file = config.clone();
+        let final_config = add_default_wireguard_mtu(&config);
+        println!("{}", String::from_utf8_lossy(&final_config));
+        let mut config_file = final_config.clone();
         config_file.push(b'\n');
-        if let Err(error) = std::fs::write("wg-turn.conf", config_file) {
+        if let Err(error) = write_wireguard_config(&config_file) {
             eprintln!("[КОНФИГ] Ошибка сохранения: {error}");
         } else {
             eprintln!("[КОНФИГ] Сохранён в wg-turn.conf");
@@ -417,7 +461,7 @@ async fn run() -> Result<(), String> {
 
         if socks_mode {
             if let Err(error) = rdtt::socks_wg::run_socks5_server(
-                &String::from_utf8_lossy(&config),
+                &String::from_utf8_lossy(&final_config),
                 &socks_addr,
                 socks_auth,
                 &socks_user,
@@ -428,6 +472,10 @@ async fn run() -> Result<(), String> {
             }
         }
     });
+
+    if auth_mode == rdtt::vk_account::VK_AUTH_MODE_TEAMS {
+        creds_teams_store::enable_teams_use_tracking();
+    }
 
     let pause_flag = stdin_pause;
     let mut groups = JoinSet::new();
