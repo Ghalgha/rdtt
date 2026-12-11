@@ -159,7 +159,10 @@ pub fn doh_endpoint_label(endpoint: &str) -> String {
     } { return host; }
     let Ok(url) = Url::parse(endpoint) else { return endpoint.to_string(); };
     let host = url.host_str().unwrap_or("");
-    let path = url.path().trim_matches('/');
+    let decoded_path = decode_doh_path(url.path())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_else(|| url.path().to_owned());
+    let path = decoded_path.trim_matches('/');
     if !path.is_empty() && path != "dns-query" { format!("{host}/{path}") } else { host.to_string() }
 }
 
