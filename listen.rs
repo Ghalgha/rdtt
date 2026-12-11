@@ -6,7 +6,7 @@ pub const SOCKET_BUF_SIZE: usize = 625 * 1024;
 
 pub fn listen_udp(addr: &str) -> io::Result<UdpSocket> {
     let addresses = addr.to_socket_addrs()?;
-    let mut last_error = None;
+    let mut first_error = None;
     for address in addresses {
         let domain = if address.is_ipv4() { Domain::IPV4 } else { Domain::IPV6 };
         let result = (|| {
@@ -17,10 +17,12 @@ pub fn listen_udp(addr: &str) -> io::Result<UdpSocket> {
         })();
         match result {
             Ok(socket) => return Ok(socket),
-            Err(error) => last_error = Some(error),
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
         }
     }
-    Err(last_error.unwrap_or_else(|| {
+    Err(first_error.unwrap_or_else(|| {
         io::Error::new(io::ErrorKind::AddrNotAvailable, "no address resolved")
     }))
 }
