@@ -3,6 +3,7 @@ use crate::doh::{
     go_dns_label, go_dns_servers_for_arg, go_dns_servers_for_preset,
     go_doh_endpoints_for_arg,
 };
+use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -14,6 +15,7 @@ pub const DNS_UDP_TIMEOUT: Duration = Duration::from_millis(1500);
 pub const DNS_TCP_TIMEOUT: Duration = Duration::from_millis(2500);
 pub const DNS_DOH_TIMEOUT: Duration = Duration::from_secs(4);
 pub const DNS_FAIL_COOLDOWN: Duration = Duration::from_secs(30);
+const DNS_IO_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Debug)]
 pub struct DnsUpstream {
@@ -38,6 +40,7 @@ pub struct DnsChain {
     pub label: String,
     pub upstreams: Vec<DnsUpstream>,
     state: Mutex<ChainState>,
+    doh_clients: Mutex<HashMap<String, (Arc<wreq::Client>, String)>>,
 }
 
 impl DnsChain {
@@ -45,7 +48,7 @@ impl DnsChain {
         let n = upstreams.len();
         Self { label: label.into(), upstreams, state: Mutex::new(ChainState {
             failed_until: vec![None; n], announced: vec![false; n],
-        }) }
+        }), doh_clients: Mutex::new(HashMap::new()) }
     }
 
     pub fn order(&self, now: Instant) -> Vec<usize> {
@@ -69,7 +72,7 @@ impl DnsChain {
         state.failed_until[i] = Some(Instant::now() + DNS_FAIL_COOLDOWN);
         state.announced[i] = false;
         drop(state);
-        if first { eprintln!("[DNS] {} не отвечает ({}) — пробуем следующий", self.upstreams[i].label(), short_dns_err(err)); }
+        if first { eprintln!("[DNS] {} не отвечает ({}) — пробуем следующий", self.upstreams[i].label(), short_dns_err(&io::Error::new(err.kind(), err))); }
     }
 
     fn mark_ok(&self, i: usize) {
@@ -96,13 +99,19 @@ impl DnsChain {
             if cancellation.is_cancelled() {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled"));
             }
-            let result = exchange(&self.upstreams[i], cancellation, query).and_then(|reply| {
+            let result = self.exchange(&self.upstreams[i], cancellation, query).and_then(|reply| {
                 validate_dns_reply(query, &reply)?;
                 Ok(reply)
             });
             match result {
                 Ok(reply) => { self.mark_ok(i); return Ok(reply); }
-                Err(err) => { self.mark_failed(i, &err.to_string()); last_error = Some(err); }
+                Err(err) => {
+                    if cancellation.is_cancelled() {
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled"));
+                    }
+                    self.mark_failed(i, &err.to_string());
+                    last_error = Some(err);
+                }
             }
         }
         Err(io::Error::new(io::ErrorKind::Other,
@@ -144,15 +153,26 @@ fn udp_exchange(addr: &str, cancellation: &CancellationToken, query: &[u8]) -> i
     let bind = if target.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
     let socket = UdpSocket::bind(bind)?;
     socket.connect(target)?;
-    socket.set_read_timeout(Some(DNS_UDP_TIMEOUT))?;
-    socket.set_write_timeout(Some(DNS_UDP_TIMEOUT))?;
+    socket.set_read_timeout(Some(DNS_IO_POLL_INTERVAL))?;
+    socket.set_write_timeout(Some(DNS_IO_POLL_INTERVAL))?;
     socket.send(query)?;
     let deadline = Instant::now() + DNS_UDP_TIMEOUT;
     let mut buffer = [0u8; 4096];
     loop {
-        let n = socket.recv(&mut buffer)?;
-        if n >= 2 && buffer[0] == query[0] && buffer[1] == query[1] { return Ok(buffer[..n].to_vec()); }
-        if Instant::now() >= deadline { return Err(io::Error::new(io::ErrorKind::TimedOut, "DNS UDP timeout")); }
+        if cancellation.is_cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled"));
+        }
+        match socket.recv(&mut buffer) {
+            Ok(n) if n >= 2 && buffer[0] == query[0] && buffer[1] == query[1] => {
+                return Ok(buffer[..n].to_vec());
+            }
+            Ok(_) => {}
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+            Err(error) => return Err(error),
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "DNS UDP timeout"));
+        }
     }
 }
 
@@ -183,79 +203,168 @@ fn tcp_exchange(addr: &str, cancellation: &CancellationToken, query: &[u8]) -> i
     let target = resolve_socket(addr, cancellation)?;
     if cancellation.is_cancelled() { return Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled")); }
     let mut stream = tcp_connect_cancellable(target, cancellation)?;
-    stream.set_read_timeout(Some(DNS_TCP_TIMEOUT))?;
-    stream.set_write_timeout(Some(DNS_TCP_TIMEOUT))?;
-    stream.write_all(&frame_dns_for_tcp(query))?;
+    stream.set_read_timeout(Some(DNS_IO_POLL_INTERVAL))?;
+    stream.set_write_timeout(Some(DNS_IO_POLL_INTERVAL))?;
+    let deadline = Instant::now() + DNS_TCP_TIMEOUT;
+    write_all_cancellable(&mut stream, &frame_dns_for_tcp(query), cancellation, deadline)?;
     let mut length = [0u8; 2];
-    stream.read_exact(&mut length)?;
+    read_exact_cancellable(&mut stream, &mut length, cancellation, deadline)?;
     let mut response = vec![0u8; u16::from_be_bytes(length) as usize];
-    stream.read_exact(&mut response)?;
+    read_exact_cancellable(&mut stream, &mut response, cancellation, deadline)?;
     Ok(response)
 }
 
-fn exchange(upstream: &DnsUpstream, cancellation: &CancellationToken, query: &[u8]) -> io::Result<Vec<u8>> {
-    if cancellation.is_cancelled() { return Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled")); }
-    if upstream.kind == "doh" { return doh_exchange(&upstream.addr, cancellation, query); }
-    let reply = udp_exchange(&upstream.addr, cancellation, query)?;
-    if reply.len() > 2 && reply[2] & 0x02 != 0 { return tcp_exchange(&upstream.addr, cancellation, query); }
-    Ok(reply)
+fn check_dns_io(cancellation: &CancellationToken, deadline: Instant) -> io::Result<()> {
+    if cancellation.is_cancelled() {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled"));
+    }
+    if Instant::now() >= deadline {
+        return Err(io::Error::new(io::ErrorKind::TimedOut, "DNS TCP timeout"));
+    }
+    Ok(())
 }
 
-fn doh_exchange(endpoint: &str, cancellation: &CancellationToken, query: &[u8]) -> io::Result<Vec<u8>> {
-    let endpoint = endpoint.to_owned();
-    let query = query.to_vec();
-    let cancellation = cancellation.clone();
-    std::thread::Builder::new()
-        .name("dns-doh".to_owned())
-        .spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
-                .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
-            runtime.block_on(async move {
-                let mut request_url = url::Url::parse(&endpoint)
-                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
-                let mut builder = wreq::Client::builder()
-                    .timeout(DNS_DOH_TIMEOUT)
-                    .no_proxy();
-                if let Some(host) = request_url.host_str().map(str::to_owned) {
-                    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-                        let sni = doh_host_header(&format!("https://{}/", ip));
-                        if !sni.is_empty() {
-                            let port = request_url.port_or_known_default().unwrap_or(443);
-                            builder = builder.resolve(
-                                sni.clone(),
-                                SocketAddr::new(ip, port),
-                            );
-                            request_url.set_host(Some(&sni))
-                                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
-                        }
+fn write_all_cancellable(
+    stream: &mut TcpStream,
+    mut bytes: &[u8],
+    cancellation: &CancellationToken,
+    deadline: Instant,
+) -> io::Result<()> {
+    while !bytes.is_empty() {
+        check_dns_io(cancellation, deadline)?;
+        match stream.write(bytes) {
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::WriteZero, "failed to write DNS TCP request")),
+            Ok(written) => bytes = &bytes[written..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn read_exact_cancellable(
+    stream: &mut TcpStream,
+    mut bytes: &mut [u8],
+    cancellation: &CancellationToken,
+    deadline: Instant,
+) -> io::Result<()> {
+    while !bytes.is_empty() {
+        check_dns_io(cancellation, deadline)?;
+        match stream.read(bytes) {
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected EOF in DNS TCP response")),
+            Ok(read) => {
+                let (_, remaining) = bytes.split_at_mut(read);
+                bytes = remaining;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+impl DnsChain {
+    fn exchange(&self, upstream: &DnsUpstream, cancellation: &CancellationToken, query: &[u8]) -> io::Result<Vec<u8>> {
+        if cancellation.is_cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled"));
+        }
+        if upstream.kind == "doh" {
+            return self.doh_exchange(&upstream.addr, cancellation, query);
+        }
+        let reply = udp_exchange(&upstream.addr, cancellation, query)?;
+        if reply.len() > 2 && reply[2] & 0x02 != 0 {
+            return tcp_exchange(&upstream.addr, cancellation, query);
+        }
+        Ok(reply)
+    }
+
+    fn doh_client(&self, endpoint: &str) -> io::Result<(Arc<wreq::Client>, String)> {
+        let mut clients = self.doh_clients.lock().unwrap();
+        if let Some(client) = clients.get(endpoint) {
+            return Ok((Arc::clone(&client.0), client.1.clone()));
+        }
+
+        let mut request_url = url::Url::parse(endpoint)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+        let mut builder = wreq::Client::builder()
+            .timeout(DNS_DOH_TIMEOUT)
+            .no_proxy();
+        if let Some(host) = request_url.host_str().map(str::to_owned) {
+            if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+                let sni = doh_host_header(&format!("https://{}/", ip));
+                if !sni.is_empty() {
+                    let port = request_url.port_or_known_default().unwrap_or(443);
+                    builder = builder.resolve(sni.clone(), SocketAddr::new(ip, port));
+                    request_url.set_host(Some(&sni))
+                        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+                }
+            }
+        }
+        let client = Arc::new(builder.build().map_err(|error| {
+            io::Error::new(io::ErrorKind::Other, error.to_string())
+        })?);
+        let request_url = request_url.to_string();
+        clients.insert(endpoint.to_owned(), (Arc::clone(&client), request_url.clone()));
+        Ok((client, request_url))
+    }
+
+    fn doh_exchange(&self, endpoint: &str, cancellation: &CancellationToken, query: &[u8]) -> io::Result<Vec<u8>> {
+        let (client, request_url) = self.doh_client(endpoint)?;
+        let query = query.to_vec();
+        let cancellation = cancellation.clone();
+        std::thread::Builder::new()
+            .name("dns-doh".to_owned())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                    .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))?;
+                runtime.block_on(async move {
+                    let request = client.post(&request_url)
+                        .header("Accept", "application/dns-message")
+                        .header("Content-Type", "application/dns-message")
+                        .body(query);
+                    tokio::select! {
+                        _ = cancellation.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled")),
+                        result = async {
+                            let response = request.send().await.map_err(|error| {
+                                let kind = if error.is_timeout() { io::ErrorKind::TimedOut } else { io::ErrorKind::Other };
+                                io::Error::new(kind, error.to_string())
+                            })?;
+                            if !response.status().is_success() {
+                                return Err(io::Error::new(io::ErrorKind::Other, format!("HTTP {}", response.status().as_u16())));
+                            }
+                            response.bytes().await.map(|bytes| bytes.to_vec()).map_err(|error| {
+                                let kind = if error.is_timeout() { io::ErrorKind::TimedOut } else { io::ErrorKind::Other };
+                                io::Error::new(kind, error.to_string())
+                            })
+                        } => result,
                     }
-                }
-                let client = builder.build()
-                    .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
-                let request = client.post(request_url.as_str())
-                    .header("Accept", "application/dns-message")
-                    .header("Content-Type", "application/dns-message")
-                    .body(query);
-                tokio::select! {
-                    _ = cancellation.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "context canceled")),
-                    result = async {
-                        let response = request.send().await.map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
-                        if !response.status().is_success() {
-                            return Err(io::Error::new(io::ErrorKind::Other, format!("HTTP {}", response.status().as_u16())));
-                        }
-                        response.bytes().await.map(|b| b.to_vec()).map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))
-                    } => result,
-                }
+                })
             })
-        })
-        .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))?
-        .join()
-        .map_err(|_| io::Error::new(io::ErrorKind::Other, "DoH worker panicked"))?
+            .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))?
+            .join()
+            .map_err(|_| io::Error::new(io::ErrorKind::Other, "DoH worker panicked"))?
+    }
 }
 
-pub fn short_dns_err(error: &str) -> String {
-    if error.to_ascii_lowercase().contains("timed out") || error.to_ascii_lowercase().contains("timeout") { return "таймаут".into(); }
-    if error.len() > 80 { format!("{}…", &error[..80]) } else { error.to_owned() }
+pub fn short_dns_err(error: &io::Error) -> String {
+    if error.kind() == io::ErrorKind::TimedOut {
+        return "таймаут".into();
+    }
+    if error.to_string().len() <= 80 {
+        return error.to_string();
+    }
+    let message = error.to_string();
+    let mut end = 0;
+    for (index, character) in message.char_indices() {
+        let next = index + character.len_utf8();
+        if next > 80 {
+            break;
+        }
+        end = next;
+    }
+    format!("{}…", &message[..end])
 }
 
 pub fn parse_dns_fallback(raw: &str) -> Vec<String> {
