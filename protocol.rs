@@ -54,7 +54,7 @@ pub fn request_raw_config<C: ProtocolConn>(
             b"wrong_password" => "неверный пароль подключения".to_string(),
             b"expired" => "срок действия пароля истёк".to_string(),
             b"device_mismatch" => "пароль привязан к другому устройству".to_string(),
-            _ => format!("доступ запрещён ({})", String::from_utf8_lossy(reason)),
+            _ => format!("доступ запрещён ({})", go_bytes_text(reason)),
         };
         return Err(format!("FATAL_AUTH: {message}"));
     }
