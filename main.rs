@@ -443,19 +443,20 @@ async fn run() -> Result<(), String> {
                     eprintln!("[RAW] Ошибка: -tun-fd-sock не указан");
                     return;
                 }
+                let mut attempt = 0;
                 loop {
                     if config_cancellation.is_cancelled() { return; }
+                    attempt += 1;
                     let path = tun_fd_sock.clone();
-                    let _ = std::fs::remove_file(&path);
-                    let result = tokio::task::spawn_blocking(move || rdtt::tun_fd::recv_tun_fd_timeout(&path, Duration::from_millis(200))).await;
+                    let result = tokio::task::spawn_blocking(move || rdtt::tun_fd::recv_tun_fd(&path)).await;
                     match result {
                         Ok(Ok(file)) => {
                             config_dispatcher.attach_tun(Arc::new(file));
                             eprintln!("[RAW] TUN подключён, трафик пошёл");
                             return;
                         }
-                        Ok(Err(error)) => eprintln!("[RAW] recvTunFD: {error}; повтор через 200мс"),
-                        Err(error) => eprintln!("[RAW] recvTunFD task: {error}"),
+                        Ok(Err(error)) => eprintln!("[RAW] recvTunFD попытка #{attempt} неудачна: {error} (повтор через 200мс)"),
+                        Err(error) => eprintln!("[RAW] recvTunFD task попытка #{attempt}: {error}"),
                     }
                     tokio::select! {
                         _ = config_cancellation.cancelled() => return,
