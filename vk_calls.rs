@@ -194,10 +194,16 @@ fn truncate_log(value: &str, limit: usize) -> String {
 }
 
 fn truncate_log_bytes(value: &[u8], limit: usize) -> String {
-    if value.len() <= limit {
-        return String::from_utf8_lossy(value).into_owned();
+    let text = String::from_utf8_lossy(value);
+    if text.len() <= limit {
+        return text.into_owned();
     }
-    format!("{}...", String::from_utf8_lossy(&value[..limit]))
+
+    let mut end = limit;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &text[..end])
 }
 
 fn go_json_value(value: &Value) -> Value {
