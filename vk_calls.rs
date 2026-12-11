@@ -1,6 +1,6 @@
-use serde_json::Value;
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::fmt;
-use url::form_urlencoded;
 use uuid::Uuid;
 use wreq::Client;
 use wreq_util::{Emulation, Profile};
@@ -157,9 +157,15 @@ fn failure(step: &str, kind: VkCallsFailureKind, error: impl fmt::Display) -> Vk
 }
 
 fn query_escape(value: &str) -> String {
-    let mut serializer = form_urlencoded::Serializer::new(String::new());
-    serializer.append_pair("", value);
-    serializer.finish().trim_start_matches('=').to_owned()
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => encoded.push(byte as char),
+            b' ' => encoded.push('+'),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
 }
 
 fn value_at_path<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
@@ -184,18 +190,43 @@ fn extract_number(value: &Value, keys: &[&str]) -> Result<f64, String> {
 }
 
 fn truncate_log(value: &str, limit: usize) -> String {
+    truncate_log_bytes(value.as_bytes(), limit)
+}
+
+fn truncate_log_bytes(value: &[u8], limit: usize) -> String {
     if value.len() <= limit {
-        return value.to_owned();
+        return String::from_utf8_lossy(value).into_owned();
     }
-    let mut end = limit;
-    while !value.is_char_boundary(end) {
-        end -= 1;
+    format!("{}...", String::from_utf8_lossy(&value[..limit]))
+}
+
+fn go_json_value(value: &Value) -> Value {
+    match value {
+        Value::Array(values) => Value::Array(values.iter().map(go_json_value).collect()),
+        Value::Object(values) => {
+            let sorted: BTreeMap<_, _> = values.iter().collect();
+            let mut object = Map::new();
+            for (key, value) in sorted {
+                object.insert(key.clone(), go_json_value(value));
+            }
+            Value::Object(object)
+        }
+        other => other.clone(),
     }
-    format!("{}...", &value[..end])
+}
+
+fn go_json_marshal(value: &Value) -> String {
+    serde_json::to_string(&go_json_value(value))
+        .unwrap_or_default()
+        .replace('&', "\\u0026")
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
 }
 
 fn truncate_response(value: &Value) -> String {
-    truncate_log(&value.to_string(), 300)
+    truncate_log(&go_json_marshal(value), 300)
 }
 
 fn parse_vk_captcha_error(error: &Value) -> VkCaptchaError {
@@ -293,38 +324,46 @@ async fn post_json(
     step: &str,
     url: &str,
 ) -> Result<Value, VkCallsFailure> {
-    tokio::select! {
-        _ = cancellation.cancelled() => Err(failure(
-            step,
-            VkCallsFailureKind::Network,
-            "request failed: context canceled",
-        )),
-        result = async {
-            let response = client
-                .post(url)
-                .header("User-Agent", VK_CALLS_USER_AGENT)
-                .header("Accept", "*/*")
-                .header("Accept-Encoding", "gzip, deflate, br, zstd")
-                .header("Accept-Language", "en-GB,en;q=0.9")
-                .send()
-                .await
-                .map_err(|error| failure(step, VkCallsFailureKind::Network, format!("request failed: {error}")))?;
-
-            let body = response
-                .bytes()
-                .await
-                .map_err(|error| failure(step, VkCallsFailureKind::Network, format!("read response: {error}")))?;
-
-            serde_json::from_slice(&body).map_err(|error| {
-                let body = String::from_utf8_lossy(&body);
-                failure(
+    let response = tokio::select! {
+        _ = cancellation.cancelled() => {
+            return Err(failure(step, VkCallsFailureKind::Network, "request failed: context canceled"));
+        }
+        result = client
+            .post(url)
+            .header("User-Agent", VK_CALLS_USER_AGENT)
+            .header("Accept", "*/*")
+            .header("Accept-Encoding", "gzip, deflate, br, zstd")
+            .header("Accept-Language", "en-GB,en;q=0.9")
+            .send() => {
+                result.map_err(|error| failure(
                     step,
-                    VkCallsFailureKind::Decode,
-                    format!("unmarshal JSON: {error}, body: {}", truncate_log(&body, 200)),
-                )
-            })
-        } => result,
-    }
+                    VkCallsFailureKind::Network,
+                    format!("request failed: {error}"),
+                ))?
+            }
+    };
+
+    let body = tokio::select! {
+        _ = cancellation.cancelled() => {
+            return Err(failure(step, VkCallsFailureKind::Network, "read response: context canceled"));
+        }
+        result = response.bytes() => {
+            result.map_err(|error| failure(
+                step,
+                VkCallsFailureKind::Network,
+                format!("read response: {error}"),
+            ))?
+        }
+    };
+
+    let decoded: Option<Map<String, Value>> = serde_json::from_slice(&body).map_err(|error| {
+        failure(
+            step,
+            VkCallsFailureKind::Decode,
+            format!("unmarshal JSON: {error}, body: {}", truncate_log_bytes(&body, 200)),
+        )
+    })?;
+    Ok(decoded.map(Value::Object).unwrap_or(Value::Null))
 }
 
 pub async fn get_vk_creds_via_vk_calls_path(
@@ -378,16 +417,15 @@ pub async fn get_vk_creds_via_vk_calls_path(
         return Err(failure(step2, VkCallsFailureKind::CallUnavailable, call_error));
     }
     if let Some(api_error) = vk_api_error(&response2) {
-        let kind = if api_error.code == 14 {
-            let captcha = response2.get("error").map(parse_vk_captcha_error);
-            if let Some(captcha) = captcha {
+        if api_error.code == 14 {
+            if let Some(error) = response2.get("error") {
+                eprintln!("[VKCalls] Ответ VK с капчей: {}", truncate_log(&go_json_marshal(error), 300));
+                let captcha = parse_vk_captcha_error(error);
                 eprintln!("[STREAM {stream_id}] [VKCalls] Шаг 2: VK просит капчу (sid={:?}, redirect_uri={})", captcha.captcha_sid, !captcha.redirect_uri.is_empty());
+                return Err(failure(step2, VkCallsFailureKind::Captcha, captcha));
             }
-            VkCallsFailureKind::Captcha
-        } else {
-            VkCallsFailureKind::VkApi
-        };
-        return Err(failure(step2, kind, api_error));
+        }
+        return Err(failure(step2, VkCallsFailureKind::VkApi, api_error));
     }
     let user_id = extract_number(&response2, &["response", "user_id"])
         .map_err(|error| failure(step2, VkCallsFailureKind::Parse, format!("parse user_id: {error} (resp: {})", truncate_response(&response2))))?;
@@ -407,16 +445,15 @@ pub async fn get_vk_creds_via_vk_calls_path(
         return Err(failure(step3, VkCallsFailureKind::CallUnavailable, call_error));
     }
     if let Some(api_error) = vk_api_error(&response3) {
-        let kind = if api_error.code == 14 {
-            let captcha = response3.get("error").map(parse_vk_captcha_error);
-            if let Some(captcha) = captcha {
+        if api_error.code == 14 {
+            if let Some(error) = response3.get("error") {
+                eprintln!("[VKCalls] Ответ VK с капчей: {}", truncate_log(&go_json_marshal(error), 300));
+                let captcha = parse_vk_captcha_error(error);
                 eprintln!("[STREAM {stream_id}] [VKCalls] Шаг 3: VK просит капчу (sid={:?}, redirect_uri={})", captcha.captcha_sid, !captcha.redirect_uri.is_empty());
+                return Err(failure(step3, VkCallsFailureKind::Captcha, captcha));
             }
-            VkCallsFailureKind::Captcha
-        } else {
-            VkCallsFailureKind::VkApi
-        };
-        return Err(failure(step3, kind, api_error));
+        }
+        return Err(failure(step3, VkCallsFailureKind::VkApi, api_error));
     }
     let ok_anonym_token = extract_string(&response3, &["response", "token"])
         .map_err(|error| failure(step3, VkCallsFailureKind::Parse, format!("parse token: {error} (resp: {})", truncate_response(&response3))))?;
