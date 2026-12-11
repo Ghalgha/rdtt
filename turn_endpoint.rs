@@ -1,7 +1,8 @@
 use std::io;
 use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
 
 use crate::dispatcher::PacketConn;
 use crate::turn_tcp_conn::StunConn;
@@ -104,13 +105,12 @@ pub fn select_turn_target(tp: &TurnParams, entries: &[String], idx: isize) -> Re
 }
 
 
-fn resolve_turn_address(value: &str) -> io::Result<SocketAddr> {
+fn resolve_turn_address(value: &str, cancellation: &CancellationToken) -> io::Result<SocketAddr> {
     let (host, port) = split_host_port_default(value, DEFAULT_TURN_PORT)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     let port = port.parse::<u16>()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    let cancellation = tokio_util::sync::CancellationToken::new();
-    let addresses = crate::dns_chain::resolve_host_port(&cancellation, &host, port)?;
+    let addresses = crate::dns_chain::resolve_host_port(cancellation, &host, port)?;
     addresses.into_iter().next()
         .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "TURN address did not resolve"))
 }
@@ -164,7 +164,8 @@ fn dial_turn_conn_resolved(
 }
 
 pub fn dial_turn_conn(target: &TurnTarget, timeout: Duration) -> io::Result<Arc<dyn PacketConn>> {
-    let address = resolve_turn_address(&target.addr)?;
+    let cancellation = CancellationToken::new();
+    let address = resolve_turn_address(&target.addr, &cancellation)?;
     dial_turn_conn_resolved(target, address, timeout)
 }
 
@@ -183,7 +184,8 @@ pub fn connect_turn_client_for_peer(
 ) -> Result<Arc<crate::turn_client::TurnClient>, crate::turn_client::TurnError> {
     let target = select_turn_target(params, &credentials.server_addrs, session_index)
         .map_err(crate::turn_client::TurnError::Protocol)?;
-    let server_addr = resolve_turn_address(&target.addr)?;
+    let cancellation = CancellationToken::new();
+    let server_addr = resolve_turn_address(&target.addr, &cancellation)?;
     let conn = dial_turn_conn_resolved(&target, server_addr, TURN_DIAL_TIMEOUT)?;
     let mut config = crate::turn_client::TurnClientConfig::new(
         server_addr,
@@ -196,6 +198,63 @@ pub fn connect_turn_client_for_peer(
     Ok(client)
 }
 
+pub fn connect_turn_client_for_peer_with_timeout(
+    params: &TurnParams,
+    credentials: &crate::creds_teams_store::TurnCredentials,
+    session_index: isize,
+    peer: SocketAddr,
+    cancellation: &CancellationToken,
+    dial_timeout: Duration,
+) -> Result<Arc<crate::turn_client::TurnClient>, crate::turn_client::TurnError> {
+    let target = select_turn_target(params, &credentials.server_addrs, session_index)
+        .map_err(crate::turn_client::TurnError::Protocol)?;
+    let dial_cancellation = cancellation.child_token();
+    let timer_cancellation = dial_cancellation.clone();
+    let (finished_tx, finished_rx) = std::sync::mpsc::sync_channel(1);
+    let timer = std::thread::spawn(move || {
+        if finished_rx.recv_timeout(dial_timeout).is_err() {
+            timer_cancellation.cancel();
+        }
+    });
+    let deadline = Instant::now() + dial_timeout;
+    let result = (|| {
+        if cancellation.is_cancelled() {
+            return Err(crate::turn_client::TurnError::Transaction("context canceled".into()));
+        }
+        let server_addr = resolve_turn_address(&target.addr, &dial_cancellation)?;
+        if dial_cancellation.is_cancelled() {
+            return Err(crate::turn_client::TurnError::Io(io::Error::new(io::ErrorKind::TimedOut, "TURN dial deadline exceeded")));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(crate::turn_client::TurnError::Io(io::Error::new(io::ErrorKind::TimedOut, "TURN dial deadline exceeded")));
+        }
+        let conn = dial_turn_conn_resolved(&target, server_addr, remaining)?;
+        if cancellation.is_cancelled() {
+            return Err(crate::turn_client::TurnError::Transaction("context canceled".into()));
+        }
+        if dial_cancellation.is_cancelled() {
+            return Err(crate::turn_client::TurnError::Io(io::Error::new(io::ErrorKind::TimedOut, "TURN dial deadline exceeded")));
+        }
+        let mut config = crate::turn_client::TurnClientConfig::new(
+            server_addr,
+            credentials.username.clone(),
+            credentials.password.clone(),
+        );
+        config.requested_address_family = Some(if peer.is_ipv4() { 1 } else { 2 });
+        let client = crate::turn_client::TurnClient::new(conn, config);
+        client.listen()?;
+        if cancellation.is_cancelled() || dial_cancellation.is_cancelled() {
+            client.close();
+            return Err(crate::turn_client::TurnError::Transaction("context canceled".into()));
+        }
+        Ok(client)
+    })();
+    let _ = finished_tx.send(());
+    let _ = timer.join();
+    result
+}
+
 pub fn allocate_turn_relay(
     params: &TurnParams,
     credentials: &crate::creds_teams_store::TurnCredentials,
@@ -203,8 +262,34 @@ pub fn allocate_turn_relay(
     peer: SocketAddr,
 ) -> Result<(Arc<crate::turn_client::TurnClient>, crate::turn_client::TurnRelay), crate::turn_client::TurnError> {
     let client = connect_turn_client_for_peer(params, credentials, session_index, peer)?;
-    let relay = client.allocate_udp()?;
-    Ok((client, relay))
+    match client.allocate_udp() {
+        Ok(relay) => Ok((client, relay)),
+        Err(error) => {
+            client.close();
+            Err(error)
+        }
+    }
+}
+
+pub fn allocate_turn_relay_with_timeouts(
+    params: &TurnParams,
+    credentials: &crate::creds_teams_store::TurnCredentials,
+    session_index: isize,
+    peer: SocketAddr,
+    cancellation: &CancellationToken,
+    dial_timeout: Duration,
+    allocate_timeout: Duration,
+) -> Result<(Arc<crate::turn_client::TurnClient>, crate::turn_client::TurnRelay), crate::turn_client::TurnError> {
+    let client = connect_turn_client_for_peer_with_timeout(
+        params, credentials, session_index, peer, cancellation, dial_timeout,
+    )?;
+    match client.allocate_udp_with_timeout(cancellation, allocate_timeout) {
+        Ok(relay) => Ok((client, relay)),
+        Err(error) => {
+            client.close();
+            Err(error)
+        }
+    }
 }
 
 #[cfg(test)]

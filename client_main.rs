@@ -768,13 +768,33 @@ impl ClientDiagRelay {
         transport: &str,
         keys: Vec<(String, Vec<u8>)>,
     ) -> Result<Self, String> {
+        Self::open_with_cancellation(
+            params, credentials, peer, index, transport, keys, CancellationToken::new(),
+        )
+    }
+
+    pub fn open_with_cancellation(
+        params: &crate::turn_endpoint::TurnParams,
+        credentials: &TurnCredentials,
+        peer: std::net::SocketAddr,
+        index: isize,
+        transport: &str,
+        keys: Vec<(String, Vec<u8>)>,
+        cancellation: CancellationToken,
+    ) -> Result<Self, String> {
         let mut params = params.clone();
         params.transport = transport.to_owned();
         let turn_target = crate::turn_endpoint::select_turn_target(&params, &credentials.server_addrs, index)
             .map_err(|error| error.to_string())?;
-        let (client, relay) = crate::turn_endpoint::allocate_turn_relay(
-            &params, credentials, index, peer,
+        let (client, relay) = crate::turn_endpoint::allocate_turn_relay_with_timeouts(
+            &params, credentials, index, peer, &cancellation,
+            Duration::from_secs(8), Duration::from_secs(10),
         ).map_err(|error| error.to_string())?;
+        if cancellation.is_cancelled() {
+            let _ = relay.close();
+            client.close();
+            return Err("context canceled".into());
+        }
         let relay = Arc::new(relay);
         let state = Arc::new(std::sync::Mutex::new(ClientDiagRelayState {
             waiters: std::collections::HashMap::new(),
@@ -1024,29 +1044,76 @@ impl ClientDiagRelay {
     }
 
     pub fn stun_check(&self, addresses: &[std::net::SocketAddr]) -> Option<String> {
-        if addresses.is_empty() { return None; }
+        let cancellation = CancellationToken::new();
+        self.stun_check_with_cancellation(
+            addresses, &cancellation, std::time::Instant::now() + Duration::from_secs(3),
+        )
+    }
+
+    pub fn stun_check_with_cancellation(
+        &self,
+        addresses: &[std::net::SocketAddr],
+        cancellation: &CancellationToken,
+        deadline: std::time::Instant,
+    ) -> Option<String> {
+        if addresses.is_empty() || cancellation.is_cancelled() || std::time::Instant::now() >= deadline {
+            return None;
+        }
         let (sender, receiver) = std::sync::mpsc::channel();
+        let mut transaction_ids = Vec::with_capacity(addresses.len());
         for address in addresses {
+            if cancellation.is_cancelled() || std::time::Instant::now() >= deadline {
+                break;
+            }
             let (packet, id) = build_client_stun_binding();
             let (stun_sender, stun_receiver) = std::sync::mpsc::sync_channel(1);
             if let Ok(mut state) = self.state.lock() {
                 state.stun.insert(id, stun_sender);
             }
+            transaction_ids.push(id);
             let relay = Arc::clone(&self.relay);
             let sender = sender.clone();
             let address = *address;
+            let cancellation = cancellation.clone();
             std::thread::spawn(move || {
                 for _ in 0..3 {
+                    if cancellation.is_cancelled() || std::time::Instant::now() >= deadline {
+                        return;
+                    }
                     let _ = relay.write_to(&packet, address);
-                    match stun_receiver.recv_timeout(Duration::from_millis(800)) {
-                        Ok(()) => { let _ = sender.send(address.to_string()); return; }
-                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    let retry_deadline = (std::time::Instant::now() + Duration::from_millis(800)).min(deadline);
+                    loop {
+                        if cancellation.is_cancelled() || std::time::Instant::now() >= retry_deadline {
+                            break;
+                        }
+                        let remaining = retry_deadline.saturating_duration_since(std::time::Instant::now());
+                        match stun_receiver.recv_timeout(remaining.min(Duration::from_millis(50))) {
+                            Ok(()) => { let _ = sender.send(address.to_string()); return; }
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                        }
                     }
                 }
             });
         }
-        receiver.recv_timeout(Duration::from_secs(3)).ok()
+        drop(sender);
+        let result = loop {
+            if cancellation.is_cancelled() || std::time::Instant::now() >= deadline {
+                break None;
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            match receiver.recv_timeout(remaining.min(Duration::from_millis(50))) {
+                Ok(address) => break Some(address),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break None,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        };
+        if let Ok(mut state) = self.state.lock() {
+            for id in transaction_ids {
+                state.stun.remove(&id);
+            }
+        }
+        result
     }
 }
 
@@ -1239,17 +1306,19 @@ async fn run_client_diagnostics_with_credentials(
     let transport = crate::turn_endpoint::normalize_turn_transport(&params.transport).to_owned();
     let turn_started = Instant::now();
     let open = |credentials: TurnCredentials, params: crate::turn_endpoint::TurnParams,
-                peer: SocketAddr, keys: Vec<ClientDiagKey>, transport: String| async move {
-        match tokio::task::spawn_blocking(move || ClientDiagRelay::open(
+                peer: SocketAddr, keys: Vec<ClientDiagKey>, transport: String,
+                cancellation: CancellationToken| async move {
+        match tokio::task::spawn_blocking(move || ClientDiagRelay::open_with_cancellation(
             &params, &credentials, peer, 0, &transport,
             keys.into_iter().map(|key| (key.name, key.key)).collect(),
+            cancellation,
         )).await {
             Ok(result) => result,
             Err(error) => Err(error.to_string()),
         }
     };
 
-    let mut relay_result = open(credentials.clone(), params.clone(), peer, keys.clone(), transport.clone()).await;
+    let mut relay_result = open(credentials.clone(), params.clone(), peer, keys.clone(), transport.clone(), cancellation.clone()).await;
     for _ in 0..2 {
         let Err(error) = &relay_result else { break };
         if !client_diag_is_quota(error) { break; }
@@ -1264,15 +1333,19 @@ async fn run_client_diagnostics_with_credentials(
         if let Ok(fresh) = get_turn_credentials(cancellation.clone(), link, 990).await {
             credentials = fresh;
         }
-        relay_result = open(credentials.clone(), params.clone(), peer, keys.clone(), transport.clone()).await;
+        relay_result = open(credentials.clone(), params.clone(), peer, keys.clone(), transport.clone(), cancellation.clone()).await;
     }
 
+    if cancellation.is_cancelled() {
+        let verdict = client_diag_verdict("cancelled", "warn", "Проверка прервана", "", Vec::new(), facts);
+        return client_diag_finish(&reporter, verdict, trigger);
+    }
     let relay = match relay_result {
         Ok(relay) => relay,
         Err(first_error) => {
             let alternate = client_diag_other_transport(&transport).to_owned();
             reporter.step("turn", "TURN-сервер VK", "run", &format!("{} не прошёл, пробуем {}…", transport.to_uppercase(), alternate.to_uppercase()));
-            match open(credentials.clone(), params.clone(), peer, keys.clone(), alternate.clone()).await {
+            match open(credentials.clone(), params.clone(), peer, keys.clone(), alternate.clone(), cancellation.clone()).await {
                 Ok(alt_relay) => {
                     alt_relay.close();
                     reporter.step("turn", "TURN-сервер VK", "warn", &format!("{} до VK не проходит, {} работает", transport.to_uppercase(), alternate.to_uppercase()));
@@ -1286,6 +1359,10 @@ async fn run_client_diagnostics_with_credentials(
                     return client_diag_finish(&reporter, verdict, trigger);
                 }
                 Err(_) => {}
+            }
+            if cancellation.is_cancelled() {
+                let verdict = client_diag_verdict("cancelled", "warn", "Проверка прервана", "", Vec::new(), facts);
+                return client_diag_finish(&reporter, verdict, trigger);
             }
             reporter.step("turn", "TURN-сервер VK", "fail", &format!("relay не выдан: {}", client_diag_short_error(&first_error)));
             let quota = client_diag_is_quota(&first_error);
@@ -1471,26 +1548,56 @@ async fn run_client_diagnostics_with_credentials(
 
     reporter.step("relay", "Выход VK в интернет", "run", "STUN-запрос через relay к публичным серверам…");
     let family4 = peer.is_ipv4();
-    let mut stun_addresses = Vec::new();
+    let stun_deadline = Instant::now() + Duration::from_secs(3);
+    let stun_dns_cancellation = cancellation.child_token();
+    let mut stun_dns_tasks = Vec::with_capacity(stun_hosts.len());
     for host in stun_hosts.iter().cloned() {
         let host = host.to_owned();
-        let cancellation = cancellation.clone();
-        let resolved = tokio::task::spawn_blocking(move || {
+        let dns_cancellation = stun_dns_cancellation.clone();
+        stun_dns_tasks.push(tokio::task::spawn_blocking(move || {
             let (hostname, port) = crate::turn_endpoint::split_host_port_default(&host, "3478")
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
             let port = port.parse::<u16>()
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
-            crate::dns_chain::resolve_host_port(&cancellation, &hostname, port)
-        }).await;
-        if let Ok(Ok(addresses)) = resolved {
-            if let Some(address) = addresses.into_iter().find(|address| address.is_ipv4() == family4) {
-                stun_addresses.push(address);
+            crate::dns_chain::resolve_host_port(&dns_cancellation, &hostname, port)
+        }));
+    }
+    let resolved_stun = tokio::select! {
+        _ = cancellation.cancelled() => None,
+        result = tokio::time::timeout_at(
+            tokio::time::Instant::from_std(stun_deadline),
+            futures_util::future::join_all(stun_dns_tasks),
+        ) => Some(result),
+    };
+    stun_dns_cancellation.cancel();
+    if cancellation.is_cancelled() {
+        relay.close();
+        let verdict = client_diag_verdict("cancelled", "warn", "Проверка прервана", "", Vec::new(), facts);
+        return client_diag_finish(&reporter, verdict, trigger);
+    }
+    let mut stun_addresses = Vec::new();
+    if let Some(Ok(results)) = resolved_stun {
+        for result in results {
+            if let Ok(Ok(addresses)) = result {
+                if let Some(address) = addresses.into_iter().find(|address| address.is_ipv4() == family4) {
+                    stun_addresses.push(address);
+                }
             }
         }
     }
     let stun_relay = Arc::clone(&relay);
     let stun_addresses_for_check = stun_addresses.clone();
-    let stun = tokio::task::spawn_blocking(move || stun_relay.stun_check(&stun_addresses_for_check)).await.ok().flatten();
+    let stun_cancellation = cancellation.clone();
+    let stun = tokio::task::spawn_blocking(move || {
+        stun_relay.stun_check_with_cancellation(
+            &stun_addresses_for_check, &stun_cancellation, stun_deadline,
+        )
+    }).await.ok().flatten();
+    if cancellation.is_cancelled() {
+        relay.close();
+        let verdict = client_diag_verdict("cancelled", "warn", "Проверка прервана", "", Vec::new(), facts);
+        return client_diag_finish(&reporter, verdict, trigger);
+    }
     let stun_ok = stun.is_some();
     if let Some(who) = stun.as_deref() {
         reporter.step("relay", "Выход VK в интернет", "ok", &format!("relay VK выпускает трафик (ответил {who})"));
@@ -2240,6 +2347,30 @@ mod diagnostic_network_integration_tests {
             peer, "pass", "dev-1", 0, 0, CancellationToken::new(),
         );
         assert!(result.is_none());
+        relay.close();
+    }
+
+    #[test]
+    fn stun_probe_stops_promptly_when_cancelled() {
+        let turn = crate::client_diag_test_harness::FakeTurnServer::start(
+            "127.0.0.1:0".parse().unwrap(), Vec::new(),
+        ).unwrap();
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let peer = silent.local_addr().unwrap();
+        let relay = open_relay(turn.addr().unwrap(), peer, "good", None);
+        let cancellation = CancellationToken::new();
+        let worker_relay = Arc::clone(&relay);
+        let worker_cancellation = cancellation.clone();
+        let started = std::time::Instant::now();
+        let worker = std::thread::spawn(move || {
+            worker_relay.stun_check_with_cancellation(
+                &[peer], &worker_cancellation, std::time::Instant::now() + Duration::from_secs(3),
+            )
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        cancellation.cancel();
+        assert!(worker.join().unwrap().is_none());
+        assert!(started.elapsed() < Duration::from_millis(500));
         relay.close();
     }
 

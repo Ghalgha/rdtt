@@ -97,24 +97,75 @@ impl Transaction {
     }
 
     pub fn wait_for_result_until(&self, deadline: Option<std::time::Instant>) -> TransactionResult {
+        self.wait_for_result_until_cancelled(deadline, None)
+    }
+
+    pub fn wait_for_result_until_cancelled(
+        &self,
+        deadline: Option<std::time::Instant>,
+        cancellation: Option<&tokio_util::sync::CancellationToken>,
+    ) -> TransactionResult {
         let receiver = self.receiver.lock().unwrap_or_else(|e| e.into_inner()).take();
         match receiver {
             Some(receiver) => {
-                let received = match deadline {
-                    Some(end) => receiver.recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
-                        .map_err(|error| match error {
-                            mpsc::RecvTimeoutError::Timeout => "write deadline exceeded".to_owned(),
-                            mpsc::RecvTimeoutError::Disconnected => "transaction closed".to_owned(),
-                        }),
-                    None => receiver.recv().map_err(|_| "transaction closed".to_owned()),
-                };
-                received.unwrap_or(TransactionResult {
-                    message: None,
-                    from: None,
-                    retries: self.retries(),
-                    error: Some("write deadline exceeded".into()),
-                })
-            },
+                if deadline.is_none() && cancellation.is_none() {
+                    return receiver.recv().unwrap_or(TransactionResult {
+                        message: None,
+                        from: None,
+                        retries: self.retries(),
+                        error: Some("transaction closed".into()),
+                    });
+                }
+                loop {
+                    if cancellation.is_some_and(|token| token.is_cancelled()) {
+                        return TransactionResult {
+                            message: None,
+                            from: None,
+                            retries: self.retries(),
+                            error: Some("context canceled".into()),
+                        };
+                    }
+                    let now = std::time::Instant::now();
+                    let remaining = match deadline {
+                        Some(end) if now >= end => {
+                            return TransactionResult {
+                                message: None,
+                                from: None,
+                                retries: self.retries(),
+                                error: Some("write deadline exceeded".into()),
+                            };
+                        }
+                        Some(end) => end.saturating_duration_since(now),
+                        None => Duration::from_millis(50),
+                    };
+                    let wait = if cancellation.is_some() {
+                        remaining.min(Duration::from_millis(50))
+                    } else {
+                        remaining
+                    };
+                    match receiver.recv_timeout(wait) {
+                        Ok(result) => return result,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            return TransactionResult {
+                                message: None,
+                                from: None,
+                                retries: self.retries(),
+                                error: Some("transaction closed".into()),
+                            };
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+                                return TransactionResult {
+                                    message: None,
+                                    from: None,
+                                    retries: self.retries(),
+                                    error: Some("write deadline exceeded".into()),
+                                };
+                            }
+                        }
+                    }
+                }
+            }
             None => TransactionResult {
                 message: None,
                 from: None,
@@ -172,3 +223,24 @@ impl TransactionMap {
     }
 }
 
+
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+
+    #[test]
+    fn transaction_wait_stops_when_cancelled() {
+        let transaction = Transaction::new(TransactionConfig {
+            key: "test".into(),
+            raw: Vec::new(),
+            to: "127.0.0.1:3478".parse().unwrap(),
+            interval: Duration::from_millis(200),
+            ignore_result: false,
+        });
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        cancellation.cancel();
+        let result = transaction.wait_for_result_until_cancelled(None, Some(&cancellation));
+        assert_eq!(result.error.as_deref(), Some("context canceled"));
+    }
+}

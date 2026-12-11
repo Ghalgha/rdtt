@@ -19,6 +19,7 @@ use crate::turn_stun::{
     StunError,
 };
 use crate::turn_transaction::{Transaction, TransactionConfig, TransactionMap, TransactionResult};
+use tokio_util::sync::CancellationToken;
 
 const DEFAULT_RTO: Duration = Duration::from_millis(200);
 const MAX_RETRANSMISSIONS: usize = 7;
@@ -159,15 +160,19 @@ impl TurnClient {
         message: Message,
         ignore_result: bool,
     ) -> Result<TransactionResult, TurnError> {
-        self.perform_transaction_until(message, ignore_result, None)
+        self.perform_transaction_until_cancelled(message, ignore_result, None, None)
     }
 
-    fn perform_transaction_until(
+    fn perform_transaction_until_cancelled(
         self: &Arc<Self>,
         message: Message,
         ignore_result: bool,
         deadline: Option<Instant>,
+        cancellation: Option<&CancellationToken>,
     ) -> Result<TransactionResult, TurnError> {
+        if cancellation.is_some_and(|token| token.is_cancelled()) {
+            return Err(TurnError::Transaction("context canceled".into()));
+        }
         let raw = message.encode()?;
         let key = Self::transaction_key(&message.transaction_id);
         let transaction = Transaction::new(TransactionConfig {
@@ -182,6 +187,10 @@ impl TurnClient {
             self.transactions.delete(&key);
             return Err(TurnError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "TURN write deadline exceeded")));
         }
+        if cancellation.is_some_and(|token| token.is_cancelled()) {
+            self.transactions.delete(&key);
+            return Err(TurnError::Transaction("context canceled".into()));
+        }
         if let Err(error) = self.conn.send_to(&raw, self.config.server_addr) {
             self.transactions.delete(&key);
             return Err(TurnError::Io(error));
@@ -190,13 +199,20 @@ impl TurnClient {
         if ignore_result {
             return Ok(TransactionResult { message: None, from: None, retries: 0, error: None });
         }
-        let result = transaction.wait_for_result_until(deadline);
+        let result = transaction.wait_for_result_until_cancelled(deadline, cancellation);
+        if cancellation.is_some_and(|token| token.is_cancelled()) {
+            transaction.stop_retransmission_timer();
+            self.transactions.delete(&key);
+            return Err(TurnError::Transaction("context canceled".into()));
+        }
         if deadline.is_some_and(|end| Instant::now() >= end) {
             transaction.stop_retransmission_timer();
             self.transactions.delete(&key);
             return Err(TurnError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "TURN write deadline exceeded")));
         }
         if let Some(error) = result.error.as_ref() {
+            transaction.stop_retransmission_timer();
+            self.transactions.delete(&key);
             return Err(TurnError::Transaction(error.clone()));
         }
         Ok(result)
@@ -291,7 +307,26 @@ impl TurnClient {
     }
 
     pub fn allocate_udp(self: &Arc<Self>) -> Result<TurnRelay, TurnError> {
+        self.allocate_udp_until(None, None)
+    }
+
+    pub fn allocate_udp_with_timeout(
+        self: &Arc<Self>,
+        cancellation: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<TurnRelay, TurnError> {
+        self.allocate_udp_until(Some(Instant::now() + timeout), Some(cancellation))
+    }
+
+    fn allocate_udp_until(
+        self: &Arc<Self>,
+        deadline: Option<Instant>,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<TurnRelay, TurnError> {
         let _allocation_guard = self.allocation_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if cancellation.is_some_and(|token| token.is_cancelled()) {
+            return Err(TurnError::Transaction("context canceled".into()));
+        }
         if self.relay.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(Weak::upgrade).is_some() {
             return Err(TurnError::AlreadyAllocated);
         }
@@ -304,7 +339,7 @@ impl TurnClient {
             anonymous.add(ATTR_REQUESTED_ADDRESS_FAMILY, turn_stun::requested_address_family(family == 2));
         }
         anonymous.add_fingerprint()?;
-        let first = self.perform_transaction(anonymous, false)?;
+        let first = self.perform_transaction_until_cancelled(anonymous, false, deadline, cancellation)?;
         let first_response = Message::decode(first.message.as_deref().ok_or_else(|| TurnError::Transaction("missing anonymous Allocate response".into()))?)?;
         let nonce = first_response.get_string(ATTR_NONCE)?;
         let realm = first_response.get_string(ATTR_REALM)?;
@@ -319,7 +354,7 @@ impl TurnClient {
             authenticated.add(ATTR_REQUESTED_ADDRESS_FAMILY, turn_stun::requested_address_family(family == 2));
         }
         authenticated.add_fingerprint()?;
-        let result = self.perform_transaction(authenticated, false)?;
+        let result = self.perform_transaction_until_cancelled(authenticated, false, deadline, cancellation)?;
         let response = Message::decode(result.message.as_deref().ok_or_else(|| TurnError::Transaction("missing authenticated Allocate response".into()))?)?;
         if response.class == CLASS_ERROR {
             let (code, reason) = turn_stun::decode_error_code(response.get(ATTR_ERROR_CODE)?)?;
@@ -337,6 +372,12 @@ impl TurnClient {
             nonce,
             lifetime,
         ));
+        if cancellation.is_some_and(|token| token.is_cancelled()) {
+            return Err(TurnError::Transaction("context canceled".into()));
+        }
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(TurnError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "TURN Allocate deadline exceeded")));
+        }
         *self.relay.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&inner));
         inner.start_refresh_timers();
         Ok(TurnRelay { inner })
