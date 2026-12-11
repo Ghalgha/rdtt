@@ -231,7 +231,10 @@ struct TcpConnection {
 }
 
 struct PendingDns {
-    handle: dns::QueryHandle,
+    handles: Vec<(dns::QueryHandle, bool)>,
+    ipv4_address: Option<Ipv4Addr>,
+    has_any_address: bool,
+    had_error: bool,
     reply: Option<oneshot::Sender<Result<IpAddr, String>>>,
 }
 
@@ -246,6 +249,7 @@ pub fn spawn(
     let stopped = Arc::new(AtomicBool::new(false));
     let thread_stopped = stopped.clone();
 
+    let has_v6 = addresses.iter().any(IpAddr::is_ipv6);
     let local_v4 = addresses
         .iter()
         .copied()
@@ -258,6 +262,7 @@ pub fn spawn(
             run(
                 addresses,
                 dns_servers,
+                has_v6,
                 mtu,
                 local_v4,
                 wg_to_stack_rx,
@@ -351,6 +356,7 @@ fn std_ip(address: IpAddress) -> IpAddr {
 fn run(
     addresses: Vec<IpAddr>,
     dns_servers: Vec<IpAddr>,
+    has_v6: bool,
     mtu: usize,
     local_v4: IpAddr,
     mut wg_to_stack_rx: mpsc::Receiver<Vec<u8>>,
@@ -454,14 +460,31 @@ fn run(
                 }
                 Ok(Command::Resolve { name, reply }) => {
                     let dns_socket = sockets.get_mut::<dns::Socket>(dns_handle);
+                    let mut handles = Vec::with_capacity(if has_v6 { 2 } else { 1 });
+                    let mut had_error = false;
+
                     match dns_socket.start_query(interface.context(), &name, DnsQueryType::A) {
-                        Ok(handle) => pending_dns.push(PendingDns {
-                            handle,
-                            reply: Some(reply),
-                        }),
-                        Err(error) => {
-                            let _ = reply.send(Err(error.to_string()));
+                        Ok(handle) => handles.push((handle, true)),
+                        Err(_) => had_error = true,
+                    }
+
+                    if has_v6 {
+                        match dns_socket.start_query(interface.context(), &name, DnsQueryType::AAAA) {
+                            Ok(handle) => handles.push((handle, false)),
+                            Err(_) => had_error = true,
                         }
+                    }
+
+                    if handles.is_empty() {
+                        let _ = reply.send(Err("DNS query failed".to_owned()));
+                    } else {
+                        pending_dns.push(PendingDns {
+                            handles,
+                            ipv4_address: None,
+                            has_any_address: false,
+                            had_error,
+                            reply: Some(reply),
+                        });
                     }
                 }
                 Err(mpsc::error::TryRecvError::Empty) => break,
@@ -494,27 +517,50 @@ fn run(
 
         let mut dns_index = 0;
         while dns_index < pending_dns.len() {
-            let dns_socket = sockets.get_mut::<dns::Socket>(dns_handle);
-            match dns_socket.get_query_result(pending_dns[dns_index].handle) {
-                Ok(addresses) => {
-                    let address = addresses
-                        .iter()
-                        .copied()
-                        .map(std_ip)
-                        .find(IpAddr::is_ipv4);
-                    let pending = pending_dns.remove(dns_index);
-                    if let Some(reply) = pending.reply {
-                        let result = address.ok_or_else(|| "no IPv4 addresses returned".to_owned());
-                        let _ = reply.send(result);
+            let mut query_index = 0;
+            while query_index < pending_dns[dns_index].handles.len() {
+                let (handle, is_ipv4_query) = pending_dns[dns_index].handles[query_index];
+                let dns_socket = sockets.get_mut::<dns::Socket>(dns_handle);
+                match dns_socket.get_query_result(handle) {
+                    Ok(addresses) => {
+                        let pending = &mut pending_dns[dns_index];
+                        if !addresses.is_empty() {
+                            pending.has_any_address = true;
+                        }
+                        if is_ipv4_query && pending.ipv4_address.is_none() {
+                            pending.ipv4_address = addresses
+                                .iter()
+                                .copied()
+                                .map(std_ip)
+                                .find_map(|address| match address {
+                                    IpAddr::V4(address) => Some(address),
+                                    IpAddr::V6(_) => None,
+                                });
+                        }
+                        pending.handles.remove(query_index);
+                    }
+                    Err(dns::GetQueryResultError::Pending) => query_index += 1,
+                    Err(dns::GetQueryResultError::Failed) => {
+                        pending_dns[dns_index].had_error = true;
+                        pending_dns[dns_index].handles.remove(query_index);
                     }
                 }
-                Err(dns::GetQueryResultError::Pending) => dns_index += 1,
-                Err(dns::GetQueryResultError::Failed) => {
-                    let pending = pending_dns.remove(dns_index);
-                    if let Some(reply) = pending.reply {
-                        let _ = reply.send(Err("DNS query failed".to_owned()));
-                    }
+            }
+
+            if pending_dns[dns_index].handles.is_empty() {
+                let pending = pending_dns.remove(dns_index);
+                if let Some(reply) = pending.reply {
+                    let result = if let Some(address) = pending.ipv4_address {
+                        Ok(IpAddr::V4(address))
+                    } else if !pending.has_any_address && pending.had_error {
+                        Err("DNS query failed".to_owned())
+                    } else {
+                        Err("no IPv4 addresses returned".to_owned())
+                    };
+                    let _ = reply.send(result);
                 }
+            } else {
+                dns_index += 1;
             }
         }
 
