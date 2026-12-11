@@ -4,7 +4,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rand::Rng;
+use rand::{Rng, RngCore};
 use tokio::sync::mpsc as async_mpsc;
 use tokio_util::sync::CancellationToken;
 
