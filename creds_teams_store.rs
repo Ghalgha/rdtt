@@ -1,6 +1,7 @@
 use chrono::{DateTime, Duration, Local, Utc};
-use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use serde::de::{MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const TEAMS_REUSE_MIN_LEFT: Duration = Duration::minutes(30);
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct TurnCredentials {
     #[serde(rename = "Username")]
     pub username: String,
@@ -23,6 +24,71 @@ pub struct TurnCredentials {
     pub link: String,
 }
 
+impl<'de> Deserialize<'de> for TurnCredentials {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct TurnCredentialsVisitor;
+
+        impl<'de> Visitor<'de> for TurnCredentialsVisitor {
+            type Value = TurnCredentials;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a TURN credentials object or null")
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(TurnCredentials::default())
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut credentials = TurnCredentials::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.to_ascii_lowercase().as_str() {
+                        "username" => {
+                            if let Some(value) = map.next_value::<Option<String>>()? {
+                                credentials.username = value;
+                            }
+                        }
+                        "password" => {
+                            if let Some(value) = map.next_value::<Option<String>>()? {
+                                credentials.password = value;
+                            }
+                        }
+                        "serveraddrs" => {
+                            credentials.server_addrs =
+                                map.next_value::<Option<Vec<String>>>()?.unwrap_or_default();
+                        }
+                        "expiresat" => {
+                            if let Some(value) = map.next_value::<Option<DateTime<Utc>>>()? {
+                                credentials.expires_at = value;
+                            }
+                        }
+                        "link" => {
+                            if let Some(value) = map.next_value::<Option<String>>()? {
+                                credentials.link = value;
+                            }
+                        }
+                        _ => {
+                            let _: serde::de::IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                Ok(credentials)
+            }
+        }
+
+        deserializer.deserialize_any(TurnCredentialsVisitor)
+    }
+}
+
 fn log_teams(message: impl std::fmt::Display) {
     eprintln!("{} {message}", Local::now().format("%Y/%m/%d %H:%M:%S"));
 }
@@ -31,12 +97,69 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize)]
 struct TeamsStored {
-    #[serde(rename = "Creds", default)]
+    #[serde(rename = "Creds")]
     creds: TurnCredentials,
-    #[serde(rename = "Pending", default, skip_serializing_if = "is_false")]
+    #[serde(rename = "Pending", skip_serializing_if = "is_false")]
     pending: bool,
+}
+
+impl<'de> Deserialize<'de> for TeamsStored {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct TeamsStoredVisitor;
+
+        impl<'de> Visitor<'de> for TeamsStoredVisitor {
+            type Value = TeamsStored;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a stored Teams credentials object or null")
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(TeamsStored {
+                    creds: TurnCredentials::default(),
+                    pending: false,
+                })
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut stored = TeamsStored {
+                    creds: TurnCredentials::default(),
+                    pending: false,
+                };
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.to_ascii_lowercase().as_str() {
+                        "creds" => {
+                            if let Some(value) = map.next_value::<Option<TurnCredentials>>()? {
+                                stored.creds = value;
+                            }
+                        }
+                        "pending" => {
+                            if let Some(value) = map.next_value::<Option<bool>>()? {
+                                stored.pending = value;
+                            }
+                        }
+                        _ => {
+                            let _: serde::de::IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                Ok(stored)
+            }
+        }
+
+        deserializer.deserialize_any(TeamsStoredVisitor)
+    }
 }
 
 #[derive(Default)]
@@ -65,9 +188,9 @@ pub fn enable_teams_use_tracking() {
     teams_store().lock().unwrap().track_use = true;
 }
 
-fn read_teams_store_locked(path: Option<&Path>) -> HashMap<String, TeamsStored> {
+fn read_teams_store_locked(path: Option<&Path>) -> BTreeMap<String, TeamsStored> {
     let Some(path) = path else {
-        return HashMap::new();
+        return BTreeMap::new();
     };
     let Ok(raw) = fs::read(path) else {
         return HashMap::new();
@@ -75,7 +198,7 @@ fn read_teams_store_locked(path: Option<&Path>) -> HashMap<String, TeamsStored> 
     serde_json::from_slice(&raw).unwrap_or_default()
 }
 
-fn write_teams_store_locked(path: Option<&Path>, entries: &HashMap<String, TeamsStored>) {
+fn write_teams_store_locked(path: Option<&Path>, entries: &BTreeMap<String, TeamsStored>) {
     let Some(path) = path else {
         return;
     };
@@ -226,6 +349,36 @@ mod tests {
         state.path = None;
         state.track_use = false;
         state.own_pending.clear();
+    }
+
+    #[test]
+    fn stored_json_matches_go_case_insensitive_and_zero_value_decoding() {
+        let entries: BTreeMap<String, TeamsStored> = serde_json::from_str(
+            r#"{"7":{"cReDs":{"uSeRnAmE":"user","PASSWORD":"pass","serveraddrs":["127.0.0.1:3478"],"EXPIRESAT":"2030-01-01T12:00:00Z","LINK":"vkteams"},"pEnDiNg":null}}"#,
+        )
+        .unwrap();
+        let stored = entries.get("7").unwrap();
+        assert_eq!(stored.creds.username, "user");
+        assert_eq!(stored.creds.password, "pass");
+        assert_eq!(stored.creds.server_addrs, vec!["127.0.0.1:3478"]);
+        assert_eq!(stored.creds.link, "vkteams");
+        assert!(!stored.pending);
+
+        let zero_values: BTreeMap<String, TeamsStored> =
+            serde_json::from_str(r#"{"8":{"CREDS":null,"PENDING":null},"9":null}"#).unwrap();
+        assert!(zero_values.get("8").unwrap().creds.username.is_empty());
+        assert!(!zero_values.get("8").unwrap().pending);
+        assert!(zero_values.get("9").unwrap().creds.username.is_empty());
+    }
+
+    #[test]
+    fn stored_json_map_keys_are_sorted_like_go_json_marshal() {
+        let mut entries = BTreeMap::new();
+        entries.insert("2".to_owned(), TeamsStored { creds: TurnCredentials::default(), pending: false });
+        entries.insert("10".to_owned(), TeamsStored { creds: TurnCredentials::default(), pending: false });
+        let json = serde_json::to_string(&entries).unwrap();
+        assert!(json.starts_with(r#"{"10":"#));
+        assert!(json.find(r#""10":"#).unwrap() < json.find(r#""2":"#).unwrap());
     }
 
     #[test]
