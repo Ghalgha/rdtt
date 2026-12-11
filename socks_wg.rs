@@ -389,7 +389,7 @@ async fn handle_socks5_connection(
     {
         Ok(stream) => stream,
         Err(error) => {
-            let message = error.to_string().to_ascii_lowercase();
+            let message = error.to_string();
             let reply = if message.contains("refused") {
                 5 // connectionRefused
             } else if message.contains("network is unreachable") {
