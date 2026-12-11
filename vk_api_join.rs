@@ -411,7 +411,11 @@ pub async fn generate_hashes(access_token: &str, count: usize) -> Result<Vec<Str
     }
     let total = count.clamp(1, 10);
     let emulation = Emulation::builder().profile(Profile::Chrome146).build();
-    let client = Client::builder()
+    let client = crate::dns_chain::configure_wreq_builder(
+        Client::builder(),
+        &["api.vk.ru"],
+        &tokio_util::sync::CancellationToken::new(),
+    )
         .connect_timeout(std::time::Duration::from_secs(20))
         .read_timeout(std::time::Duration::from_secs(20))
         .emulation(emulation)
@@ -451,7 +455,11 @@ pub async fn obtain_access_token_via_http(
         return Ok(None);
     }
 
-    let client = Client::builder()
+    let client = crate::dns_chain::configure_wreq_builder(
+        Client::builder(),
+        &["oauth.vk.com", "vk.com", "vk.ru", "login.vk.ru", "id.vk.com", "api.vk.ru"],
+        &tokio_util::sync::CancellationToken::new(),
+    )
         .redirect(wreq::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(20))
         .read_timeout(std::time::Duration::from_secs(20))
