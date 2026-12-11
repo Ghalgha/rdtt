@@ -8,12 +8,23 @@ use chrono::Local;
 pub const PROFILE_FILE: &str = "vk_profile.json";
 pub const CAPTCHA_BROWSER_FP_FILE: &str = "captcha_browser_fp";
 
+fn deserialize_null_default_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profile {
+    #[serde(deserialize_with = "deserialize_null_default_string")]
     pub user_agent: String,
+    #[serde(deserialize_with = "deserialize_null_default_string")]
     pub sec_ch_ua: String,
+    #[serde(deserialize_with = "deserialize_null_default_string")]
     pub sec_ch_ua_mobile: String,
+    #[serde(deserialize_with = "deserialize_null_default_string")]
     pub sec_ch_ua_platform: String,
 }
 
@@ -22,7 +33,9 @@ pub struct Profile {
 pub struct SavedProfile {
     #[serde(flatten)]
     pub profile: Profile,
+    #[serde(deserialize_with = "deserialize_null_default_string")]
     pub device_json: String,
+    #[serde(deserialize_with = "deserialize_null_default_string")]
     pub browser_fp: String,
 }
 
