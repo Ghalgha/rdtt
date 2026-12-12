@@ -169,7 +169,7 @@ pub async fn send_password_list(
     running: &crate::wireguard::RunningWireGuard,
 ) {
     let _ = crate::wireguard_auth::cleanup_expired_passwords_with_wg(running);
-    let (text, inline_keyboard) = {
+    tokio::task::block_in_place(|| {
         let db = crate::server_runtime::runtime().db.lock().unwrap();
 
         let mut text = "🔐 *Пароли:*\n\n".to_owned();
@@ -224,16 +224,13 @@ pub async fn send_password_list(
         }
 
         text += "\n🟢 = свободен | 🔗 = привязан";
-        (text, inline_keyboard)
-    };
-
-    send_telegram(
-        token,
-        admin_id,
-        &text,
-        Some(json!({"inline_keyboard": inline_keyboard})),
-    )
-    .await;
+        tokio::runtime::Handle::current().block_on(send_telegram(
+            token,
+            admin_id,
+            &text,
+            Some(json!({"inline_keyboard": inline_keyboard})),
+        ));
+    });
 }
 
 async fn handle_callback(
@@ -471,13 +468,10 @@ struct BotInputState {
 }
 
 async fn telegram_updates(
+    client: &Client,
     token: &str,
     offset: i64,
 ) -> Result<Value, String> {
-    let client = Client::builder()
-        .timeout(Duration::from_secs(65))
-        .build()
-        .map_err(|error| error.to_string())?;
     let url = format!("https://api.telegram.org/bot{token}/getUpdates?timeout=60&offset={offset}");
     let response = client.get(url).send().await.map_err(|error| error.to_string())?;
     let mut stream = response.bytes_stream();
@@ -613,21 +607,28 @@ pub async fn bot_loop(
         return;
     }
 
-    let commands = json!({"commands":[
-        {"command":"new","description":"Создать временный пароль"},
-        {"command":"list","description":"Управление доступами"}
-    ]});
-    let _ = telegram_client()
-        .post(format!("https://api.telegram.org/bot{token}/setMyCommands"))
-        .header("Content-Type", "application/json")
-        .body(commands.to_string())
-        .send()
-        .await;
+    let commands_token = token.clone();
+    tokio::spawn(async move {
+        let commands = json!({"commands":[
+            {"command":"new","description":"Создать временный пароль"},
+            {"command":"list","description":"Управление доступами"}
+        ]});
+        let _ = telegram_client()
+            .post(format!("https://api.telegram.org/bot{commands_token}/setMyCommands"))
+            .header("Content-Type", "application/json")
+            .body(commands.to_string())
+            .send()
+            .await;
+    });
 
+    let updates_client = Client::builder()
+        .timeout(Duration::from_secs(65))
+        .build()
+        .expect("Telegram updates HTTP client");
     let mut offset = 0i64;
     let mut state = BotInputState::default();
     loop {
-        let updates = match telegram_updates(&token, offset).await {
+        let updates = match telegram_updates(&updates_client, &token, offset).await {
             Ok(value) => value,
             Err(_) => {
                 tokio::time::sleep(Duration::from_secs(2)).await;
