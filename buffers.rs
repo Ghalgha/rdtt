@@ -49,19 +49,26 @@ pub fn put_buf(buffer: SliceBuffer) {
 }
 
 pub fn get_buf_2048() -> Vec<u8> {
-    let mut buffer = buffer_2048_pool()
+    buffer_2048_pool()
         .lock()
         .unwrap()
         .pop()
-        .unwrap_or_else(|| vec![0; 2048]);
-    buffer.resize(2048, 0);
-    buffer
+        .unwrap_or_else(|| vec![0; 2048])
 }
 
 pub fn put_buf_2048(mut buffer: Vec<u8>) {
     if buffer.capacity() != 2048 {
         return;
     }
-    buffer.resize(2048, 0);
+    // The buffer was originally allocated with 2048 initialized bytes.
+    // truncate() only changes Vec's length; it does not overwrite the bytes.
+    // Restore that length without zero-filling the packet tail, matching
+    // Go's b[:2048] when a pooled slice is checked out again.
+    if buffer.len() < 2048 {
+        // SAFETY: every byte in this allocation was initialized when the
+        // buffer was created, and Vec::truncate does not modify the backing
+        // allocation. The capacity check above guarantees room for 2048.
+        unsafe { buffer.set_len(2048) };
+    }
     buffer_2048_pool().lock().unwrap().push(buffer);
 }
