@@ -383,7 +383,7 @@ pub fn relay_wireguard(
     let uplink_stop = std::sync::Arc::clone(&stop);
     let uplink_done = done_tx.clone();
     let uplink = thread::Builder::new().name("wg-client-uplink".into()).spawn(move || {
-        let mut buffer = vec![0u8; 1600];
+        let mut buffer = crate::buffers::get_buf();
         loop {
             if uplink_stop.load(Ordering::Acquire) {
                 break;
@@ -391,7 +391,7 @@ pub fn relay_wireguard(
             if uplink_connection.set_read_deadline(Some(std::time::Instant::now() + Duration::from_secs(30 * 60))).is_err() {
                 break;
             }
-            let count = match uplink_connection.read_packet_stream(&mut buffer) {
+            let count = match uplink_connection.read_packet_stream(buffer.as_mut_slice()) {
                 Ok(count) => count,
                 Err(error) => {
                     let _ = error;
@@ -417,12 +417,12 @@ pub fn relay_wireguard(
     let downlink_stop = std::sync::Arc::clone(&stop);
     let downlink_done = done_tx;
     let downlink = thread::Builder::new().name("wg-client-downlink".into()).spawn(move || {
-        let mut buffer = vec![0u8; 1600];
+        let mut buffer = crate::buffers::get_buf();
         loop {
             if downlink_stop.load(Ordering::Acquire) {
                 break;
             }
-            match downlink_socket.recv(&mut buffer) {
+            match downlink_socket.recv(buffer.as_mut_slice()) {
                 Ok(count) => {
                     crate::server_runtime::TOTAL_BYTES_TO_CLIENT.fetch_add(count as i64, Ordering::Relaxed);
                     if downlink_connection.write_packet_stream(&buffer[..count]).is_err() {
