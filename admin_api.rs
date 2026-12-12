@@ -95,8 +95,8 @@ struct AdminPasswordView {
     vk_hash: String,
     ports: String,
     max_devices: i64,
-    #[serde(serialize_with = "server_db::serialize_go_string_list")]
-    device_ids: Vec<String>,
+    #[serde(serialize_with = "server_db::serialize_go_string_vec")]
+    device_ids: Option<Vec<String>>,
     expires_at: i64,
     is_deactivated: bool,
     down_bytes: i64,
@@ -113,14 +113,15 @@ struct AdminPasswordView {
 fn is_zero(value: &i32) -> bool { *value == 0 }
 
 fn to_admin_password_view(password: &str, entry: &PasswordEntry) -> AdminPasswordView {
-    let mut device_ids = entry.device_ids.clone().unwrap_or_default();
-    if device_ids.is_empty() && !entry.device_id.is_empty() {
-        device_ids.push(entry.device_id.clone());
+    let mut device_ids = entry.device_ids.clone();
+    if device_ids.as_ref().is_none_or(Vec::is_empty) && !entry.device_id.is_empty() {
+        device_ids = Some(vec![entry.device_id.clone()]);
     }
     let max_devices = if entry.max_devices <= 0 { 1 } else { entry.max_devices };
     let active_devices = {
         let active = server_runtime::runtime().active_devices.lock().unwrap();
-        device_ids.iter().filter(|id| active.get(*id).copied().unwrap_or(0) > 0).count()
+        device_ids.as_ref().into_iter().flatten()
+            .filter(|id| active.get(*id).copied().unwrap_or(0) > 0).count()
     };
     let diagnostics = crate::server_netdiag::server_diag();
     AdminPasswordView {
@@ -171,48 +172,120 @@ fn split_request(request: Request<Body>) -> (Method, HeaderMap, String, Option<S
     let content_type = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_owned);
     (parts.method, parts.headers, remote, parts.uri.query().map(str::to_owned), content_type, body)
 }
-async fn parse_form(body: Body, query: Option<String>, content_type: Option<String>) -> Result<HashMap<String, String>, ()> {
+struct ParsedAdminForm {
+    values: HashMap<String, String>,
+    had_error: bool,
+}
+
+fn form_encoding_has_error(encoded: &[u8]) -> bool {
+    encoded.split(|byte| *byte == b'&').any(|pair| {
+        if pair.contains(&b';') {
+            return true;
+        }
+        let mut index = 0;
+        while index < pair.len() {
+            if pair[index] == b'%' {
+                if index + 2 >= pair.len()
+                    || !pair[index + 1].is_ascii_hexdigit()
+                    || !pair[index + 2].is_ascii_hexdigit()
+                {
+                    return true;
+                }
+                index += 3;
+            } else {
+                index += 1;
+            }
+        }
+        false
+    })
+}
+
+async fn parse_form(
+    body: Body,
+    query: Option<String>,
+    content_type: Option<String>,
+    parse_multipart: bool,
+) -> ParsedAdminForm {
     let mut values = HashMap::new();
-    let media_type = content_type.as_deref().and_then(|value| value.split(';').next()).unwrap_or("").trim();
-    if media_type.eq_ignore_ascii_case("multipart/form-data") {
-        let content_type = content_type.as_deref().ok_or(())?;
-        let boundary = multer::parse_boundary(content_type).map_err(|_| ())?;
-        let mut multipart = multer::Multipart::new(body.into_data_stream(), boundary);
-        while let Some(field) = multipart.next_field().await.map_err(|_| ())? {
-            if field.file_name().is_some() {
-                continue;
+    let mut had_error = false;
+    let media_type = content_type.as_deref()
+        .and_then(|value| value.split(';').next()).unwrap_or("").trim();
+
+    if media_type.eq_ignore_ascii_case("multipart/form-data") && parse_multipart {
+        // net/http.ParseMultipartForm adds multipart values after the URL query,
+        // so query values take precedence for duplicate keys.
+        if let Some(query) = query.as_deref() {
+            had_error |= form_encoding_has_error(query.as_bytes());
+            profile_http::insert_form_pairs(&mut values, query.as_bytes());
+        }
+        let multipart_result = async {
+            let content_type = content_type.as_deref().ok_or(())?;
+            let boundary = multer::parse_boundary(content_type).map_err(|_| ())?;
+            let mut multipart = multer::Multipart::new(body.into_data_stream(), boundary);
+            let mut body_values = HashMap::new();
+            while let Some(field) = multipart.next_field().await.map_err(|_| ())? {
+                if field.file_name().is_some() {
+                    continue;
+                }
+                let name = field.name().map(str::to_owned);
+                let value = field.bytes().await.map_err(|_| ())?;
+                if let Some(name) = name {
+                    let value = if name == "device_id" {
+                        server_db::encode_go_string_bytes(&value)
+                    } else {
+                        String::from_utf8_lossy(&value).into_owned()
+                    };
+                    body_values.entry(name).or_insert(value);
+                }
             }
-            let name = field.name().map(str::to_owned);
-            let value = field.bytes().await.map_err(|_| ())?;
-            if let Some(name) = name {
-                let value = if name == "device_id" {
-                    server_db::encode_go_string_bytes(&value)
-                } else {
-                    String::from_utf8_lossy(&value).into_owned()
-                };
-                values.entry(name).or_insert(value);
+            Ok::<_, ()>(body_values)
+        }.await;
+        match multipart_result {
+            Ok(body_values) => {
+                for (name, value) in body_values {
+                    values.entry(name).or_insert(value);
+                }
             }
+            Err(()) => had_error = true,
         }
     } else if media_type.eq_ignore_ascii_case("application/x-www-form-urlencoded") {
         let mut body = Box::pin(body);
         let mut bytes = BytesMut::new();
+        let mut read_error = false;
         loop {
             let frame = match std::future::poll_fn(|cx| body.as_mut().poll_frame(cx)).await {
                 Some(Ok(frame)) => frame,
-                Some(Err(_)) => return Err(()),
+                Some(Err(_)) => {
+                    read_error = true;
+                    break;
+                }
                 None => break,
             };
             if let Ok(data) = frame.into_data() {
-                if bytes.len() + data.len() > 64 * 1024 { return Err(()); }
+                if bytes.len() + data.len() > 10 * 1024 * 1024 {
+                    read_error = true;
+                    break;
+                }
                 bytes.extend_from_slice(&data);
             }
         }
-        profile_http::insert_form_pairs(&mut values, &bytes);
+        if read_error {
+            had_error = true;
+        } else {
+            had_error |= form_encoding_has_error(&bytes);
+            profile_http::insert_form_pairs(&mut values, &bytes);
+        }
+        // For URL-encoded POST forms, Go places body values before query values.
+        if let Some(query) = query.as_deref() {
+            had_error |= form_encoding_has_error(query.as_bytes());
+            profile_http::insert_form_pairs(&mut values, query.as_bytes());
+        }
+    } else if let Some(query) = query.as_deref() {
+        had_error |= form_encoding_has_error(query.as_bytes());
+        profile_http::insert_form_pairs(&mut values, query.as_bytes());
     }
-    if let Some(q) = query {
-        profile_http::insert_form_pairs(&mut values, q.as_bytes());
-    }
-    Ok(values)
+
+    ParsedAdminForm { values, had_error }
 }
 
 fn remove_device_peer(device: &server_db::ClientDevice) {
@@ -268,7 +341,11 @@ async fn handle_passwords(request: Request<Body>) -> Response<Body> {
         return admin_options_response("GET, POST");
     }
     if method != Method::GET && method != Method::POST {
-        return admin_error(StatusCode::METHOD_NOT_ALLOWED, "GET, POST", "method not allowed");
+        let mut response = admin_error(StatusCode::METHOD_NOT_ALLOWED, "GET, POST", "method not allowed");
+        response.headers_mut().remove("access-control-allow-methods");
+        response.headers_mut().remove("access-control-allow-headers");
+        response.headers_mut().remove(header::CACHE_CONTROL);
+        return response;
     }
     if !admin_authorized(&headers, &remote) {
         return admin_error(StatusCode::UNAUTHORIZED, "GET, POST", "unauthorized");
@@ -284,7 +361,7 @@ async fn handle_passwords(request: Request<Body>) -> Response<Body> {
             json_response(StatusCode::OK, "GET, POST", json!({"passwords": views}))
         }
         Method::POST => {
-            let form = parse_form(body, query, content_type).await.unwrap_or_default();
+            let form = parse_form(body, query, content_type, true).await.values;
             let vk_hash = form.get("vk_hash").cloned().unwrap_or_default();
             let days = match form.get("days").filter(|value| !value.is_empty()) {
                 Some(value) => match value.parse::<i64>() {
@@ -357,7 +434,7 @@ async fn handle_password_action(request: Request<Body>, action: &'static str) ->
     if method != Method::POST {
         return admin_error(StatusCode::METHOD_NOT_ALLOWED, "POST", "method not allowed");
     }
-    let form = parse_form(body, query, content_type).await.unwrap_or_default();
+    let form = parse_form(body, query, content_type, true).await.values;
     let password = form.get("password").cloned().unwrap_or_default();
     if password.is_empty() {
         return admin_error(StatusCode::BAD_REQUEST, "POST", "password is required");
@@ -421,10 +498,11 @@ async fn handle_update_password(request: Request<Body>) -> Response<Body> {
     if method != Method::POST {
         return admin_error(StatusCode::METHOD_NOT_ALLOWED, "POST", "method not allowed");
     }
-    let form = match parse_form(body, query, content_type).await {
-        Ok(form) => form,
-        Err(()) => return admin_error(StatusCode::BAD_REQUEST, "POST", "invalid form data"),
-    };
+    let parsed_form = parse_form(body, query, content_type, false).await;
+    if parsed_form.had_error {
+        return admin_error(StatusCode::BAD_REQUEST, "POST", "invalid form data");
+    }
+    let form = parsed_form.values;
     let password = form.get("password").cloned().unwrap_or_default();
     if password.is_empty() {
         return admin_error(StatusCode::BAD_REQUEST, "POST", "password is required");
@@ -465,7 +543,7 @@ async fn handle_unbind_device(request: Request<Body>) -> Response<Body> {
     if method != Method::POST {
         return admin_error(StatusCode::METHOD_NOT_ALLOWED, "POST", "method not allowed");
     }
-    let form = parse_form(body, query, content_type).await.unwrap_or_default();
+    let form = parse_form(body, query, content_type, true).await.values;
     let password = form.get("password").cloned().unwrap_or_default();
     if password.is_empty() {
         return admin_error(StatusCode::BAD_REQUEST, "POST", "password is required");
