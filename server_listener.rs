@@ -448,9 +448,12 @@ impl WrappedUdpListener {
 
     pub fn shutdown(&self) {
         self.accepting.store(false, Ordering::Release);
-        // Synchronize with peer creation so no unaccepted connection can be
-        // queued after the accept channel has been drained.
-        drop(self.peers.lock().unwrap());
+        // Synchronize with peer creation, then close every accepted and
+        // unaccepted peer so blocked connection handlers exit during shutdown.
+        let peers: Vec<_> = self.peers.lock().unwrap().values().cloned().collect();
+        for connection in peers {
+            <WrappedPacketConnection as crate::server_connections::PacketConnection>::close(&connection);
+        }
         if let Ok(receiver) = self.accept_rx.lock() {
             while let Ok((connection, _)) = receiver.try_recv() {
                 <WrappedPacketConnection as crate::server_connections::PacketConnection>::close(&connection);
