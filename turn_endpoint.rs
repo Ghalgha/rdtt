@@ -97,13 +97,13 @@ fn join_host_port(host: &str, port: &str) -> String {
 
 pub fn select_turn_target(tp: &TurnParams, entries: &[String], idx: isize) -> Result<TurnTarget, String> {
     if entries.is_empty() { return Err("нет TURN URL в учетных данных".into()); }
-    let index = idx.wrapping_abs() as usize;
-    let entry = &entries[index % entries.len()];
+    let index = if idx < 0 { idx.wrapping_neg() } else { idx };
+    let entry = &entries[(index % entries.len() as isize) as usize];
     let (mut host, mut port) = split_host_port_default(entry, DEFAULT_TURN_PORT)
         .map_err(|e| format!("разбор TURN URL {entry:?}: {e}"))?;
     if !tp.port.is_empty() { port = tp.port.clone(); }
     if !tp.hosts.is_empty() {
-        let selected = &tp.hosts[index % tp.hosts.len()];
+        let selected = &tp.hosts[(index % tp.hosts.len() as isize) as usize];
         let (h, p) = split_host_port_default(selected, "")
             .map_err(|e| format!("свой TURN-адрес: {e}"))?;
         host = h;
@@ -113,14 +113,16 @@ pub fn select_turn_target(tp: &TurnParams, entries: &[String], idx: isize) -> Re
 }
 
 
-fn resolve_turn_address(value: &str, cancellation: &CancellationToken) -> io::Result<SocketAddr> {
+fn resolve_turn_addresses(value: &str, cancellation: &CancellationToken) -> io::Result<Vec<SocketAddr>> {
     let (host, port) = split_host_port_default(value, DEFAULT_TURN_PORT)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     let port = port.parse::<u16>()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     let addresses = crate::dns_chain::resolve_host_port(cancellation, &host, port)?;
-    addresses.into_iter().next()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "TURN address did not resolve"))
+    if addresses.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::AddrNotAvailable, "TURN address did not resolve"));
+    }
+    Ok(addresses)
 }
 
 pub const TURN_DIAL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -171,10 +173,53 @@ fn dial_turn_conn_resolved(
     Ok(Arc::new(ConnectedUdpPacketConn::new(socket)))
 }
 
+fn dial_turn_conn_resolved_addresses(
+    target: &TurnTarget,
+    addresses: &[SocketAddr],
+    deadline: Instant,
+) -> io::Result<(Arc<dyn PacketConn>, SocketAddr)> {
+    let Some(first) = addresses.first().copied() else {
+        return Err(io::Error::new(io::ErrorKind::AddrNotAvailable, "TURN address did not resolve"));
+    };
+
+    if target.transport != TURN_TRANSPORT_TCP {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "TURN dial deadline exceeded"));
+        }
+        return dial_turn_conn_resolved(target, first, remaining).map(|conn| (conn, first));
+    }
+
+    let mut last_error = None;
+    for (index, address) in addresses.iter().copied().enumerate() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(last_error.unwrap_or_else(|| {
+                io::Error::new(io::ErrorKind::TimedOut, "TURN dial deadline exceeded")
+            }));
+        }
+        let attempts_left = (addresses.len() - index) as u32;
+        let attempt_timeout = if attempts_left > 1 {
+            remaining / attempts_left
+        } else {
+            remaining
+        };
+        match dial_turn_conn_resolved(target, address, attempt_timeout) {
+            Ok(conn) => return Ok((conn, address)),
+            Err(error) => last_error = Some(error),
+        }
+    }
+
+    Err(last_error.unwrap_or_else(|| {
+        io::Error::new(io::ErrorKind::AddrNotAvailable, "TURN address did not resolve")
+    }))
+}
+
 pub fn dial_turn_conn(target: &TurnTarget, timeout: Duration) -> io::Result<Arc<dyn PacketConn>> {
     let cancellation = CancellationToken::new();
-    let address = resolve_turn_address(&target.addr, &cancellation)?;
-    dial_turn_conn_resolved(target, address, timeout)
+    let deadline = Instant::now() + timeout;
+    let addresses = resolve_turn_addresses(&target.addr, &cancellation)?;
+    dial_turn_conn_resolved_addresses(target, &addresses, deadline).map(|(conn, _)| conn)
 }
 
 pub fn dial_turn_conn_default(target: &TurnTarget) -> io::Result<Arc<dyn PacketConn>> {
@@ -193,8 +238,9 @@ pub fn connect_turn_client_for_peer(
     let target = select_turn_target(params, &credentials.server_addrs, session_index)
         .map_err(crate::turn_client::TurnError::Protocol)?;
     let cancellation = CancellationToken::new();
-    let server_addr = resolve_turn_address(&target.addr, &cancellation)?;
-    let conn = dial_turn_conn_resolved(&target, server_addr, TURN_DIAL_TIMEOUT)?;
+    let deadline = Instant::now() + TURN_DIAL_TIMEOUT;
+    let addresses = resolve_turn_addresses(&target.addr, &cancellation)?;
+    let (conn, server_addr) = dial_turn_conn_resolved_addresses(&target, &addresses, deadline)?;
     let mut config = crate::turn_client::TurnClientConfig::new(
         server_addr,
         credentials.username.clone(),
@@ -229,15 +275,11 @@ pub fn connect_turn_client_for_peer_with_timeout(
         if cancellation.is_cancelled() {
             return Err(crate::turn_client::TurnError::Transaction("context canceled".into()));
         }
-        let server_addr = resolve_turn_address(&target.addr, &dial_cancellation)?;
+        let addresses = resolve_turn_addresses(&target.addr, &dial_cancellation)?;
         if dial_cancellation.is_cancelled() {
             return Err(crate::turn_client::TurnError::Io(io::Error::new(io::ErrorKind::TimedOut, "TURN dial deadline exceeded")));
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(crate::turn_client::TurnError::Io(io::Error::new(io::ErrorKind::TimedOut, "TURN dial deadline exceeded")));
-        }
-        let conn = dial_turn_conn_resolved(&target, server_addr, remaining)?;
+        let (conn, server_addr) = dial_turn_conn_resolved_addresses(&target, &addresses, deadline)?;
         if cancellation.is_cancelled() {
             return Err(crate::turn_client::TurnError::Transaction("context canceled".into()));
         }
