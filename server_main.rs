@@ -75,6 +75,25 @@ impl ServerFlags {
         let mut args = std::env::args().skip(1);
         while let Some(argument) = args.next() {
             let argument = argument.trim_start_matches('-');
+            if argument == "h" || argument == "help" {
+                eprintln!("Usage of rdtt-server:");
+                eprintln!("  -admin string\n        Telegram Admin ID");
+                eprintln!("  -admin-cert string\n        TLS сертификат admin API");
+                eprintln!("  -admin-key string\n        TLS ключ admin API");
+                eprintln!("  -admin-listen string\n        HTTPS адрес admin API; пусто = выключено");
+                eprintln!("  -admin-token-file string\n        файл токена admin API");
+                eprintln!("  -bot-token string\n        Telegram Bot Token");
+                eprintln!("  -bot-token-file string\n        файл Telegram Bot Token");
+                eprintln!("  -config-dir string\n        директория конфигурации (default \"/etc/wdtt\")");
+                eprintln!("  -dns string\n        DNS серверы для клиентов (default \"8.8.8.8\")");
+                eprintln!("  -listen string\n        DTLS адрес (default \"0.0.0.0:56000\")");
+                eprintln!("  -listen-direct string\n        адрес для клиентов без DTLS (RTP-obfs AEAD напрямую); пусто = выключено");
+                eprintln!("  -listen-raw string\n        адрес для raw-IP клиентов без WireGuard (свой TUN/NAT); пусто = выключено");
+                eprintln!("  -password string\n        пароль владельца");
+                eprintln!("  -password-file string\n        файл пароля владельца");
+                eprintln!("  -wg-port int\n        WireGuard UDP порт (default {})", crate::server_core::DEFAULT_INTERNAL_WG_PORT);
+                std::process::exit(0);
+            }
             let (name, value) = if let Some((name, value)) = argument.split_once('=') {
                 (name.to_owned(), value.to_owned())
             } else {
@@ -116,6 +135,11 @@ fn resolve_socket_addr(value: &str) -> Result<SocketAddr, String> {
         .map_err(|error| format!("{value}: {error}"))?
         .next()
         .ok_or_else(|| format!("{value}: address resolved to no endpoints"))
+}
+
+enum ServerSignal {
+    Shutdown,
+    Hangup(bool),
 }
 
 type ConnectionThreads = Arc<Mutex<Vec<JoinHandle<()>>>>;
@@ -866,6 +890,61 @@ async fn serve_admin_api(
 
 pub async fn run() -> Result<(), String> {
     let flags = ServerFlags::parse()?;
+    let cancellation = CancellationToken::new();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let wireguard_ready = Arc::new(AtomicBool::new(false));
+    let (signal_tx, mut signal_rx) = tokio::sync::mpsc::unbounded_channel();
+
+    #[cfg(unix)]
+    {
+        let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+            .map_err(|error| error.to_string())?;
+        let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+            .map_err(|error| error.to_string())?;
+        let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .map_err(|error| error.to_string())?;
+        let tx = signal_tx.clone();
+        let cancellation = cancellation.clone();
+        let cancelled = Arc::clone(&cancelled);
+        let wireguard_ready = Arc::clone(&wireguard_ready);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = interrupt.recv() => {
+                        cancelled.store(true, Ordering::Release);
+                        cancellation.cancel();
+                        let _ = tx.send(ServerSignal::Shutdown);
+                        break;
+                    }
+                    _ = terminate.recv() => {
+                        cancelled.store(true, Ordering::Release);
+                        cancellation.cancel();
+                        let _ = tx.send(ServerSignal::Shutdown);
+                        break;
+                    }
+                    _ = hangup.recv() => {
+                        let _ = tx.send(ServerSignal::Hangup(wireguard_ready.load(Ordering::Acquire)));
+                    }
+                }
+            }
+        });
+    }
+
+    #[cfg(not(unix))]
+    {
+        let tx = signal_tx.clone();
+        let cancellation = cancellation.clone();
+        let cancelled = Arc::clone(&cancelled);
+        tokio::spawn(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            cancelled.store(true, Ordering::Release);
+            cancellation.cancel();
+            let _ = tx.send(ServerSignal::Shutdown);
+        });
+    }
+
+    drop(signal_tx);
+
     let main_password = crate::utilities::load_optional_secret(
         &flags.password, &flags.password_file,
     ).map_err(|error| format!("[CONFIG] Пароль владельца: {error}"))?;
@@ -877,7 +956,6 @@ pub async fn run() -> Result<(), String> {
     eprintln!("   WDTT Server v2 (Multi-User)");
     eprintln!("══════════════════════════════════════════");
 
-    let cancellation = CancellationToken::new();
     crate::server_runtime::init_db(
         &flags.config_dir,
         &main_password,
@@ -901,10 +979,10 @@ pub async fn run() -> Result<(), String> {
         crate::server_netdiag::server_diag().set_port("raw", &flags.listen_raw);
     }
 
-    crate::optimization::enable_bbr();
     let running = Arc::new(
         crate::wireguard::start_from_server_runtime(&flags.config_dir, flags.wg_port).await?,
     );
+    wireguard_ready.store(true, Ordering::Release);
     if crate::server_runtime::server_wrap_keys().count() == 0 {
         return Err("[WRAP] нет активных паролей для WRAP".into());
     }
@@ -916,7 +994,6 @@ pub async fn run() -> Result<(), String> {
     let mut listeners = Vec::new();
     let mut accept_threads = Vec::new();
     let connection_threads: ConnectionThreads = Arc::new(Mutex::new(Vec::new()));
-    let cancelled = Arc::new(AtomicBool::new(false));
 
     let dtls_listener = Arc::new(
         crate::server_listener::WrappedUdpListener::bind(
@@ -1023,38 +1100,22 @@ pub async fn run() -> Result<(), String> {
     );
     eprintln!("[SERVER] Готов");
 
-    #[cfg(unix)]
-    let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
-        .map_err(|error| error.to_string())?;
-    #[cfg(unix)]
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .map_err(|error| error.to_string())?;
-
-    #[cfg(unix)]
-    {
-        loop {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => break,
-                _ = terminate.recv() => break,
-                _ = hangup.recv() => {
-                    eprintln!("[SYS] Получен сигнал SIGHUP. Перезагрузка базы паролей...");
-                    match crate::server_runtime::reload_db_with_wg(&running) {
-                        Ok(()) => eprintln!(
-                            "[SYS] База паролей успешно перезагружена! Активных ключей в памяти: {}",
-                            crate::server_runtime::server_wrap_keys().count()
-                        ),
-                        Err(error) => eprintln!("[ERR] Ошибка перезагрузки базы паролей: {error}"),
-                    }
-                }
+    loop {
+        match signal_rx.recv().await {
+            Some(ServerSignal::Shutdown) | None => break,
+            Some(ServerSignal::Hangup(false)) => {
+                eprintln!("[SYS] Получен сигнал SIGHUP. Перезагрузка базы паролей...");
+                eprintln!("[ERR] WireGuard еще не запущен, пропуск SIGHUP");
             }
-        }
-    }
-
-    #[cfg(not(unix))]
-    {
-        loop {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => break,
+            Some(ServerSignal::Hangup(true)) => {
+                eprintln!("[SYS] Получен сигнал SIGHUP. Перезагрузка базы паролей...");
+                match crate::server_runtime::reload_db_with_wg(&running) {
+                    Ok(()) => eprintln!(
+                        "[SYS] База паролей успешно перезагружена! Активных ключей в памяти: {}",
+                        crate::server_runtime::server_wrap_keys().count()
+                    ),
+                    Err(error) => eprintln!("[ERR] Ошибка перезагрузки базы паролей: {error}"),
+                }
             }
         }
     }

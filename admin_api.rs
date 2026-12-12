@@ -576,4 +576,5 @@ pub fn register_admin_api_routes() -> Router {
         .route("/admin/passwords/delete", any(|request: Request<Body>| handle_password_action(request, "delete")))
         .route("/admin/passwords/update", any(handle_update_password))
         .route("/admin/passwords/unbind-device", any(handle_unbind_device))
+        .layer(tower_http::limit::RequestBodyLimitLayer::new(64 * 1024))
 }

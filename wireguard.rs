@@ -258,7 +258,7 @@ pub async fn start_userspace_wg(
 
     let builder = tun_device
         .with_private_key(private_key)
-        .with_listen_port(0)
+        .with_listen_port(listen_port)
         .with_peers(peers)
         .with_uapi(uapi_server);
 
@@ -266,11 +266,6 @@ pub async fn start_userspace_wg(
         .build()
         .await
         .map_err(|e| format!("WireGuard device: {e}"))?;
-
-    if let Err(error) = send_uapi_set(WG_IFACE_NAME, &format!("listen_port={listen_port}\n\n")) {
-        device.stop().await;
-        return Err(error);
-    }
 
     if let Err(error) = crate::wireguard_config::configure_interface(
         WG_IFACE_NAME,
@@ -354,6 +349,7 @@ pub async fn start_from_server_runtime(
     listen_port: u16,
 ) -> Result<RunningWireGuard, String> {
     let keys = crate::server_keys::load_or_generate_keys(config_dir)?;
+    crate::optimization::enable_bbr();
     let peers = {
         let db = crate::server_runtime::runtime().db.lock().unwrap();
         persisted_peers(&db)
