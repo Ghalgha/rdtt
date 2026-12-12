@@ -9,7 +9,9 @@ use crate::creds_teams_store::TurnCredentials;
 use crate::obfs::{self, ObfsConfig, ReplayWindow};
 use crate::rtp_streams::{ObfsState, obfs_has_extension, obfs_peer_accepts_dual};
 use crate::turn_client::{TurnClient, TurnError, TurnRelay};
-use crate::turn_endpoint::{connect_turn_client_for_peer, TurnParams};
+use crate::turn_endpoint::{
+    connect_turn_client_for_peer_with_timeout, TurnParams, TURN_DIAL_TIMEOUT,
+};
 
 #[derive(Debug)]
 pub enum TurnSessionError {
@@ -175,8 +177,16 @@ impl TurnSession {
             ));
         }
 
+        let connect_cancellation = cancellation.clone();
         let client = tokio::task::spawn_blocking(move || {
-            connect_turn_client_for_peer(&params, &credentials, session_index, peer)
+            connect_turn_client_for_peer_with_timeout(
+                &params,
+                &credentials,
+                session_index,
+                peer,
+                &connect_cancellation,
+                TURN_DIAL_TIMEOUT,
+            )
         })
         .await
         .map_err(|error| TurnSessionError::Task(error.to_string()))?
