@@ -33,13 +33,21 @@ pub fn split_host_port_default(value: &str, default_port: &str) -> Result<(Strin
     let value = value.trim();
     if value.is_empty() { return Err("пустой адрес".into()); }
     if value.starts_with('[') {
-        let end = value.find(']').ok_or_else(|| format!("некорректный адрес {value:?}"))?;
-        let host = &value[1..end];
-        if host.is_empty() { return Err(format!("пустой хост в {value:?}")); }
-        let rest = &value[end+1..];
-        if rest.is_empty() { return Ok((host.to_string(), default_port.to_string())); }
-        let port = rest.strip_prefix(':').ok_or_else(|| format!("некорректный адрес {value:?}"))?;
-        return Ok((host.to_string(), port.to_string()));
+        if let Some(end) = value.find(']') {
+            let host = &value[1..end];
+            if host.is_empty() { return Err(format!("пустой хост в {value:?}")); }
+            let rest = &value[end+1..];
+            if rest.is_empty() { return Ok((host.to_string(), default_port.to_string())); }
+            if let Some(port) = rest.strip_prefix(':') {
+                return Ok((host.to_string(), port.to_string()));
+            }
+        }
+        let host = value.strip_prefix('[').unwrap_or(value);
+        let host = host.strip_suffix(']').unwrap_or(host);
+        if host.contains('[') || host.contains(']') {
+            return Err(format!("некорректный адрес {value:?}"));
+        }
+        return Ok((host.to_string(), default_port.to_string()));
     }
     if let Some((host, port)) = value.rsplit_once(':') {
         if !host.contains(':') {
@@ -318,6 +326,14 @@ mod tests {
             "5.6.7.8:3478".into(),
         ]);
         assert_eq!(got, vec!["1.2.3.4:3478", "turn.example.com:443", "5.6.7.8:3478"]);
+    }
+
+    #[test]
+    fn split_host_port_matches_unmatched_open_bracket_fallback() {
+        assert_eq!(
+            split_host_port_default("[host", DEFAULT_TURN_PORT).unwrap(),
+            ("host".to_owned(), DEFAULT_TURN_PORT.to_owned())
+        );
     }
 
     #[test]
