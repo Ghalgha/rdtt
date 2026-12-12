@@ -103,15 +103,8 @@ impl PacketConn for StunConn {
         loop {
             match consume_single_turn_frame(&state.buffer) {
                 Ok(frame_size) => {
-                    if frame_size > payload.len() {
-                        state.buffer.drain(..frame_size);
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            TURN_FRAME_TOO_LARGE,
-                        ));
-                    }
-
-                    payload[..frame_size].copy_from_slice(&state.buffer[..frame_size]);
+                    let copied = frame_size.min(payload.len());
+                    payload[..copied].copy_from_slice(&state.buffer[..copied]);
                     state.buffer.drain(..frame_size);
                     let address = state.stream.peer_addr()?;
                     return Ok((frame_size, address));
@@ -142,8 +135,7 @@ impl PacketConn for StunConn {
         self.write_stream
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .write_all(buffer)
-            .map(|()| buffer.len())
+            .write(buffer)
     }
 
     #[cfg(unix)]
