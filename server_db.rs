@@ -168,7 +168,7 @@ where
     serializer.serialize_str(&go_json_string(value))
 }
 
-fn serialize_go_string_vec<S>(
+pub(crate) fn serialize_go_string_vec<S>(
     value: &Option<Vec<String>>,
     serializer: S,
 ) -> Result<S::Ok, S::Error>
