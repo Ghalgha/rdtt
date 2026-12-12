@@ -2,7 +2,16 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use base64::{
+    alphabet,
+    engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig},
+    Engine as _,
+};
+
+const GO_STD_BASE64: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
+);
 use rand::{RngCore, rngs::OsRng};
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -24,12 +33,15 @@ fn decode_go_std_base64(value: &str) -> Result<Vec<u8>, String> {
         }
     }
 
-    STANDARD.decode(&filtered).map_err(|error| {
+    GO_STD_BASE64.decode(&filtered).map_err(|error| {
         let filtered_index = match error {
             base64::DecodeError::InvalidByte(index, _)
             | base64::DecodeError::InvalidLastSymbol(index, _) => index,
             base64::DecodeError::InvalidLength(_) => filtered.len() - filtered.len() % 4,
-            base64::DecodeError::InvalidPadding => filtered.len().saturating_sub(1),
+            base64::DecodeError::InvalidPadding => filtered
+                .iter()
+                .position(|byte| *byte == b'=')
+                .unwrap_or(filtered.len()),
         };
         let original_index = original_positions
             .get(filtered_index)
@@ -62,7 +74,7 @@ pub fn generate_key_pair() -> Result<(String, String), String> {
     private[31] = (private[31] & 127) | 64;
     let secret = StaticSecret::from(private);
     let public = PublicKey::from(&secret);
-    Ok((STANDARD.encode(private), STANDARD.encode(public.as_bytes())))
+    Ok((GO_STD_BASE64.encode(private), GO_STD_BASE64.encode(public.as_bytes())))
 }
 
 pub fn load_or_generate_keys(dir: impl AsRef<Path>) -> Result<WgKeys, String> {
