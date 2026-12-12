@@ -68,7 +68,39 @@ pub fn parse_diag_request(plain: &[u8]) -> Option<DiagRequest> {
     {
         return None;
     }
-    let request: DiagRequest = serde_json::from_slice(&plain[DIAG_REQUEST_MAGIC.len()..]).ok()?;
+    let json = String::from_utf8_lossy(&plain[DIAG_REQUEST_MAGIC.len()..]);
+    let value: serde_json::Value = serde_json::from_str(&json).ok()?;
+    let object = value.as_object()?;
+    let mut request = DiagRequest::default();
+    for (name, value) in object {
+        let field = if name.eq_ignore_ascii_case("n") {
+            0
+        } else if name.eq_ignore_ascii_case("t") {
+            1
+        } else if name.eq_ignore_ascii_case("p") {
+            2
+        } else if name.eq_ignore_ascii_case("d") {
+            3
+        } else if name.eq_ignore_ascii_case("rs") {
+            4
+        } else if name.eq_ignore_ascii_case("pad") {
+            5
+        } else {
+            continue;
+        };
+        if value.is_null() {
+            continue;
+        }
+        match field {
+            0 => request.nonce = value.as_str()?.to_owned(),
+            1 => request.time = value.as_i64()?,
+            2 => request.pass_id = value.as_str()?.to_owned(),
+            3 => request.device = value.as_str()?.to_owned(),
+            4 => request.reply_size = value.as_i64()?,
+            5 => request.pad = value.as_str()?.to_owned(),
+            _ => unreachable!(),
+        }
+    }
     if request.nonce.len() != 32 || hex::decode(&request.nonce).is_err() {
         return None;
     }
@@ -160,7 +192,7 @@ pub fn human_ago(seconds: i64) -> String {
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use chrono::TimeZone;
 use crate::obfs::{new_obfs_config, new_obfs_state, unwrap_packet, wrap_packet};
 use crate::server_db::{self, Database, PasswordEntry};
@@ -168,13 +200,20 @@ use crate::server_runtime;
 use crate::wrap_key_store::wrap_key_id;
 
 #[derive(Clone)]
-struct DiagEvent { at: SystemTime, listener: String, source: String, text: String }
-struct DiagAuthFail { listener: String, source: String, count: usize, logged: usize, last: SystemTime, last_log: Option<SystemTime> }
+struct DiagEvent { at: SystemTime, elapsed: Instant, listener: String, source: String, text: String }
+struct DiagAuthFail {
+    listener: String,
+    source: String,
+    count: usize,
+    logged: usize,
+    last_elapsed: Instant,
+    last_log: Option<Instant>,
+}
 struct DiagInner {
     key: Option<Vec<u8>>, token: String, ports: HashMap<String, i32>,
-    seen: HashMap<String, SystemTime>, tokens: f64, last_refill: Option<SystemTime>,
+    seen: HashMap<String, Instant>, tokens: f64, last_refill: Option<Instant>,
     events: Vec<DiagEvent>, auth_fails: HashMap<String, DiagAuthFail>,
-    probes: HashMap<String, usize>, probe_log: Vec<SystemTime>,
+    probes: HashMap<String, usize>, probe_log: Vec<Instant>,
 }
 impl Default for DiagInner {
     fn default() -> Self {
@@ -189,7 +228,14 @@ static SERVER_DIAG: OnceLock<DiagState> = OnceLock::new();
 pub fn server_diag() -> &'static DiagState { SERVER_DIAG.get_or_init(DiagState::default) }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum DiagProbeResult { NotProbe, Consumed, Reply(Vec<u8>) }
+pub struct DiagProbeReply {
+    pub packet: Vec<u8>,
+    pub key_kind: String,
+    pub status: String,
+    pub reply_len: usize,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DiagProbeResult { NotProbe, Consumed, Reply(DiagProbeReply) }
 
 fn elapsed_seconds(later: SystemTime, earlier: SystemTime) -> f64 {
     match later.duration_since(earlier) { Ok(d) => d.as_secs_f64(), Err(e) => -e.duration().as_secs_f64() }
@@ -242,49 +288,57 @@ impl DiagState {
     pub fn admit(&self, request: &DiagRequest, now: SystemTime) -> bool {
         let skew = elapsed_seconds(now, UNIX_EPOCH) - request.time as f64;
         if skew > DIAG_CLOCK_SKEW_SECS as f64 || skew < -(DIAG_CLOCK_SKEW_SECS as f64) { return false; }
+        let monotonic_now = Instant::now();
         let mut state = self.inner.lock().unwrap();
         if let Some(last) = state.last_refill {
-            state.tokens += elapsed_seconds(now, last) * DIAG_RATE_PER_SEC;
+            state.tokens += monotonic_now.saturating_duration_since(last).as_secs_f64() * DIAG_RATE_PER_SEC;
             if state.tokens > DIAG_RATE_BURST { state.tokens = DIAG_RATE_BURST; }
         }
-        state.last_refill = Some(now);
+        state.last_refill = Some(monotonic_now);
         if state.tokens < 1.0 || state.seen.contains_key(&request.nonce) { return false; }
         if state.seen.len() >= 8192 {
-            state.seen.retain(|_, at| elapsed_seconds(now, *at) <= 2.0 * DIAG_CLOCK_SKEW_SECS as f64);
+            state.seen.retain(|_, at| monotonic_now.saturating_duration_since(*at).as_secs_f64() <= 2.0 * DIAG_CLOCK_SKEW_SECS as f64);
             if state.seen.len() >= 8192 { return false; }
         }
-        state.seen.insert(request.nonce.clone(), now); state.tokens -= 1.0; true
+        state.seen.insert(request.nonce.clone(), monotonic_now); state.tokens -= 1.0; true
     }
     pub fn note_auth_failure(&self, listener: &str, address: &str) {
-        let source = source_ip(address); let now = SystemTime::now(); let key = format!("{listener}|{source}");
+        let source = source_ip(address); let now = SystemTime::now(); let monotonic_now = Instant::now(); let key = format!("{listener}|{source}");
         let mut state = self.inner.lock().unwrap();
-        let expired = state.auth_fails.get(&key).is_some_and(|f| elapsed_seconds(now, f.last) > DIAG_JOURNAL_WINDOW_SECS as f64);
+        let expired = state.auth_fails.get(&key).is_some_and(|f| monotonic_now.saturating_duration_since(f.last_elapsed).as_secs_f64() > DIAG_JOURNAL_WINDOW_SECS as f64);
         if !state.auth_fails.contains_key(&key) || expired {
-            state.auth_fails.insert(key.clone(), DiagAuthFail { listener: listener.into(), source: source.clone(), count: 0, logged: 0, last: now, last_log: None });
+            state.auth_fails.insert(key.clone(), DiagAuthFail { listener: listener.into(), source: source.clone(), count: 0, logged: 0, last_elapsed: monotonic_now, last_log: None });
         }
         let log_count = {
-            let f = state.auth_fails.get_mut(&key).unwrap(); f.count += 1; f.last = now;
-            if f.last_log.is_none_or(|last| elapsed_seconds(now, last) >= DIAG_LOG_INTERVAL_SECS as f64) {
-                let count = f.count - f.logged; f.logged = f.count; f.last_log = Some(now); Some(count)
+            let f = state.auth_fails.get_mut(&key).unwrap(); f.count += 1; f.last_elapsed = monotonic_now;
+            if f.last_log.is_none_or(|last| monotonic_now.saturating_duration_since(last).as_secs_f64() >= DIAG_LOG_INTERVAL_SECS as f64) {
+                let count = f.count - f.logged; f.logged = f.count; f.last_log = Some(monotonic_now); Some(count)
             } else { None }
         };
         let line = if let Some(count) = log_count {
-            Self::add_event_locked(&mut state, DiagEvent { at: now, listener: listener.into(), source: source.clone(), text: format!("не расшифровано пакетов: {count}") });
+            Self::add_event_locked(&mut state, DiagEvent { at: now, elapsed: monotonic_now, listener: listener.into(), source: source.clone(), text: format!("не расшифровано пакетов: {count}") });
             Some(format!("[DIAG] {} ← {}: {} пакетов не расшифровано ни одним паролем — у клиента неверный или удалённый пароль", listener.to_ascii_uppercase(), source, count))
         } else { None };
         if state.auth_fails.len() > 512 {
-            state.auth_fails.retain(|_, f| elapsed_seconds(now, f.last) <= DIAG_JOURNAL_WINDOW_SECS as f64);
+            state.auth_fails.retain(|_, f| monotonic_now.saturating_duration_since(f.last_elapsed).as_secs_f64() <= DIAG_JOURNAL_WINDOW_SECS as f64);
         }
         drop(state); if let Some(line) = line { crate::server_log!("{line}"); }
     }
     pub fn note_probe(&self, listener: &str, address: &str, key_kind: &str, status: &str, reply_len: usize) {
-        let now = SystemTime::now(); let source = source_ip(address); let mut state = self.inner.lock().unwrap();
-        *state.probes.entry(status.into()).or_insert(0) += 1; state.probe_log.push(now);
-        Self::add_event_locked(&mut state, DiagEvent { at: now, listener: listener.into(), source: source.clone(), text: format!("проба ({key_kind}): {}", diag_status_text(status)) });
+        let now = SystemTime::now(); let monotonic_now = Instant::now(); let source = source_ip(address); let mut state = self.inner.lock().unwrap();
+        *state.probes.entry(status.into()).or_insert(0) += 1; state.probe_log.push(monotonic_now);
+        Self::add_event_locked(&mut state, DiagEvent { at: now, elapsed: monotonic_now, listener: listener.into(), source: source.clone(), text: format!("проба ({key_kind}): {}", diag_status_text(status)) });
         drop(state);
         crate::server_log!("[DIAG] Проба через VK → {} от {} (ключ: {}): {}, ответ {} Б", listener.to_ascii_uppercase(), source, key_kind, diag_status_text(status), reply_len);
     }
     pub fn answer_diag_probe(&self, listener: &str, raw: &[u8], request: &DiagRequest, key: &[u8], password_key_id: &str, address: &str) -> Option<Vec<u8>> {
+        self.answer_diag_probe_with_info(listener, raw, request, key, password_key_id, address)
+            .map(|reply| reply.packet)
+    }
+    pub fn answer_diag_probe_with_info(
+        &self, listener: &str, raw: &[u8], request: &DiagRequest, key: &[u8],
+        password_key_id: &str, address: &str,
+    ) -> Option<DiagProbeReply> {
         if !self.admit(request, SystemTime::now()) { return None; }
         let key_kind = if password_key_id.is_empty() { "сервера" } else { "пароля" };
         let pass_id = if password_key_id.is_empty() { request.pass_id.as_str() } else { password_key_id };
@@ -299,37 +353,36 @@ impl DiagState {
         if raw.len() > 1 { config.payload_type = raw[1] & 0x7f; if config.payload_type == 96 { config.padding_max = 60; } }
         let mut state = new_obfs_state().ok()?;
         let wrapped = wrap_packet(key, &payload, &config, &mut state).ok()?;
-        self.note_probe(listener, address, key_kind, &status, payload.len()); Some(wrapped)
+        Some(DiagProbeReply { packet: wrapped, key_kind: key_kind.to_owned(), status, reply_len: payload.len() })
     }
-    pub fn try_diag_key(&self, listener: &str, raw: &[u8], address: &str) -> DiagProbeResult {
+    pub fn try_diag_key(&self, listener: &str, raw: &[u8], address: &str, scratch: &mut [u8]) -> DiagProbeResult {
         let Some(key) = self.diag_key() else { return DiagProbeResult::NotProbe; };
-        let mut scratch = vec![0u8; 1600];
-        let Ok(size) = unwrap_packet(&key, raw, &mut scratch) else { return DiagProbeResult::NotProbe; };
+        let Ok(size) = unwrap_packet(&key, raw, scratch) else { return DiagProbeResult::NotProbe; };
         let Some(request) = parse_diag_request(&scratch[..size]) else { return DiagProbeResult::Consumed; };
-        match self.answer_diag_probe(listener, raw, &request, &key, "", address) {
+        match self.answer_diag_probe_with_info(listener, raw, &request, &key, "", address) {
             Some(reply) => DiagProbeResult::Reply(reply), None => DiagProbeResult::Consumed
         }
     }
     pub fn report(&self) -> String {
-        let now = SystemTime::now(); let mut state = self.inner.lock().unwrap();
+        let monotonic_now = Instant::now(); let mut state = self.inner.lock().unwrap();
         let mut out = String::from("🩺 *Диагностика подключений* (за 15 мин)\n\n");
         let port = |name: &str| state.ports.get(name).filter(|p| **p > 0).map(|p| p.to_string()).unwrap_or_else(|| "—".into());
         out.push_str(&format!("Порты: DTLS {} · Direct {} · Raw {}\n", port("dtls"), port("direct"), port("raw")));
         out.push_str(if state.key.is_some() { "Ключ диагностики: ✅ (кладётся в новые ссылки)\n" } else { "Ключ диагностики: ❌ не загружен\n" });
-        let recent = state.probe_log.iter().filter(|at| elapsed_seconds(now, **at) <= DIAG_JOURNAL_WINDOW_SECS as f64).count();
-        state.probe_log.retain(|at| elapsed_seconds(now, *at) <= DIAG_JOURNAL_WINDOW_SECS as f64);
+        let recent = state.probe_log.iter().filter(|at| monotonic_now.saturating_duration_since(**at).as_secs_f64() <= DIAG_JOURNAL_WINDOW_SECS as f64).count();
+        state.probe_log.retain(|at| monotonic_now.saturating_duration_since(*at).as_secs_f64() <= DIAG_JOURNAL_WINDOW_SECS as f64);
         out.push_str(&format!("\n*Пробы клиентов через VK:* {recent}\n"));
         if recent == 0 { out.push_str("_нет — значит, ни один клиент не дошёл до сервера с проверкой_\n"); }
-        let mut failures: Vec<&DiagAuthFail> = state.auth_fails.values().filter(|f| elapsed_seconds(now, f.last) <= DIAG_JOURNAL_WINDOW_SECS as f64).collect();
-        failures.sort_by(|a,b| b.last.cmp(&a.last));
+        let mut failures: Vec<&DiagAuthFail> = state.auth_fails.values().filter(|f| monotonic_now.saturating_duration_since(f.last_elapsed).as_secs_f64() <= DIAG_JOURNAL_WINDOW_SECS as f64).collect();
+        failures.sort_by(|a,b| b.last_elapsed.cmp(&a.last_elapsed));
         if !failures.is_empty() {
             out.push_str("\n*Не расшифровано (неверный пароль у клиента):*\n");
             for f in failures.iter().take(8) {
-                let ago = elapsed_seconds(now, f.last) as i64;
+                let ago = monotonic_now.saturating_duration_since(f.last_elapsed).as_secs() as i64;
                 out.push_str(&format!("• {} ← `{}`: {} шт., {} назад\n", f.listener.to_ascii_uppercase(), f.source, f.count, human_ago(ago)));
             }
         }
-        let events: Vec<&DiagEvent> = state.events.iter().filter(|e| elapsed_seconds(now, e.at) <= DIAG_JOURNAL_WINDOW_SECS as f64).collect();
+        let events: Vec<&DiagEvent> = state.events.iter().filter(|e| monotonic_now.saturating_duration_since(e.elapsed).as_secs_f64() <= DIAG_JOURNAL_WINDOW_SECS as f64).collect();
         if !events.is_empty() {
             out.push_str("\n*Последние события:*\n");
             for e in events.iter().skip(events.len().saturating_sub(10)) {

@@ -136,7 +136,7 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
                     if let Some(request) =
                         crate::server_netdiag::parse_diag_request(&buffer[..size])
                     {
-                        if let Some(reply) = crate::server_netdiag::server_diag().answer_diag_probe(
+                        if let Some(reply) = crate::server_netdiag::server_diag().answer_diag_probe_with_info(
                             &self.listener,
                             &packet,
                             &request,
@@ -145,7 +145,12 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
                             &self.remote.to_string(),
                         ) {
                             if let Some(socket) = self.socket.lock().unwrap().as_ref() {
-                                let _ = socket.send_to(&reply, self.remote);
+                                if socket.send_to(&reply.packet, self.remote).is_ok() {
+                                    crate::server_netdiag::server_diag().note_probe(
+                                        &self.listener, &self.remote.to_string(), &reply.key_kind,
+                                        &reply.status, reply.reply_len,
+                                    );
+                                }
                             }
                         }
                         crate::wrap_key_store::zero_bytes(&mut key);
@@ -170,10 +175,16 @@ impl crate::server_connections::PacketConnection for WrappedPacketConnection {
                         &self.listener,
                         &packet,
                         &self.remote.to_string(),
+                        buffer,
                     ) {
                         crate::server_netdiag::DiagProbeResult::Reply(reply) => {
                             if let Some(socket) = self.socket.lock().unwrap().as_ref() {
-                                let _ = socket.send_to(&reply, self.remote);
+                                if socket.send_to(&reply.packet, self.remote).is_ok() {
+                                    crate::server_netdiag::server_diag().note_probe(
+                                        &self.listener, &self.remote.to_string(), &reply.key_kind,
+                                        &reply.status, reply.reply_len,
+                                    );
+                                }
                             }
                         }
                         crate::server_netdiag::DiagProbeResult::Consumed => {}
