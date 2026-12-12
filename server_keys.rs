@@ -14,12 +14,45 @@ pub struct WgKeys {
     pub client_public: String,
 }
 
+fn decode_go_std_base64(value: &str) -> Result<Vec<u8>, String> {
+    let mut filtered = Vec::with_capacity(value.len());
+    let mut original_positions = Vec::with_capacity(value.len());
+    for (index, byte) in value.bytes().enumerate() {
+        if byte != b'\r' && byte != b'\n' {
+            filtered.push(byte);
+            original_positions.push(index);
+        }
+    }
+
+    STANDARD.decode(&filtered).map_err(|error| {
+        let filtered_index = match error {
+            base64::DecodeError::InvalidByte(index, _)
+            | base64::DecodeError::InvalidLastSymbol(index, _) => index,
+            base64::DecodeError::InvalidLength(_) => filtered.len() - filtered.len() % 4,
+            base64::DecodeError::InvalidPadding => filtered.len().saturating_sub(1),
+        };
+        let original_index = original_positions
+            .get(filtered_index)
+            .copied()
+            .unwrap_or(value.len());
+        format!("illegal base64 data at input byte {original_index}")
+    })
+}
+
 pub fn base64_to_hex(value: &str) -> Result<String, String> {
-    let bytes = STANDARD.decode(value).map_err(|e| e.to_string())?;
+    let bytes = decode_go_std_base64(value)?;
     if bytes.len() != 32 {
         return Err(format!("key length {} != 32", bytes.len()));
     }
     Ok(hex::encode(bytes))
+}
+
+fn wg_log(message: &str) {
+    eprintln!(
+        "{} {}",
+        chrono::Local::now().format("%Y/%m/%d %H:%M:%S"),
+        message
+    );
 }
 
 pub fn generate_key_pair() -> Result<(String, String), String> {
@@ -53,13 +86,13 @@ pub fn load_or_generate_keys(dir: impl AsRef<Path>) -> Result<WgKeys, String> {
             };
             if [&keys.server_private, &keys.server_public, &keys.client_private, &keys.client_public]
                 .iter().all(|key| base64_to_hex(key).is_ok()) {
-                eprintln!("[WG] Ключи загружены из {}", file.display());
+                wg_log(&format!("[WG] Ключи загружены из {}", file.display()));
                 return Ok(keys);
             }
         }
     }
 
-    eprintln!("[WG] Генерирую новые ключи...");
+    wg_log("[WG] Генерирую новые ключи...");
     let (server_private, server_public) = generate_key_pair()?;
     let (client_private, client_public) = generate_key_pair()?;
     let keys = WgKeys { server_private, server_public, client_private, client_public };
@@ -73,7 +106,7 @@ pub fn load_or_generate_keys(dir: impl AsRef<Path>) -> Result<WgKeys, String> {
     directory_builder.create(dir).map_err(|e| format!("create key directory: {e}"))?;
     write_secret_file(&file, format!("{}\n{}\n{}\n{}\n",
         keys.server_private, keys.server_public, keys.client_private, keys.client_public).as_bytes())?;
-    eprintln!("[WG] Ключи сохранены в {}", file.display());
+    wg_log(&format!("[WG] Ключи сохранены в {}", file.display()));
     Ok(keys)
 }
 
