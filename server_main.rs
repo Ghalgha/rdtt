@@ -168,6 +168,7 @@ fn spawn_dtls_accept_loop(
                             eprintln!("[DTLS] connection: {error}");
                         }
                     }
+                    Err(error) if error.contains("diagnostic probe") => {}
                     Err(error) => eprintln!("[DTLS] handshake: {error}"),
                 }
             });
