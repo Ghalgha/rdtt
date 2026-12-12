@@ -188,7 +188,7 @@ impl RawRouter {
             let count = match file.read(&mut buffer) {
                 Ok(count) => count,
                 Err(error) => {
-                    eprintln!("[RAW] downlink остановлен: {error}");
+                    crate::server_log!("[RAW] downlink остановлен: {error}");
                     return;
                 }
             };
@@ -199,12 +199,12 @@ impl RawRouter {
             let destination = Ipv4Addr::new(packet[16], packet[17], packet[18], packet[19]).to_string();
             let Some(worker) = self.pick_downlink_conn(&destination, packet.len()) else {
                 if self.no_session_logged.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-                    eprintln!("[RAW] downlink: нет сессии для {destination} (пакет от интернета, но клиент не зарегистрирован)");
+                    crate::server_log!("[RAW] downlink: нет сессии для {destination} (пакет от интернета, но клиент не зарегистрирован)");
                 }
                 continue;
             };
             if self.first_downlink.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-                eprintln!("[RAW] Первый downlink-пакет доставлен клиенту {destination} ({} байт)", packet.len());
+                crate::server_log!("[RAW] Первый downlink-пакет доставлен клиенту {destination} ({} байт)", packet.len());
             }
             let mut output = crate::buffers::get_buf_2048();
             output[..packet.len()].copy_from_slice(packet);
@@ -307,7 +307,7 @@ pub fn new_raw_router() -> Result<Arc<RawRouter>, String> {
     setup_raw_nat(RAW_IFACE_NAME)?;
     let router = RawRouter::new(tun_file)
         .map_err(|error| format!("raw TUN router: {error}"))?;
-    eprintln!(
+    crate::server_log!(
         "[RAW] TUN {} поднят ({}), MTU {}",
         RAW_IFACE_NAME, RAW_SERVER_CIDR, RAW_MTU
     );

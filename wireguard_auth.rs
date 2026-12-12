@@ -79,7 +79,7 @@ pub fn handle_get_config(
                 device.pub_key = public_key;
                 db.devices.insert(device_id.to_owned(), Some(device.clone()));
                 let _ = server_runtime::save_db_locked(db);
-                eprintln!("[WG] Сгенерированы ключи для устройства {device_id} (IP: {})", device.ip);
+                crate::server_log!("[WG] Сгенерированы ключи для устройства {device_id} (IP: {})", device.ip);
             }
             _ => return GetConfigResult::NoConfig,
         }
@@ -243,10 +243,10 @@ pub async fn expired_password_janitor(running: &crate::wireguard::RunningWireGua
         ticker.tick().await;
         match cleanup_expired_passwords_with_wg(running) {
             Ok(removed) if removed > 0 => {
-                eprintln!("[DB] Удалено истёкших паролей: {removed}");
+                crate::server_log!("[DB] Удалено истёкших паролей: {removed}");
             }
             Ok(_) => {}
-            Err(error) => eprintln!("[DB] Ошибка очистки истёкших паролей: {error}"),
+            Err(error) => crate::server_log!("[DB] Ошибка очистки истёкших паролей: {error}"),
         }
     }
 }

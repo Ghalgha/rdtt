@@ -1,8 +1,7 @@
 use crate::utilities::run_cmd;
-use chrono::Local;
 
 fn log_println(message: &str) {
-    eprintln!("{} {message}", Local::now().format("%Y/%m/%d %H:%M:%S"));
+    crate::server_log!("{message}");
 }
 
 /// Applies the TCP BBR settings used by the original server.

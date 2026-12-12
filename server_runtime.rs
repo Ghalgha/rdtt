@@ -210,7 +210,7 @@ pub fn add_raw_downlink_bytes(device_id: &str, count: i64) {
     traffic.entry(device_id.to_owned()).or_default().down += count;
 }
 
-pub fn flush_raw_device_traffic_locked() {
+pub fn flush_raw_device_traffic_locked(db: &mut Database) {
     let snapshot = {
         let mut traffic = raw_device_traffic().lock().unwrap();
         if traffic.is_empty() {
@@ -219,7 +219,6 @@ pub fn flush_raw_device_traffic_locked() {
         std::mem::take(&mut *traffic)
     };
 
-    let mut db = runtime().db.lock().unwrap();
     for (device_id, counter) in snapshot {
         if counter.up == 0 && counter.down == 0 {
             continue;

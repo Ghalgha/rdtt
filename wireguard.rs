@@ -149,7 +149,7 @@ fn create_uapi_server(iface_name: &str) -> Result<(UapiServer, UapiSocket), Stri
                             std::thread::sleep(Duration::from_millis(50));
                         }
                         Err(error) => {
-                            eprintln!("[WG] UAPI accept: {error}");
+                            crate::server_log!("[WG] UAPI accept: {error}");
                             break;
                         }
                     }
@@ -249,7 +249,7 @@ pub async fn start_userspace_wg(
                 .map_err(|fallback_error| {
                     format!("CreateTUN: {optimized_error}; fallback: {fallback_error}")
                 })?;
-            eprintln!("[WG] Совместимый TUN без VNET_HDR: {optimized_error}");
+            crate::server_log!("[WG] Совместимый TUN без VNET_HDR: {optimized_error}");
             DeviceBuilder::new()
                 .with_udp(LoopbackOnlyUdpFactory::default())
                 .with_ip(tun)
@@ -281,7 +281,7 @@ pub async fn start_userspace_wg(
         return Err(error);
     }
 
-    eprintln!("[WG] Запущен на порту {listen_port}");
+    crate::server_log!("[WG] Запущен на порту {listen_port}");
     Ok(RunningWireGuard {
         device: tokio::sync::Mutex::new(Some(device)),
         keys,
@@ -298,14 +298,14 @@ pub fn persisted_peers(db: &crate::server_db::Database) -> Vec<Peer> {
             let public_key = match decode_public_key(&device.pub_key) {
                 Ok(key) => key,
                 Err(error) => {
-                    eprintln!("[WG] Некорректный публичный ключ устройства {}: {error}", device.device_id);
+                    crate::server_log!("[WG] Некорректный публичный ключ устройства {}: {error}", device.device_id);
                     return None;
                 }
             };
             let allowed_ip = match format!("{}/32", device.ip).parse::<ipnetwork21::IpNetwork>() {
                 Ok(network) => network,
                 Err(error) => {
-                    eprintln!("[WG] Некорректный IP устройства {}: {error}", device.device_id);
+                    crate::server_log!("[WG] Некорректный IP устройства {}: {error}", device.device_id);
                     return None;
                 }
             };
@@ -358,7 +358,7 @@ pub async fn start_from_server_runtime(
     let running = start_userspace_wg(listen_port, &server_private, peers, keys).await?;
     if let Ok(removed) = crate::wireguard_auth::cleanup_expired_passwords_with_wg(&running) {
         if removed > 0 {
-            eprintln!("[DB] Удалено истёкших паролей при старте: {removed}");
+            crate::server_log!("[DB] Удалено истёкших паролей при старте: {removed}");
         }
     }
     {

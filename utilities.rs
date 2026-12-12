@@ -3,6 +3,11 @@ use std::fs;
 use std::io::{self, Read};
 use std::process::{Command, Stdio};
 
+pub fn server_log(arguments: std::fmt::Arguments<'_>) {
+    let timestamp = chrono::Local::now().format("%Y/%m/%d %H:%M:%S%.6f");
+    eprintln!("{timestamp} {arguments}");
+}
+
 pub fn load_optional_secret(value: &str, path: &str) -> Result<String, String> {
     if path.is_empty() {
         return Ok(value.to_string());

@@ -101,7 +101,7 @@ pub fn load_or_create_diag_secret(dir: impl AsRef<Path>) -> io::Result<Vec<u8>> 
                 return Ok(secret);
             }
         }
-        eprintln!("[DIAG] {} повреждён, создаю новый ключ диагностики", path.display());
+        crate::server_log!("[DIAG] {} повреждён, создаю новый ключ диагностики", path.display());
     }
     let mut secret = vec![0u8; 32];
     rand::rngs::OsRng.try_fill_bytes(&mut secret)
@@ -275,14 +275,14 @@ impl DiagState {
         if state.auth_fails.len() > 512 {
             state.auth_fails.retain(|_, f| elapsed_seconds(now, f.last) <= DIAG_JOURNAL_WINDOW_SECS as f64);
         }
-        drop(state); if let Some(line) = line { eprintln!("{line}"); }
+        drop(state); if let Some(line) = line { crate::server_log!("{line}"); }
     }
     pub fn note_probe(&self, listener: &str, address: &str, key_kind: &str, status: &str, reply_len: usize) {
         let now = SystemTime::now(); let source = source_ip(address); let mut state = self.inner.lock().unwrap();
         *state.probes.entry(status.into()).or_insert(0) += 1; state.probe_log.push(now);
         Self::add_event_locked(&mut state, DiagEvent { at: now, listener: listener.into(), source: source.clone(), text: format!("проба ({key_kind}): {}", diag_status_text(status)) });
         drop(state);
-        eprintln!("[DIAG] Проба через VK → {} от {} (ключ: {}): {}, ответ {} Б", listener.to_ascii_uppercase(), source, key_kind, diag_status_text(status), reply_len);
+        crate::server_log!("[DIAG] Проба через VK → {} от {} (ключ: {}): {}, ответ {} Б", listener.to_ascii_uppercase(), source, key_kind, diag_status_text(status), reply_len);
     }
     pub fn answer_diag_probe(&self, listener: &str, raw: &[u8], request: &DiagRequest, key: &[u8], password_key_id: &str, address: &str) -> Option<Vec<u8>> {
         if !self.admit(request, SystemTime::now()) { return None; }

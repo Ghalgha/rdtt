@@ -190,16 +190,16 @@ pub async fn stats_loop(
         let total = crate::server_runtime::TOTAL_CONNS.load(Ordering::Relaxed);
         let uptime = server_start_time.elapsed();
 
-        eprintln!(
+        crate::server_log!(
             "[СТАТ] Активных: {active} | Всего: {total} | NAT: {} | ↑{:.2} МБ | ↓{:.2} МБ",
             crate::nat::nat_type(),
             from_client as f64 / 1024.0 / 1024.0,
             to_client as f64 / 1024.0 / 1024.0,
         );
 
-        crate::server_runtime::flush_raw_device_traffic_locked();
         let (passwords, devices) = {
-            let db = crate::server_runtime::runtime().db.lock().unwrap();
+            let mut db = crate::server_runtime::runtime().db.lock().unwrap();
+            crate::server_runtime::flush_raw_device_traffic_locked(&mut db);
             save_ticks += 1;
             if save_ticks >= 6 {
                 save_ticks = 0;

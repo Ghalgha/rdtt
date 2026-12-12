@@ -138,8 +138,44 @@ fn resolve_socket_addr(value: &str) -> Result<SocketAddr, String> {
 }
 
 enum ServerSignal {
-    Shutdown,
     Hangup(bool),
+}
+
+type ListenerRegistry = Arc<Mutex<Vec<Arc<crate::server_listener::WrappedUdpListener>>>>;
+
+fn register_listener(
+    registry: &ListenerRegistry,
+    listener: Arc<crate::server_listener::WrappedUdpListener>,
+    cancelled: &AtomicBool,
+) {
+    let mut registry = registry.lock().unwrap();
+    if cancelled.load(Ordering::Acquire) {
+        listener.shutdown();
+    }
+    registry.push(listener);
+}
+
+async fn shutdown_after_signal(
+    registry: ListenerRegistry,
+    cancelled: Arc<AtomicBool>,
+    cancellation: CancellationToken,
+) -> ! {
+    cancelled.store(true, Ordering::Release);
+    cancellation.cancel();
+
+    let listeners = registry.lock().unwrap().clone();
+    for listener in listeners {
+        listener.shutdown();
+    }
+
+    {
+        let mut db = crate::server_runtime::runtime().db.lock().unwrap();
+        crate::server_runtime::flush_raw_device_traffic_locked(&mut db);
+        let _ = crate::server_runtime::save_db_locked(&db);
+    }
+
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    std::process::exit(0);
 }
 
 type ConnectionThreads = Arc<Mutex<Vec<JoinHandle<()>>>>;
@@ -173,7 +209,7 @@ fn spawn_dtls_accept_loop(
                 Ok(value) => value,
                 Err(error) => {
                     if cancelled.load(Ordering::Acquire) { break; }
-                    eprintln!("[DTLS] accept: {error}");
+                    crate::server_log!("[DTLS] accept: {error}");
                     continue;
                 }
             };
@@ -189,11 +225,11 @@ fn spawn_dtls_accept_loop(
                         if let Err(error) = crate::server_connections::handle_direct_connection_counted(
                             connection, &running, &dns, wg_endpoint,
                         ) {
-                            eprintln!("[DTLS] connection: {error}");
+                            crate::server_log!("[DTLS] connection: {error}");
                         }
                     }
                     Err(error) if error.contains("diagnostic probe") => {}
-                    Err(error) => eprintln!("[DTLS] handshake: {error}"),
+                    Err(error) => crate::server_log!("[DTLS] handshake: {error}"),
                 }
             });
             retain_connection_thread(&threads_for_connection, handle);
@@ -215,7 +251,7 @@ fn spawn_direct_accept_loop(
                 Ok(value) => value,
                 Err(error) => {
                     if cancelled.load(Ordering::Acquire) { break; }
-                    eprintln!("[DIRECT] accept: {error}");
+                    crate::server_log!("[DIRECT] accept: {error}");
                     continue;
                 }
             };
@@ -229,7 +265,7 @@ fn spawn_direct_accept_loop(
                 if let Err(error) = crate::server_connections::handle_direct_connection(
                     connection, &running, &dns, wg_endpoint,
                 ) {
-                    eprintln!("[DIRECT] connection: {error}");
+                    crate::server_log!("[DIRECT] connection: {error}");
                 }
             });
             retain_connection_thread(&threads, handle);
@@ -250,7 +286,7 @@ fn spawn_raw_accept_loop(
                 Ok(value) => value,
                 Err(error) => {
                     if cancelled.load(Ordering::Acquire) { break; }
-                    eprintln!("[RAW] accept: {error}");
+                    crate::server_log!("[RAW] accept: {error}");
                     continue;
                 }
             };
@@ -578,7 +614,7 @@ async fn serve_profile_api(
                     TowerToHyperService::new(service),
                 ) => {
                     if let Err(error) = result {
-                        eprintln!("[API] [ERR] connection: {error}");
+                        crate::server_log!("[API] [ERR] connection: {error}");
                     }
                 }
             }
@@ -841,7 +877,7 @@ async fn serve_admin_api(
                 result = acceptor.accept(timed_stream) => match result {
                     Ok(stream) => stream,
                     Err(error) => {
-                        eprintln!("[ADMIN API] [ERR] TLS handshake: {error}");
+                        crate::server_log!("[ADMIN API] [ERR] TLS handshake: {error}");
                         return;
                     }
                 }
@@ -853,7 +889,7 @@ async fn serve_admin_api(
                     _ = cancellation.cancelled() => {},
                     result = serve_admin_h2(tls_stream, app, remote, cancellation.clone()) => {
                         if let Err(error) = result {
-                            eprintln!("[ADMIN API] [ERR] connection: {error}");
+                            crate::server_log!("[ADMIN API] [ERR] connection: {error}");
                         }
                     }
                 }
@@ -879,7 +915,7 @@ async fn serve_admin_api(
                         TowerToHyperService::new(service),
                     ) => {
                         if let Err(error) = result {
-                            eprintln!("[ADMIN API] [ERR] connection: {error}");
+                            crate::server_log!("[ADMIN API] [ERR] connection: {error}");
                         }
                     }
                 }
@@ -893,6 +929,7 @@ pub async fn run() -> Result<(), String> {
     let cancellation = CancellationToken::new();
     let cancelled = Arc::new(AtomicBool::new(false));
     let wireguard_ready = Arc::new(AtomicBool::new(false));
+    let listener_registry: ListenerRegistry = Arc::new(Mutex::new(Vec::new()));
     let (signal_tx, mut signal_rx) = tokio::sync::mpsc::unbounded_channel();
 
     #[cfg(unix)]
@@ -907,20 +944,23 @@ pub async fn run() -> Result<(), String> {
         let cancellation = cancellation.clone();
         let cancelled = Arc::clone(&cancelled);
         let wireguard_ready = Arc::clone(&wireguard_ready);
+        let listener_registry = Arc::clone(&listener_registry);
         tokio::spawn(async move {
             loop {
                 tokio::select! {
                     _ = interrupt.recv() => {
-                        cancelled.store(true, Ordering::Release);
-                        cancellation.cancel();
-                        let _ = tx.send(ServerSignal::Shutdown);
-                        break;
+                        shutdown_after_signal(
+                            Arc::clone(&listener_registry),
+                            Arc::clone(&cancelled),
+                            cancellation.clone(),
+                        ).await;
                     }
                     _ = terminate.recv() => {
-                        cancelled.store(true, Ordering::Release);
-                        cancellation.cancel();
-                        let _ = tx.send(ServerSignal::Shutdown);
-                        break;
+                        shutdown_after_signal(
+                            Arc::clone(&listener_registry),
+                            Arc::clone(&cancelled),
+                            cancellation.clone(),
+                        ).await;
                     }
                     _ = hangup.recv() => {
                         let _ = tx.send(ServerSignal::Hangup(wireguard_ready.load(Ordering::Acquire)));
@@ -935,11 +975,11 @@ pub async fn run() -> Result<(), String> {
         let tx = signal_tx.clone();
         let cancellation = cancellation.clone();
         let cancelled = Arc::clone(&cancelled);
+        let listener_registry = Arc::clone(&listener_registry);
         tokio::spawn(async move {
+            let _keep_alive = tx;
             let _ = tokio::signal::ctrl_c().await;
-            cancelled.store(true, Ordering::Release);
-            cancellation.cancel();
-            let _ = tx.send(ServerSignal::Shutdown);
+            shutdown_after_signal(listener_registry, cancelled, cancellation).await;
         });
     }
 
@@ -952,9 +992,9 @@ pub async fn run() -> Result<(), String> {
         &flags.bot_token, &flags.bot_token_file,
     ).map_err(|error| format!("[CONFIG] Telegram Bot Token: {error}"))?;
 
-    eprintln!("══════════════════════════════════════════");
-    eprintln!("   WDTT Server v2 (Multi-User)");
-    eprintln!("══════════════════════════════════════════");
+    crate::server_log!("══════════════════════════════════════════");
+    crate::server_log!("   WDTT Server v2 (Multi-User)");
+    crate::server_log!("══════════════════════════════════════════");
 
     crate::server_runtime::init_db(
         &flags.config_dir,
@@ -966,10 +1006,10 @@ pub async fn run() -> Result<(), String> {
     match crate::server_netdiag::load_or_create_diag_secret(&flags.config_dir) {
         Ok(secret) => {
             if let Err(error) = crate::server_netdiag::server_diag().configure(&secret) {
-                eprintln!("[DIAG] Ключ диагностики: {error}");
+                crate::server_log!("[DIAG] Ключ диагностики: {error}");
             }
         }
-        Err(error) => eprintln!("[DIAG] Ключ диагностики недоступен: {error}"),
+        Err(error) => crate::server_log!("[DIAG] Ключ диагностики недоступен: {error}"),
     }
     crate::server_netdiag::server_diag().set_port("dtls", &flags.listen);
     if !flags.listen_direct.is_empty() {
@@ -1000,6 +1040,7 @@ pub async fn run() -> Result<(), String> {
             "dtls", dtls_address, crate::server_runtime::server_wrap_keys(),
         ).map_err(|error| format!("[WRAP] {error}"))?,
     );
+    register_listener(&listener_registry, Arc::clone(&dtls_listener), &cancelled);
     listeners.push(Arc::clone(&dtls_listener));
     accept_threads.push(spawn_dtls_accept_loop(
         dtls_listener, Arc::clone(&running), dtls_config, flags.dns.clone(),
@@ -1014,7 +1055,8 @@ pub async fn run() -> Result<(), String> {
                 "direct", address, crate::server_runtime::server_wrap_keys(),
             ).map_err(|error| format!("[DIRECT] {error}"))?,
         );
-        eprintln!("   DIRECT (no-DTLS): {}", flags.listen_direct);
+        crate::server_log!("   DIRECT (no-DTLS): {}", flags.listen_direct);
+        register_listener(&listener_registry, Arc::clone(&listener), &cancelled);
         listeners.push(Arc::clone(&listener));
         accept_threads.push(spawn_direct_accept_loop(
             listener, Arc::clone(&running), flags.dns.clone(), wg_endpoint,
@@ -1032,7 +1074,8 @@ pub async fn run() -> Result<(), String> {
                 "raw", address, crate::server_runtime::server_wrap_keys(),
             ).map_err(|error| format!("[RAW] {error}"))?,
         );
-        eprintln!("   RAW (без WireGuard, без DTLS): {}", flags.listen_raw);
+        crate::server_log!("   RAW (без WireGuard, без DTLS): {}", flags.listen_raw);
+        register_listener(&listener_registry, Arc::clone(&listener), &cancelled);
         listeners.push(Arc::clone(&listener));
         accept_threads.push(spawn_raw_accept_loop(
             listener, router, flags.dns.clone(), Arc::clone(&cancelled),
@@ -1044,7 +1087,7 @@ pub async fn run() -> Result<(), String> {
     let profile_cancel = cancellation.clone();
     tokio::spawn(async move {
         if let Err(error) = serve_profile_api(profile_address, profile_cancel).await {
-            eprintln!("[API] [ERR] Ошибка запуска HTTP API: {error}");
+            crate::server_log!("[API] [ERR] Ошибка запуска HTTP API: {error}");
         }
     });
 
@@ -1065,7 +1108,7 @@ pub async fn run() -> Result<(), String> {
         let key = flags.admin_key.clone();
         tokio::spawn(async move {
             if let Err(error) = serve_admin_api(address, &certificate, &key, admin_cancel).await {
-                eprintln!("[ADMIN API] [ERR] {error}");
+                crate::server_log!("[ADMIN API] [ERR] {error}");
             }
         });
     }
@@ -1090,31 +1133,31 @@ pub async fn run() -> Result<(), String> {
         None
     };
 
-    eprintln!(
+    crate::server_log!(
         "   DTLS: {} | WG: 127.0.0.1:{} | NAT: {}",
         flags.listen, flags.wg_port, crate::nat::nat_type()
     );
-    eprintln!(
+    crate::server_log!(
         "   WRAP: password HKDF + RTP AEAD | keys: {}",
         crate::server_runtime::server_wrap_keys().count()
     );
-    eprintln!("[SERVER] Готов");
+    crate::server_log!("[SERVER] Готов");
 
     loop {
         match signal_rx.recv().await {
-            Some(ServerSignal::Shutdown) | None => break,
+            None => break,
             Some(ServerSignal::Hangup(false)) => {
-                eprintln!("[SYS] Получен сигнал SIGHUP. Перезагрузка базы паролей...");
-                eprintln!("[ERR] WireGuard еще не запущен, пропуск SIGHUP");
+                crate::server_log!("[SYS] Получен сигнал SIGHUP. Перезагрузка базы паролей...");
+                crate::server_log!("[ERR] WireGuard еще не запущен, пропуск SIGHUP");
             }
             Some(ServerSignal::Hangup(true)) => {
-                eprintln!("[SYS] Получен сигнал SIGHUP. Перезагрузка базы паролей...");
+                crate::server_log!("[SYS] Получен сигнал SIGHUP. Перезагрузка базы паролей...");
                 match crate::server_runtime::reload_db_with_wg(&running) {
-                    Ok(()) => eprintln!(
+                    Ok(()) => crate::server_log!(
                         "[SYS] База паролей успешно перезагружена! Активных ключей в памяти: {}",
                         crate::server_runtime::server_wrap_keys().count()
                     ),
-                    Err(error) => eprintln!("[ERR] Ошибка перезагрузки базы паролей: {error}"),
+                    Err(error) => crate::server_log!("[ERR] Ошибка перезагрузки базы паролей: {error}"),
                 }
             }
         }
@@ -1139,8 +1182,11 @@ pub async fn run() -> Result<(), String> {
         let _ = task.await;
     }
 
-    crate::server_runtime::flush_raw_device_traffic_locked();
-    let _ = crate::server_runtime::save_db();
+    {
+        let mut db = crate::server_runtime::runtime().db.lock().unwrap();
+        crate::server_runtime::flush_raw_device_traffic_locked(&mut db);
+        let _ = crate::server_runtime::save_db_locked(&db);
+    }
     running.stop().await;
     let _ = crate::utilities::run_cmd_silent("ip", &["link", "del", crate::server_core::WG_IFACE_NAME]);
     tokio::time::sleep(Duration::from_secs(2)).await;

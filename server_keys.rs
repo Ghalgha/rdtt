@@ -60,7 +60,7 @@ pub fn base64_to_hex(value: &str) -> Result<String, String> {
 }
 
 fn wg_log(message: &str) {
-    eprintln!(
+    crate::server_log!(
         "{} {}",
         chrono::Local::now().format("%Y/%m/%d %H:%M:%S"),
         message

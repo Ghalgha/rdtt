@@ -329,7 +329,7 @@ impl WrappedUdpListener {
                             || error.kind() == io::ErrorKind::TimedOut
                             || error.kind() == io::ErrorKind::Interrupted => continue,
                         Err(error) => {
-                            eprintln!("[WRAP] UDP receive error on {name}: {error}");
+                            crate::server_log!("[WRAP] UDP receive error on {name}: {error}");
                             let kind = error.kind();
                             let message = error.to_string();
                             *thread_accept_error.lock().unwrap() =

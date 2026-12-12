@@ -240,7 +240,7 @@ pub fn handle_conn_raw(
         worker,
     };
 
-    eprintln!(
+    crate::server_log!(
         "[RAW] Сессия {device_id} зарегистрирована (ip={assigned_ip}, getConf={is_get_conf})"
     );
     server_runtime::track_active_device(device_id);
@@ -299,14 +299,14 @@ pub fn handle_conn_raw(
                 .compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed)
                 .is_ok()
             {
-                eprintln!("[RAW] Ошибка записи в TUN (ip={assigned_ip})");
+                crate::server_log!("[RAW] Ошибка записи в TUN (ip={assigned_ip})");
             }
         } else if router
             .first_uplink
             .compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
         {
-            eprintln!(
+            crate::server_log!(
                 "[RAW] Первый uplink-пакет от {assigned_ip} записан в TUN ({count} байт)"
             );
         }

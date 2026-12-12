@@ -139,14 +139,14 @@ pub async fn send_telegram_file(
             while let Some(Ok(chunk)) = stream.next().await {
                 response_body.extend_from_slice(&chunk);
             }
-            eprintln!(
+            crate::server_log!(
                 "[BOT] sendTelegramFile failed with status {}: {}",
                 status,
                 String::from_utf8_lossy(&response_body)
             );
         }
         Ok(_) => {}
-        Err(error) => eprintln!("[BOT] Error sending file to Telegram: {error}"),
+        Err(error) => crate::server_log!("[BOT] Error sending file to Telegram: {error}"),
     }
 }
 

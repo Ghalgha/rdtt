@@ -1,3 +1,10 @@
+#[macro_export]
+macro_rules! server_log {
+    ($($argument:tt)*) => {
+        $crate::utilities::server_log(format_args!($($argument)*))
+    };
+}
+
 pub mod obfs;
 pub mod rtp_streams;
 pub mod wrap;

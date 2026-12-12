@@ -2,15 +2,13 @@ use std::fs;
 use std::process::{Command, Stdio};
 use std::sync::{OnceLock, RwLock};
 
-use chrono::Local;
-
 use crate::server_core::{RAW_SERVER_CIDR, WG_SERVER_CIDR};
 use crate::utilities::{command_exists, get_default_interface};
 
 static NAT_TYPE: OnceLock<RwLock<String>> = OnceLock::new();
 
 fn log_line(message: &str) {
-    eprintln!("{} {message}", Local::now().format("%Y/%m/%d %H:%M:%S"));
+    crate::server_log!("{message}");
 }
 
 fn nat_type_storage() -> &'static RwLock<String> {
