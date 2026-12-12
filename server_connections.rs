@@ -295,6 +295,9 @@ pub fn handle_direct_connection_counted(
         ConnectionAction::Tunnel { .. } | ConnectionAction::Close => return Ok(()),
     };
 
+    let count = connection.read_packet_stream(&mut buffer)?;
+    let mut first_tunnel_packet = buffer[..count].to_vec();
+
     let credential_connection: std::sync::Arc<dyn crate::credential_connections::CredentialConnection> =
         connection.clone();
     let _credential_registration = crate::credential_connections::track_credential_connection(
@@ -302,9 +305,6 @@ pub fn handle_direct_connection_counted(
         &device_id,
         credential_connection,
     );
-
-    let count = connection.read_packet_stream(&mut buffer)?;
-    let mut first_tunnel_packet = buffer[..count].to_vec();
 
     if first_tunnel_packet == b"READY" {
         connection.write_packet_stream(b"READY_OK")?;
