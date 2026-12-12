@@ -315,7 +315,7 @@ pub fn reload_db_with_wg(running: &crate::wireguard::RunningWireGuard) -> Result
         }
     }
     for device in next.devices.values().filter_map(Option::as_ref) {
-        crate::wireguard::upsert_peer(running, device)?;
+        let _ = crate::wireguard::upsert_peer(running, device);
     }
 
     let now = server_db::unix_now();

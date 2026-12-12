@@ -378,7 +378,7 @@ pub fn sync_persisted_peers(
 ) -> Result<(), String> {
     for client in db.devices.values() {
         if let Some(client) = client {
-            upsert_peer(running, client)?;
+            let _ = upsert_peer(running, client);
         }
     }
     Ok(())

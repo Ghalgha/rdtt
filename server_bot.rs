@@ -369,12 +369,13 @@ async fn handle_callback(
         }
         send_telegram(token, admin_id, &format!("⏸ Пароль `{password}` деактивирован"), None).await;
     } else if let Some(password) = data.strip_prefix("react_") {
-        let added = crate::server_runtime::server_wrap_keys().add_password(password).is_ok();
-        if added {
+        {
             let mut db = crate::server_runtime::runtime().db.lock().unwrap();
             if let Some(Some(entry)) = db.passwords.get_mut(password) {
-                entry.is_deactivated = false;
-                let _ = crate::server_runtime::save_db_locked(&db);
+                if crate::server_runtime::server_wrap_keys().add_password(password).is_ok() {
+                    entry.is_deactivated = false;
+                    let _ = crate::server_runtime::save_db_locked(&db);
+                }
             }
         }
         send_telegram(token, admin_id, &format!("✅ Пароль `{password}` активирован"), None).await;
@@ -392,36 +393,39 @@ async fn handle_callback(
             send_telegram(token, admin_id, "❌ Пароль не найден", None).await;
         }
     } else if let Some(password) = data.strip_prefix("unbind_") {
-        crate::credential_connections::disconnect_credential_connections(password);
         {
             let mut db = crate::server_runtime::runtime().db.lock().unwrap();
-            let ids = db.passwords.get(password).and_then(|entry| entry.as_ref()).map(|entry| {
-            let mut ids = entry.device_ids.clone().unwrap_or_default();
-            if ids.is_empty() && !entry.device_id.is_empty() { ids.push(entry.device_id.clone()); }
-            ids
-        });
-        if let Some(ids) = ids {
-            for id in ids {
-                if let Some(Some(device)) = db.devices.remove(&id) {
-                    let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
+            let entry = db.passwords.get(password).and_then(|entry| entry.as_ref()).cloned();
+            if let Some(entry) = entry {
+                crate::credential_connections::disconnect_credential_connections(password);
+                if !entry.device_id.is_empty() {
+                    if let Some(Some(device)) = db.devices.remove(&entry.device_id) {
+                        let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
+                    }
                 }
+                for id in entry.device_ids.unwrap_or_default() {
+                    if let Some(Some(device)) = db.devices.remove(&id) {
+                        let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
+                    }
+                }
+                if let Some(Some(entry)) = db.passwords.get_mut(password) {
+                    entry.device_id.clear();
+                    entry.device_ids = None;
+                }
+                let _ = crate::server_runtime::save_db_locked(&db);
             }
-            if let Some(Some(entry)) = db.passwords.get_mut(password) {
-                entry.device_id.clear();
-                entry.device_ids = None;
-            }
-            let _ = crate::server_runtime::save_db_locked(&db);
-        }
-            drop(db);
         }
         send_telegram(token, admin_id, &format!("✅ Все устройства отвязаны от пароля `{password}`"), None).await;
     } else if let Some(password) = data.strip_prefix("delpass_") {
         {
             let mut db = crate::server_runtime::runtime().db.lock().unwrap();
             if let Some(Some(entry)) = db.passwords.get(password).cloned() {
-                let mut ids = entry.device_ids.unwrap_or_default();
-                if ids.is_empty() && !entry.device_id.is_empty() { ids.push(entry.device_id); }
-                for id in ids {
+                if !entry.device_id.is_empty() {
+                    if let Some(Some(device)) = db.devices.remove(&entry.device_id) {
+                        let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
+                    }
+                }
+                for id in entry.device_ids.unwrap_or_default() {
                     if let Some(Some(device)) = db.devices.remove(&id) {
                         let _ = crate::wireguard::remove_peer_by_public_key_uapi(&device.pub_key);
                     }
